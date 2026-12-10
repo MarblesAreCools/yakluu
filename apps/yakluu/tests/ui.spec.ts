@@ -686,3 +686,20 @@ test("pins_update_live", async ({ page }) => {
   await page.getByRole("button", { name: /Pablo/ }).click();
   await expect(page.getByRole("button", { name: /Pinned messages/ })).not.toContainText(/\d/);
 });
+
+test("pin_button_toggles_panel", async ({ page }) => {
+  await withOldPins(page);
+  const button = page.getByRole("button", { name: /Pinned messages/ });
+  const panel = page.getByRole("dialog", { name: "Pinned messages" });
+  // Opened from the bar, closed with the 📌 button.
+  await page.locator(".pinbar").click();
+  await expect(panel).toBeVisible();
+  await button.click();
+  await expect(panel).toBeHidden();
+  // Like macOS, where clicking a button doesn't focus it.
+  await button.click();
+  await expect(panel).toBeVisible();
+  await page.locator(".compose textarea").focus();
+  await button.click();
+  await expect(panel).toBeHidden();
+});

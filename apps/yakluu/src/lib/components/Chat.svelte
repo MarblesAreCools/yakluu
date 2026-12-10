@@ -40,6 +40,8 @@
   // Every pin in this chat, however old, most recently pinned first.
   const pinned = $derived(app.pins[contact.key] ?? []);
   let pinsOpen = $state(false);
+  let pinBtn: HTMLButtonElement | undefined = $state();
+  let pinBar: HTMLButtonElement | undefined = $state();
   let flash = $state<string | null>(null);
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -279,7 +281,7 @@
         <span class="conn {contact.state}">{CONN[contact.state]}</span>
       </div>
     </div>
-    <button class="pinbtn" class:on={pinsOpen} aria-label="Pinned messages" title="Pinned messages"
+    <button class="pinbtn" class:on={pinsOpen} bind:this={pinBtn} aria-label="Pinned messages" title="Pinned messages"
       aria-expanded={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)}>
       📌{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
     </button>
@@ -288,7 +290,7 @@
   {#if pinsOpen}
     <PinsPanel pins={pinned} name={contact.name} avatar={contact.avatar_b64}
       myName={app.me?.name ?? "You"} myAvatar={app.me?.avatar_b64 ?? null}
-      onclose={() => (pinsOpen = false)} onjump={jump}
+      onclose={() => (pinsOpen = false)} onjump={jump} toggles={[pinBtn, pinBar]}
       onunpin={(m) => act(() => api.pin(m.id, false))} />
   {/if}
 
@@ -304,7 +306,7 @@
   {/if}
 
   {#if pinned.length}
-    <button class="pinbar" transition:slide={{ duration: d(160) }} onclick={() => (pinsOpen = true)}>
+    <button class="pinbar" bind:this={pinBar} transition:slide={{ duration: d(160) }} onclick={() => (pinsOpen = true)}>
       📌 <b>Pinned:</b> <span class="ptext">“{pinned[0].body}”</span>
       {#if pinned.length > 1}<span class="more">and {pinned.length - 1} more</span>{/if}
     </button>

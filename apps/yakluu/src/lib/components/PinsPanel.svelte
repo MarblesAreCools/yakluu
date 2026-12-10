@@ -7,8 +7,10 @@
   import Avatar from "./Avatar.svelte";
 
   let {
-    pins, name, avatar, myName, myAvatar, onclose, onjump, onunpin,
+    pins, name, avatar, myName, myAvatar, onclose, onjump, onunpin, toggles = [],
   }: {
+    /** The controls that open and close the panel; clicks on them aren't "outside". */
+    toggles?: (HTMLElement | undefined)[];
     pins: MessageView[]; name: string; avatar: string | null; myName: string; myAvatar: string | null;
     onclose: () => void; onjump: (m: MessageView) => void; onunpin: (m: MessageView) => void;
   } = $props();
@@ -22,8 +24,8 @@
     el?.focus();
     const away = (e: PointerEvent) => {
       const t = e.target as Node;
-      // The button that opened it toggles it itself.
-      if (el && !el.contains(t) && !opener?.contains(t)) onclose();
+      // The 📌 button and the pinned bar toggle it themselves.
+      if (el && !el.contains(t) && !toggles.some((b) => b?.contains(t))) onclose();
     };
     addEventListener("pointerdown", away, true);
     // On the window, so Esc still works after the focused row was unpinned and removed.
