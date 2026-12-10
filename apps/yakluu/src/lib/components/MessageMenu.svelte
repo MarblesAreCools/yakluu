@@ -40,8 +40,11 @@
       removeEventListener("pointerdown", away, true);
       removeEventListener("blur", onclose);
       removeEventListener("resize", onclose);
-      // Back to whatever opened it (the ⋯ button), if it's still there.
-      if (opener && document.contains(opener) && opener !== document.body) opener.focus();
+      // Back to whatever opened it (the ⋯ button), unless something new took focus
+      // since — like the delete confirm this menu just opened.
+      const now = document.activeElement;
+      const free = !now || now === document.body || !!el?.contains(now);
+      if (free && opener && document.contains(opener) && opener !== document.body) opener.focus();
     };
   });
 

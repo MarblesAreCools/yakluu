@@ -584,3 +584,18 @@ test("badge_follows_unread_total", async ({ page }) => {
   await page.getByRole("button", { name: /Sofía/ }).click();
   await expect.poll(badge).toBe(0);
 });
+
+test("confirm_keeps_focus_after_menu", async ({ page }) => {
+  await withSofia(page);
+  await sendText(page, "oops typo");
+  await page.getByPlaceholder(/Message Sofía/).fill("half typed");
+  const m = page.locator(".msg", { hasText: "oops typo" });
+  await m.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete message" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete this message?" });
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(m).toHaveCount(1);
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("half typed");
+});
