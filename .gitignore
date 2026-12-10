@@ -2,3 +2,5 @@ target/
 node_modules/
 dist/
 .superpowers/
+apps/yakluu/src/web/pkg/
+dist-web/

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/yakluu-net", "crates/yakluu-core", "crates/yakluu-remote", "apps/conntest/src-tauri", "apps/yakluu/src-tauri"]
+members = ["crates/yakluu-net", "crates/yakluu-core", "crates/yakluu-remote", "crates/yakluu-client", "apps/conntest/src-tauri", "apps/yakluu/src-tauri"]
 
 [workspace.package]
 edition = "2021"

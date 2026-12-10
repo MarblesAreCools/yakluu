@@ -38,6 +38,7 @@ webpki-roots = "1"
 http = "1"
 
 [dev-dependencies]
+yakluu-client = { path = "../../../crates/yakluu-client" }
 yakluu-net = { path = "../../../crates/yakluu-net", features = ["test-util"] }
 tokio = { version = "1", features = ["full"] }
 tempfile = "3"

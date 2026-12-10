@@ -278,3 +278,51 @@ async fn unknown_key_cannot_connect_without_offer() {
     assert!(res.is_err(), "connected without a code");
     assert!(remote::devices_impl(&core).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn phone_client_pairs_and_follows_the_computer() {
+    use yakluu_client::{bind, Client, ConnState, Net};
+    let dir = tempfile::tempdir().unwrap();
+    let core = desktop(dir.path()).await;
+    let offer = remote::pair_start_impl(&core).unwrap();
+    let r = core.running().unwrap();
+    let addr = r.node.local_addr_for_tests().await;
+
+    let ep = bind(rand::random(), Net::LocalOnlyForTests).await.unwrap();
+    let client = Client::pair(ep, &offer.code, "Test iPhone", Some(addr.clone()))
+        .await
+        .unwrap();
+    let creds = client.creds();
+    assert_eq!(creds.vapid_public.len(), 87, "computer's Web Push key");
+    let mut events = client.take_events().unwrap();
+    let state = client.request("get_state", json!({})).await.unwrap();
+    assert!(state["contacts"].is_array());
+    core.publish(UiEventView::Devices);
+    let ev = tokio::time::timeout(T, events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev["type"], "devices");
+    client.close().await;
+
+    // Saved credentials reconnect; removal ends it for good.
+    let ep = bind(yakluu_hex32(&creds.secret), Net::LocalOnlyForTests)
+        .await
+        .unwrap();
+    let again = Client::connect(ep, creds.clone(), Some(addr)).unwrap();
+    let mut st = again.state();
+    tokio::time::timeout(T, st.wait_for(|s| *s == ConnState::Online))
+        .await
+        .unwrap()
+        .unwrap();
+    let key = remote::devices_impl(&core).unwrap()[0].key.clone();
+    remote::remove_device_impl(&core, &key).unwrap();
+    tokio::time::timeout(T, st.wait_for(|s| matches!(s, ConnState::Refused { .. })))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+fn yakluu_hex32(s: &str) -> [u8; 32] {
+    hex::decode(s).unwrap().try_into().unwrap()
+}

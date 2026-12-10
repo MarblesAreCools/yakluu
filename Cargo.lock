@@ -7524,8 +7524,25 @@ dependencies = [
  "tokio",
  "web-push-native",
  "webpki-roots",
+ "yakluu-client",
  "yakluu-core",
  "yakluu-net",
+ "yakluu-remote",
+]
+
+[[package]]
+name = "yakluu-client"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "iroh",
+ "js-sys",
+ "n0-future",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "yakluu-remote",
 ]
 
