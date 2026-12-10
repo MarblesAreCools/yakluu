@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from "../app.svelte";
   import { present, sizeText, source } from "../media";
+  import { isWeb } from "../transport";
   import type { AttachmentView, MessageView } from "../types";
 
   let { m, onopen, onsave, onretry }: {
@@ -13,6 +14,12 @@
 
   /** Pictures or videos this screen couldn't show: they become file cards. */
   let broken = $state<Record<string, boolean>>({});
+  /** Phone: videos are read from the computer only once tapped (then kept in memory). */
+  let wanted = $state<Record<string, boolean>>({});
+  let loaded = $state<Record<string, number>>({});
+  const tapToPlay = (a: AttachmentView) => isWeb && a.kind === "video" && !wanted[a.id];
+  const load = (a: AttachmentView) =>
+    source(m.id, a, false, (done) => (loaded[a.id] = Math.floor((done * 100) / Math.max(1, a.size))));
 
   const pct = (a: AttachmentView) => {
     const p = app.progress[a.id];
@@ -41,10 +48,23 @@
             <img {src} alt={a.name} style:aspect-ratio={ratio(a)} onerror={() => (broken[a.id] = true)} />
           {/await}
         </button>
+      {:else if inline(a) && present(a) && tapToPlay(a)}
+        <button class="play" aria-label="Play {a.name}" onclick={() => (wanted[a.id] = true)}>
+          {#if a.has_thumb}
+            {#await source(m.id, a, true) then src}<img {src} alt="" style:aspect-ratio={ratio(a)} />{/await}
+          {/if}
+          <span class="tri">▶</span><span class="size">{sizeText(a.size)}</span>
+        </button>
       {:else if inline(a) && present(a) && a.kind === "video"}
-        {#await Promise.all([source(m.id, a), a.has_thumb ? source(m.id, a, true) : Promise.resolve(undefined)]) then [src, poster]}
+        {#await Promise.all([load(a), a.has_thumb ? source(m.id, a, true) : Promise.resolve(undefined)])}
+          <div class="progress loading">
+            <div class="bar" role="progressbar" aria-label="Loading {a.name}" aria-valuemin="0" aria-valuemax="100"
+              aria-valuenow={loaded[a.id] ?? 0}><span style:width="{loaded[a.id] ?? 0}%"></span></div>
+            <span class="pct">{loaded[a.id] ?? 0}%</span>
+          </div>
+        {:then [src, poster]}
           <!-- svelte-ignore a11y_media_has_caption -->
-          <video controls preload="metadata" {src} {poster} style:aspect-ratio={ratio(a)}
+          <video controls preload="metadata" autoplay={isWeb} playsinline {src} {poster} style:aspect-ratio={ratio(a)}
             onerror={() => (broken[a.id] = true)}></video>
         {:catch}
           <span class="sub">Couldn't load this video.</span>
@@ -83,6 +103,13 @@
   .photo { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
   img, video { display: block; width: 100%; max-height: 320px; object-fit: cover; background: #000; }
   .one img, .one video { object-fit: contain; }
+  .play { position: relative; display: grid; place-items: center; width: 100%; min-height: 120px; padding: 0; border: 0;
+    background: #000; color: #fff; }
+  .play img { grid-area: 1 / 1; }
+  .tri { grid-area: 1 / 1; width: 48px; height: 48px; border-radius: 50%; background: rgba(0, 0, 0, 0.6); display: grid;
+    place-items: center; font-size: 20px; }
+  .size { position: absolute; right: 8px; bottom: 6px; font-size: 11px; background: rgba(0, 0, 0, 0.6); padding: 1px 6px; border-radius: 6px; }
+  .progress.loading { min-height: 60px; }
   img.waiting { filter: blur(6px) brightness(0.8); }
   .ic { font-size: 22px; flex: none; }
   .info { flex: 1; min-width: 0; }

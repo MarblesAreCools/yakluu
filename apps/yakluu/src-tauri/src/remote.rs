@@ -47,6 +47,13 @@ pub const ALLOWED: &[&str] = &[
     "set_viewing",
     "mark_read",
     "push_subscribe",
+    "upload_begin",
+    "upload_chunk",
+    "upload_finish",
+    "set_poster",
+    "discard_staged",
+    "media_read",
+    "retry_attachment",
 ];
 
 const NOT_ALLOWED: &str = "YaKluu on your phone can't do that. Use your computer.";
@@ -283,6 +290,45 @@ struct PushArgs {
     subscription: Option<Value>,
 }
 
+#[derive(Deserialize)]
+struct UploadBeginArgs {
+    name: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UploadChunkArgs {
+    id: String,
+    offset: u64,
+    data_b64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PosterArgs {
+    id: String,
+    thumb_b64: String,
+    width: u32,
+    height: u32,
+    duration_ms: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct MediaReadArgs {
+    msg: String,
+    att: String,
+    offset: u64,
+    len: u64,
+    thumb: bool,
+}
+
+#[derive(Deserialize)]
+struct AttArgs {
+    msg: String,
+    att: String,
+}
+
 fn args<T: DeserializeOwned>(v: Value) -> Result<T, String> {
     serde_json::from_value(v).map_err(|_| MALFORMED.to_string())
 }
@@ -346,6 +392,48 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
         "mark_read" => {
             let x: ContactArg = args(a)?;
             out(commands::mark_read_impl(core, &x.contact)?)
+        }
+        "upload_begin" => {
+            let x: UploadBeginArgs = args(a)?;
+            out(commands::upload_begin_impl(core, &x.name, x.size)?)
+        }
+        "upload_chunk" => {
+            let x: UploadChunkArgs = args(a)?;
+            out(commands::upload_chunk_impl(
+                core,
+                &x.id,
+                x.offset,
+                &x.data_b64,
+            )?)
+        }
+        "upload_finish" => {
+            let x: IdArg = args(a)?;
+            out(commands::upload_finish_impl(core, &x.id)?)
+        }
+        "set_poster" => {
+            let x: PosterArgs = args(a)?;
+            out(commands::set_poster_impl(
+                core,
+                &x.id,
+                &x.thumb_b64,
+                x.width,
+                x.height,
+                x.duration_ms,
+            )?)
+        }
+        "discard_staged" => {
+            let x: IdArg = args(a)?;
+            out(commands::discard_staged_impl(core, &x.id)?)
+        }
+        "media_read" => {
+            let x: MediaReadArgs = args(a)?;
+            out(commands::media_read_impl(
+                core, &x.msg, &x.att, x.offset, x.len, x.thumb,
+            )?)
+        }
+        "retry_attachment" => {
+            let x: AttArgs = args(a)?;
+            out(commands::retry_attachment_impl(core, &x.msg, &x.att)?)
         }
         "push_subscribe" => {
             let x: PushArgs = args(a)?;

@@ -48,12 +48,12 @@ export async function phoneBlob(msg: string, a: AttachmentView, thumb: boolean, 
 
 /** An address the page can show an attachment from. */
 const blobs = new Map<string, Promise<string>>();
-export function source(msg: string, a: AttachmentView, thumb = false): Promise<string> {
+export function source(msg: string, a: AttachmentView, thumb = false, onprogress?: (done: number) => void): Promise<string> {
   if (!isWeb) return Promise.resolve(mediaUrl(msg, a.id, thumb));
   const key = `${a.id}${thumb ? ":t" : ""}`;
   let p = blobs.get(key);
   if (!p) {
-    p = phoneBlob(msg, a, thumb).then((b) => URL.createObjectURL(b));
+    p = phoneBlob(msg, a, thumb, onprogress).then((b) => URL.createObjectURL(b));
     p.catch(() => blobs.delete(key));
     blobs.set(key, p);
   }
@@ -81,6 +81,20 @@ export async function upload(file: File, onprogress?: (done: number) => void): P
     api.discardStaged(id).catch(() => {});
     throw e;
   }
+}
+
+/** Saves a copy: the computer asks where; a phone downloads it and hands it to the system. */
+export async function saveFile(msg: string, a: AttachmentView) {
+  if (!isWeb) {
+    await api.saveAttachment(msg, a.id);
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = await source(msg, a);
+  link.download = a.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
 }
 
 /** A small JPEG of a video's first moments, and its size and length; null if it can't play here. */

@@ -4,7 +4,7 @@
   import { api, errText, RETAIN } from "../api";
   import { app } from "../app.svelte";
   import { d, motion } from "../motion.svelte";
-  import { addPoster, mediaPreview, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
+  import { addPoster, mediaPreview, saveFile, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
   import { isWeb } from "../transport";
   import type { AttachmentView, ContactView, MessageView } from "../types";
   import AttachChips, { type Chip } from "./AttachChips.svelte";
@@ -114,7 +114,7 @@
   async function save(msg: string, att: AttachmentView) {
     error = null;
     try {
-      await api.saveAttachment(msg, att.id);
+      await saveFile(msg, att);
     } catch (e) {
       error = errText(e);
     }
@@ -583,7 +583,8 @@
       <button class="attach" aria-label="Attach files" title="Attach files" disabled={chips.length >= MAX_FILES || !!editing}
         onclick={pickFiles}>📎</button>
       {#if isWeb}
-        <input class="hidden" type="file" multiple bind:this={fileInput}
+        <!-- Photos and videos from the camera roll; iOS hands over JPEG and (usually) H.264. -->
+        <input class="hidden" type="file" accept="image/*,video/*" multiple bind:this={fileInput}
           onchange={(e) => {
             const input = e.currentTarget;
             addFiles([...(input.files ?? [])]);

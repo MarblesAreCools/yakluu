@@ -51,6 +51,9 @@
   const files = { ...(cfg.files || {}) };
   const staged = {};
   const uploads = {};
+  // Attachment bytes (binary strings) by attachment id, for phone reads.
+  const media = {};
+  for (const [k, b64] of Object.entries(cfg.media || {})) media[k] = atob(b64);
   const kindOf = (mime) =>
     ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mime) ? "image"
       : ["video/mp4", "video/webm", "video/quicktime"].includes(mime) ? "video" : "file";
@@ -79,7 +82,7 @@
     upload_begin: ({ name, size }) => {
       if (size > MAX_FILE) throw `“${name}” is bigger than 100 MB.`;
       const id = hexId();
-      uploads[id] = { name, size, got: 0, head: "" };
+      uploads[id] = { name, size, got: 0, head: "", data: "" };
       return id;
     },
     upload_chunk: ({ id, offset, dataB64 }) => {
@@ -88,6 +91,7 @@
       const bytes = atob(dataB64);
       if (!u.head) u.head = bytes.slice(0, 8);
       u.got += bytes.length;
+      u.data += bytes;
       return null;
     },
     upload_finish: ({ id }) => {
@@ -95,6 +99,7 @@
       delete uploads[id];
       if (!u || u.got !== u.size) throw "The file didn't arrive completely. Try adding it again.";
       const mime = sniff(u.head);
+      media[id] = u.data;
       staged[id] = { id, name: u.name, mime, size: u.size, kind: kindOf(mime) };
       return structuredClone(staged[id]);
     },
@@ -104,6 +109,11 @@
       return null;
     },
     save_attachment: () => true,
+    media_read: ({ att, offset, len, thumb }) => {
+      const src = media[thumb ? `${att}:thumb` : att] ?? (thumb ? media[att] : undefined);
+      if (src === undefined) throw "That file isn't on this computer (yet).";
+      return btoa(src.slice(offset, offset + len));
+    },
     retry_attachment: ({ msg, att }) => {
       const m = find(msg);
       for (const a of m.attachments ?? []) if (a.id === att) a.state = "fetching";

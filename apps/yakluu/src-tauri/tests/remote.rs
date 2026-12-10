@@ -388,3 +388,92 @@ async fn phone_that_stops_reading_is_hung_up() {
         .expect("a phone that stopped reading was never hung up");
     flood.abort();
 }
+
+#[tokio::test]
+async fn phone_uploads_and_reads_media() {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    let dir = tempfile::tempdir().unwrap();
+    let core = desktop(dir.path()).await;
+    let code = PairingCode::parse(&remote::pair_start_impl(&core).unwrap().code).unwrap();
+    let phone = Phone::new().await;
+    let mut s = phone.connect(&core, Some(code.secret)).await.unwrap();
+    let other = Node::start(rand::random(), NetMode::LocalOnlyForTests)
+        .await
+        .unwrap();
+    let their_code = yakluu_net::ContactCode {
+        key: other.public_key(),
+    }
+    .encode();
+    let contact = yakluu_app::commands::add_contact_impl(&core, &their_code, None)
+        .unwrap()
+        .contact
+        .key;
+
+    // 1.2 MB in three pieces of at most 512 KiB.
+    let data: Vec<u8> = (0..1_200_000u32).map(|i| (i % 241) as u8).collect();
+    let id = s
+        .request(
+            "upload_begin",
+            json!({ "name": "clip.bin", "size": data.len() }),
+        )
+        .await
+        .unwrap();
+    let id = id.as_str().unwrap().to_string();
+    let piece = 512 * 1024;
+    let chunk = |at: usize| json!({ "id": id, "offset": at, "dataB64": B64.encode(&data[at..(at + piece).min(data.len())]) });
+    // Out of order: refused.
+    assert!(s.request("upload_chunk", chunk(piece)).await.is_err());
+    for at in (0..data.len()).step_by(piece) {
+        s.request("upload_chunk", chunk(at)).await.unwrap();
+    }
+    let staged = s
+        .request("upload_finish", json!({ "id": id }))
+        .await
+        .unwrap();
+    assert_eq!(staged["size"], data.len());
+    assert_eq!(staged["kind"], "file");
+
+    let m = s
+        .request(
+            "send",
+            json!({ "contact": contact, "body": "", "replyTo": null, "attachments": [id] }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(m["attachments"][0]["id"], id.as_str());
+    assert_eq!(m["attachments"][0]["state"], "local");
+    let msg = m["id"].as_str().unwrap().to_string();
+
+    // Read back in pieces, as the phone shows it.
+    let mut got = Vec::new();
+    loop {
+        let part = s
+            .request(
+                "media_read",
+                json!({ "msg": msg, "att": id, "offset": got.len(), "len": piece, "thumb": false }),
+            )
+            .await
+            .unwrap();
+        let bytes = B64.decode(part.as_str().unwrap()).unwrap();
+        if bytes.is_empty() {
+            break;
+        }
+        assert!(bytes.len() <= piece);
+        got.extend_from_slice(&bytes);
+    }
+    assert_eq!(got, data);
+    // Only attachments of messages on this computer.
+    let elsewhere =
+        json!({ "msg": "00".repeat(16), "att": id, "offset": 0, "len": 10, "thumb": false });
+    assert!(s.request("media_read", elsewhere).await.is_err());
+    // The other attachment commands are open to phones too.
+    s.request("retry_attachment", json!({ "msg": msg, "att": id }))
+        .await
+        .unwrap();
+    s.request("discard_staged", json!({ "id": "11".repeat(16) }))
+        .await
+        .unwrap();
+    let poster = json!({ "id": "11".repeat(16), "thumbB64": "", "width": 1, "height": 1, "durationMs": null });
+    let err = s.request("set_poster", poster).await.unwrap_err();
+    assert!(!err.contains("can't do that"), "{err}");
+}

@@ -1,6 +1,7 @@
 // The phone web app (iPhone screen, touch), with a fake link to the computer.
 import { test, expect, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
+import { PNG } from "pngjs";
 
 const MOCK = fileURLToPath(new URL("./mock-backend.js", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fake-client.js", import.meta.url));
@@ -219,4 +220,64 @@ test("phone_picker_fits_and_reacts", async ({ page }) => {
   await picker.getByRole("button", { name: "Animals & Nature" }).tap();
   await picker.getByRole("button", { name: "dog face", exact: true }).tap();
   await expect(msg.locator(".react")).toHaveText("🐶 1");
+});
+
+// ---- Photos and videos on the phone ------------------------------------------------
+
+const phoneCalls = (page: Page, cmd: string) =>
+  page.evaluate((c) => (window as any).__mock.calls.filter((x: any) => x.cmd === c), cmd);
+
+test("phone_sends_photo_and_sees_it", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: [] } } });
+  // Her only chat opens by itself.
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  const png = new PNG({ width: 40, height: 30 });
+  png.data.fill(180);
+  // The 📎 button opens the iOS picker: photos and videos.
+  const input = page.locator('input[type="file"]');
+  await expect(input).toHaveAttribute("accept", "image/*,video/*");
+  await input.setInputFiles({ name: "IMG_0001.png", mimeType: "image/png", buffer: PNG.sync.write(png) });
+  await expect(page.getByRole("list", { name: "Files to send" })).toContainText("IMG_0001.png");
+  expect(await phoneCalls(page, "upload_chunk")).not.toHaveLength(0);
+  await page.getByRole("button", { name: "Send" }).tap();
+  expect((await phoneCalls(page, "send")).at(-1).args.attachments).toHaveLength(1);
+  // Shown from memory, read from the computer in pieces.
+  const img = page.getByRole("button", { name: "Open photo IMG_0001.png" }).locator("img");
+  await expect(img).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(40);
+  const reads = await phoneCalls(page, "media_read");
+  expect(reads.some((r: any) => r.args.thumb === false)).toBe(true);
+});
+
+test("phone_video_downloads_then_plays", async ({ page }) => {
+  const size = 1_200_000;
+  const bytes = Buffer.alloc(size, 7);
+  const video = {
+    id: "v1", name: "clip.mp4", mime: "video/mp4", size, kind: "video", state: "done", has_thumb: false,
+    width: 640, height: 360, duration_ms: 3000,
+  };
+  const msg = {
+    id: "m1", contact: SOFIA_KEY, from_me: false, ts: Date.now() - 1000, body: "", reply_to: null, edited: false,
+    pinned: false, status: "received", reactions: [], attachments: [video],
+  };
+  await open(page, {
+    cfg: {
+      contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: [msg] },
+      media: { v1: bytes.toString("base64") }, delay: { media_read: 150 },
+    },
+  });
+  // Her only chat opens by itself.
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  // Nothing is read until it's tapped.
+  const play = page.getByRole("button", { name: "Play clip.mp4" });
+  await expect(play).toContainText("1.1 MB");
+  expect(await phoneCalls(page, "media_read")).toHaveLength(0);
+  await play.tap();
+  await expect(page.getByRole("progressbar", { name: "Loading clip.mp4" })).toBeVisible();
+  // These bytes aren't a playable video: once read, it falls back to a card with Save.
+  const card = page.getByRole("group", { name: "clip.mp4" });
+  await expect(card).toContainText("Can't play this video here", { timeout: 10_000 });
+  const reads = (await phoneCalls(page, "media_read")).map((r: any) => r.args.offset);
+  expect(reads).toEqual([0, 524288, 1048576]);
+  await expect(card.getByRole("button", { name: "Save" })).toBeVisible();
 });
