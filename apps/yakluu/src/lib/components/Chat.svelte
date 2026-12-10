@@ -164,7 +164,7 @@
             if (k >= 0) chips[k].uploading = Math.floor((done * 100) / Math.max(1, f.size));
           });
           const local = URL.createObjectURL(f);
-          const k = at();
+          const k = closed ? -1 : at();
           if (k < 0) {
             // Removed while adding (the chat closed): don't keep it on the computer.
             api.discardStaged(s.id).catch(() => {});
@@ -231,7 +231,10 @@
   });
 
   // Files left in the composer when the chat closes aren't kept.
+  // Uploads still on their way are dropped as they finish.
+  let closed = false;
   onDestroy(() => {
+    closed = true;
     for (const c of chips) if (c.uploading === undefined) removeChip(c);
   });
 

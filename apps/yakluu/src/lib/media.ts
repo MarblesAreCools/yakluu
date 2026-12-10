@@ -46,18 +46,43 @@ export async function phoneBlob(msg: string, a: AttachmentView, thumb: boolean, 
   return new Blob(parts, { type: thumb ? "image/jpeg" : a.kind === "file" ? "application/octet-stream" : a.mime });
 }
 
-/** An address the page can show an attachment from. */
-const blobs = new Map<string, Promise<string>>();
-export function source(msg: string, a: AttachmentView, thumb = false, onprogress?: (done: number) => void): Promise<string> {
-  if (!isWeb) return Promise.resolve(mediaUrl(msg, a.id, thumb));
-  const key = `${a.id}${thumb ? ":t" : ""}`;
-  let p = blobs.get(key);
-  if (!p) {
-    p = phoneBlob(msg, a, thumb, onprogress).then((b) => URL.createObjectURL(b));
-    p.catch(() => blobs.delete(key));
-    blobs.set(key, p);
+/** Phone: most bytes of media kept in memory; the least recently shown go first. */
+const KEEP = 60 * 1024 * 1024;
+const blobs = new Map<string, { url: Promise<string>; size: number }>();
+const urls = new Map<string, Promise<string>>();
+
+function trim(keep: string) {
+  let total = 0;
+  for (const e of blobs.values()) total += e.size;
+  for (const [k, e] of blobs) {
+    if (total <= KEEP) break;
+    if (k === keep) continue;
+    blobs.delete(k);
+    total -= e.size;
+    e.url.then((u) => URL.revokeObjectURL(u)).catch(() => {});
   }
-  return p;
+}
+
+/** An address the page can show an attachment from (the same one each time it's asked). */
+export function source(msg: string, a: AttachmentView, thumb = false, onprogress?: (done: number) => void): Promise<string> {
+  const key = `${a.id}${thumb ? ":t" : ""}`;
+  if (!isWeb) {
+    let u = urls.get(key);
+    if (!u) urls.set(key, (u = Promise.resolve(mediaUrl(msg, a.id, thumb))));
+    return u;
+  }
+  const hit = blobs.get(key);
+  if (hit) {
+    // Most recently used goes to the back.
+    blobs.delete(key);
+    blobs.set(key, hit);
+    return hit.url;
+  }
+  const url = phoneBlob(msg, a, thumb, onprogress).then((b) => URL.createObjectURL(b));
+  url.catch(() => blobs.delete(key));
+  blobs.set(key, { url, size: thumb ? MAX_THUMB : a.size });
+  trim(key);
+  return url;
 }
 
 function toB64(bytes: Uint8Array): string {
@@ -101,6 +126,9 @@ export async function saveFile(msg: string, a: AttachmentView) {
 export function posterFrame(src: string): Promise<{ b64: string; width: number; height: number; durationMs: number | null } | null> {
   return new Promise((resolve) => {
     const v = document.createElement("video");
+    // Attachments come from another origin than the page: ask with CORS, or the
+    // canvas is locked and the frame can't be read (the app's scheme allows the app).
+    v.crossOrigin = "anonymous";
     v.muted = true;
     v.preload = "auto";
     const done = (r: Awaited<ReturnType<typeof posterFrame>>) => {

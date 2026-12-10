@@ -164,6 +164,15 @@ fn media_response(app: &AppHandle, request: &http::Request<Vec<u8>>) -> http::Re
     for (k, v) in headers {
         res = res.header(k, v);
     }
+    let origin = request
+        .headers()
+        .get(http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if let Some(o) = media::cors_origin(origin) {
+        res = res
+            .header(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, o)
+            .header(http::header::VARY, "Origin");
+    }
     res.body(body).unwrap_or_default()
 }
 

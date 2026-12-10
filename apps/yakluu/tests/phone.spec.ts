@@ -245,6 +245,9 @@ test("phone_sends_photo_and_sees_it", async ({ page }) => {
   const img = page.getByRole("button", { name: "Open photo IMG_0001.png" }).locator("img");
   await expect(img).toHaveAttribute("src", /^blob:/);
   await expect.poll(() => img.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(40);
+  // Opened, the whole photo is read from the computer.
+  await page.getByRole("button", { name: "Open photo IMG_0001.png" }).tap();
+  await expect(page.getByRole("dialog", { name: "Photo viewer" }).locator("img")).toHaveAttribute("src", /^blob:/);
   const reads = await phoneCalls(page, "media_read");
   expect(reads.some((r: any) => r.args.thumb === false)).toBe(true);
 });
@@ -280,4 +283,30 @@ test("phone_video_downloads_then_plays", async ({ page }) => {
   const reads = (await phoneCalls(page, "media_read")).map((r: any) => r.args.offset);
   expect(reads).toEqual([0, 524288, 1048576]);
   await expect(card.getByRole("button", { name: "Save" })).toBeVisible();
+});
+
+test("phone_shows_thumbnails_until_opened", async ({ page }) => {
+  const pic = (w: number) => {
+    const p = new PNG({ width: w, height: w });
+    p.data.fill(120);
+    return PNG.sync.write(p).toString("base64");
+  };
+  const photo = {
+    id: "p1", name: "beach.jpg", mime: "image/png", size: 99, kind: "image", state: "done", has_thumb: true,
+    width: 400, height: 400, duration_ms: null,
+  };
+  const msg = {
+    id: "m1", contact: SOFIA_KEY, from_me: false, ts: Date.now() - 1000, body: "", reply_to: null, edited: false,
+    pinned: false, status: "received", reactions: [], attachments: [photo],
+  };
+  await open(page, {
+    cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: [msg] }, media: { p1: pic(400), "p1:thumb": pic(20) } },
+  });
+  const inline = page.getByRole("button", { name: "Open photo beach.jpg" }).locator("img");
+  await expect.poll(() => inline.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(20);
+  expect((await phoneCalls(page, "media_read")).every((r: any) => r.args.thumb)).toBe(true);
+  // The whole photo is read only to look at it.
+  await page.getByRole("button", { name: "Open photo beach.jpg" }).tap();
+  const big = page.getByRole("dialog", { name: "Photo viewer" }).locator("img");
+  await expect.poll(() => big.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(400);
 });

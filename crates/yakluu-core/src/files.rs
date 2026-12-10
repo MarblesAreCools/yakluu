@@ -110,7 +110,20 @@ pub struct Files {
     conns: Mutex<HashMap<Key, Connection>>,
     pace: Mutex<Option<Duration>>,
     served: Mutex<Vec<(AttId, u64)>>,
+    /// Per download: tries in a row that ended early with nothing new, and
+    /// mismatches so far (kept across reconnects).
+    tries: Mutex<HashMap<AttId, Tries>>,
 }
+
+#[derive(Default, Clone, Copy)]
+struct Tries {
+    stalls: u32,
+    mismatches: u32,
+}
+
+/// A download that keeps ending early without anything new is given up
+/// (the sender's copy is likely damaged), so the ones after it still come.
+const MAX_STALLS: u32 = 3;
 
 struct Throttle(Option<Instant>);
 
@@ -134,6 +147,7 @@ impl Files {
             conns: Mutex::new(HashMap::new()),
             pace: Mutex::new(None),
             served: Mutex::new(Vec::new()),
+            tries: Mutex::new(HashMap::new()),
         }
     }
 
@@ -191,7 +205,25 @@ impl Files {
         }
     }
 
+    fn tries(&self, att: &AttId) -> Tries {
+        self.tries
+            .lock()
+            .expect("tries lock")
+            .get(att)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn set_tries(&self, att: &AttId, t: Option<Tries>) {
+        let mut all = self.tries.lock().expect("tries lock");
+        match t {
+            Some(t) => all.insert(*att, t),
+            None => all.remove(att),
+        };
+    }
+
     fn give_up(&self, msg: &MsgId, att: &AttId) {
+        self.set_tries(att, None);
         self.media.remove(att);
         if self
             .store
@@ -283,7 +315,6 @@ impl Files {
         else {
             return Ok(());
         };
-        let mut mismatches = 0;
         loop {
             if self.store.att_state(att).ok().flatten() != Some(AttState::Fetching) {
                 return Ok(());
@@ -310,7 +341,17 @@ impl Files {
                 let want = ((size - done) as usize).min(buf.len());
                 let n = match recv.read(&mut buf[..want]).await {
                     Ok(Some(n)) => n,
-                    _ => return Err(FileError::Lost),
+                    _ => {
+                        let mut t = self.tries(att);
+                        t.stalls = if done == start { t.stalls + 1 } else { 0 };
+                        if t.stalls >= MAX_STALLS {
+                            drop(w);
+                            self.give_up(msg, att);
+                            return Ok(());
+                        }
+                        self.set_tries(att, Some(t));
+                        return Err(FileError::Lost);
+                    }
                 };
                 if let Err(e) = w.write(&buf[..n]) {
                     if matches!(e, MediaError::TooLarge) {
@@ -350,6 +391,7 @@ impl Files {
             };
             match result {
                 Ok(()) => {
+                    self.set_tries(att, None);
                     if self
                         .store
                         .set_att_state(att, AttState::Done)
@@ -369,9 +411,11 @@ impl Files {
                     }
                     return Ok(());
                 }
-                Err(MediaError::Mismatch) if mismatches == 0 => {
+                Err(MediaError::Mismatch) if self.tries(att).mismatches == 0 => {
                     // Maybe damaged on the way: once more, from the start.
-                    mismatches += 1;
+                    let mut t = self.tries(att);
+                    t.mismatches += 1;
+                    self.set_tries(att, Some(t));
                     self.media.remove(att);
                 }
                 Err(_) => {

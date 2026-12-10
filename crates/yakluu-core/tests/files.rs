@@ -286,3 +286,20 @@ async fn delete_removes_media() {
         None
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn damaged_source_fails_and_the_queue_moves_on() {
+    let (a, b) = pair().await;
+    let bad = stage(&a, 8, &data(300_000, 3));
+    // The sender's own copy goes bad partway (a damaged disk).
+    let path = a._dir.path().join(hex::encode([8u8; 16]));
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[200_000] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    send(&a, b.key(), vec![bad]);
+    let good = stage(&a, 9, &data(1000, 5));
+    send(&a, b.key(), vec![good]);
+    // It gives up on the damaged one (Retry is offered) and still gets the next.
+    wait_until(|| state(&b, 8) == Some(AttState::Failed)).await;
+    wait_until(|| state(&b, 9) == Some(AttState::Done)).await;
+}

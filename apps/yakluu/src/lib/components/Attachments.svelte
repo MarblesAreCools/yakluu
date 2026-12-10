@@ -20,6 +20,17 @@
   const tapToPlay = (a: AttachmentView) => isWeb && a.kind === "video" && !wanted[a.id];
   const load = (a: AttachmentView) =>
     source(m.id, a, false, (done) => (loaded[a.id] = Math.floor((done * 100) / Math.max(1, a.size))));
+  // One promise per video, so a change to the message (a reaction, a pin) doesn't
+  // rebuild the player and stop it.
+  const players = new Map<string, Promise<[string, string | undefined]>>();
+  const player = (a: AttachmentView) => {
+    let p = players.get(a.id);
+    if (!p) {
+      p = Promise.all([load(a), a.has_thumb ? source(m.id, a, true) : Promise.resolve(undefined)]);
+      players.set(a.id, p);
+    }
+    return p;
+  };
 
   const pct = (a: AttachmentView) => {
     const p = app.progress[a.id];
@@ -44,7 +55,8 @@
         <button class="btn" onclick={() => onretry(a.id)}>Retry</button>
       {:else if inline(a) && present(a) && a.kind === "image"}
         <button class="photo" aria-label="Open photo {a.name}" onclick={() => onopen(a.id)}>
-          {#await source(m.id, a) then src}
+          <!-- Phones show the small preview here; the whole photo is read when it's opened. -->
+          {#await source(m.id, a, isWeb && a.has_thumb) then src}
             <img {src} alt={a.name} style:aspect-ratio={ratio(a)} onerror={() => (broken[a.id] = true)} />
           {/await}
         </button>
@@ -56,7 +68,7 @@
           <span class="tri">▶</span><span class="size">{sizeText(a.size)}</span>
         </button>
       {:else if inline(a) && present(a) && a.kind === "video"}
-        {#await Promise.all([load(a), a.has_thumb ? source(m.id, a, true) : Promise.resolve(undefined)])}
+        {#await player(a)}
           <div class="progress loading">
             <div class="bar" role="progressbar" aria-label="Loading {a.name}" aria-valuemin="0" aria-valuemax="100"
               aria-valuenow={loaded[a.id] ?? 0}><span style:width="{loaded[a.id] ?? 0}%"></span></div>

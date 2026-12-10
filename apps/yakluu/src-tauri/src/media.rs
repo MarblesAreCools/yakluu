@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
@@ -25,6 +26,9 @@ pub const MAX_PIECE: usize = 512 * 1024;
 pub const MAX_RANGE: u64 = 4 * 1024 * 1024;
 /// Files waiting in the composer (all chats together).
 const MAX_STAGED: usize = 3 * MAX_ATTACHMENTS;
+/// A staged file or upload untouched this long was abandoned (a phone that
+/// went away mid-upload, a chat closed mid-paste): its room and disk are freed.
+pub const STALE: Duration = Duration::from_secs(2 * 3600);
 /// Thumbnails are made only for pictures up to this size.
 const MAX_THUMB_SOURCE: u64 = 50 * 1024 * 1024;
 const OCTET: &str = "application/octet-stream";
@@ -134,6 +138,8 @@ pub struct Staging {
     pub files: MediaStore,
     items: Mutex<HashMap<AttId, Attachment>>,
     uploads: Mutex<HashMap<AttId, Upload>>,
+    /// When each staged file or upload was last added to.
+    touched: Mutex<HashMap<AttId, Instant>>,
 }
 
 impl Staging {
@@ -145,10 +151,31 @@ impl Staging {
             files,
             items: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
+            touched: Mutex::new(HashMap::new()),
         })
     }
 
+    fn touch(&self, id: &AttId) {
+        self.touched.lock().unwrap().insert(*id, Instant::now());
+    }
+
+    /// Frees what was abandoned before `now - STALE`.
+    pub fn prune_at(&self, now: Instant) {
+        let old: Vec<AttId> = self
+            .touched
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, t)| now.saturating_duration_since(**t) > STALE)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in old {
+            self.discard(&id);
+        }
+    }
+
     fn room(&self) -> Result<(), String> {
+        self.prune_at(Instant::now());
         let n = self.items.lock().unwrap().len() + self.uploads.lock().unwrap().len();
         if n >= MAX_STAGED {
             return Err(TOO_MANY.into());
@@ -223,6 +250,7 @@ impl Staging {
         };
         let view = staged_view(&att);
         self.items.lock().unwrap().insert(id, att);
+        self.touch(&id);
         view
     }
 
@@ -243,6 +271,7 @@ impl Staging {
                 hash: None,
             },
         );
+        self.touch(&id);
         Ok(hex::encode(id))
     }
 
@@ -267,6 +296,7 @@ impl Staging {
         w.write(data).map_err(|e| e.to_string())?;
         up.hasher.update(data);
         up.written = end;
+        self.touch(id);
         if last {
             let hash = *up.hasher.finalize().as_bytes();
             w.finish(up.size, hash).map_err(|e| e.to_string())?;
@@ -334,6 +364,7 @@ impl Staging {
     pub fn discard(&self, id: &AttId) {
         self.items.lock().unwrap().remove(id);
         self.uploads.lock().unwrap().remove(id);
+        self.touched.lock().unwrap().remove(id);
         self.files.remove(id);
     }
 
@@ -357,8 +388,10 @@ impl Staging {
     /// Forgets attachments that were sent (their files moved to the media folder).
     pub fn forget(&self, ids: &[AttId]) {
         let mut items = self.items.lock().unwrap();
+        let mut touched = self.touched.lock().unwrap();
         for id in ids {
             items.remove(id);
+            touched.remove(id);
         }
     }
 }
@@ -549,6 +582,21 @@ pub fn save_to(
     Ok(())
 }
 
+/// The app's own page, on each system (and the dev server in debug builds).
+const APP_ORIGINS: &[&str] = &[
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    #[cfg(debug_assertions)]
+    "http://localhost:1421",
+];
+
+/// The origin to allow for a CORS read (so the page can grab a video frame):
+/// only the app's own page, never anything else.
+pub fn cors_origin(origin: Option<&str>) -> Option<&str> {
+    origin.filter(|o| APP_ORIGINS.contains(o))
+}
+
 /// A response from the `yakluu-media` scheme: status, headers, body.
 pub type Reply = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
@@ -693,6 +741,7 @@ mod tests {
     use super::*;
     use crate::commands::{add_contact_impl, send_impl};
     use crate::core::AppCore;
+    use std::time::{Duration, Instant};
     use yakluu_net::{ContactCode, MemoryStore, NetMode};
 
     fn png(w: u32, h: u32) -> Vec<u8> {
@@ -747,6 +796,48 @@ mod tests {
         let p = dir.path().join("pic.svg");
         std::fs::write(&p, b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
         assert_eq!(staging.stage_path(&p).unwrap().kind, "file");
+    }
+
+    #[test]
+    fn stale_uploads_and_staged_files_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = Staging::open(&dir.path().join("staging"), &[1; 32]).unwrap();
+        // An upload abandoned halfway (the phone went away), and a picked file left waiting.
+        let up = att_from_hex(&staging.upload_begin("v.mov", 3 * CHUNK as u64).unwrap()).unwrap();
+        staging.upload_chunk(&up, 0, &vec![1; CHUNK]).unwrap();
+        let p = dir.path().join("a.bin");
+        std::fs::write(&p, b"abc").unwrap();
+        let left = att_from_hex(&staging.stage_path(&p).unwrap().id).unwrap();
+        assert!(staging.files.stored(&up) > 0);
+        // Not yet: still there an hour later.
+        staging.prune_at(Instant::now() + Duration::from_secs(3600));
+        assert!(staging.get(&[left]).is_ok());
+        // Hours later both are gone, files included, and their room is free again.
+        staging.prune_at(Instant::now() + STALE + Duration::from_secs(1));
+        assert!(staging.get(&[left]).is_err());
+        assert!(staging
+            .upload_chunk(&up, CHUNK as u64, &vec![1; CHUNK])
+            .is_err());
+        assert_eq!(staging.files.stored(&up), 0);
+        assert_eq!(staging.files.len(&left), None);
+        for _ in 0..MAX_STAGED {
+            staging.upload_begin("x", 1).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_the_app_page_may_read_media_with_cors() {
+        for ok in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ] {
+            assert_eq!(cors_origin(Some(ok)), Some(ok), "{ok}");
+        }
+        for no in ["https://evil.example", "http://localhost:1421x", "null", ""] {
+            assert_eq!(cors_origin(Some(no)), None, "{no}");
+        }
+        assert_eq!(cors_origin(None), None);
     }
 
     #[test]

@@ -1121,3 +1121,84 @@ test("paste_image_stages_it", async ({ page }) => {
   await page.getByRole("button", { name: "Send" }).click();
   expect((await calls(page, "send")).at(-1).args.attachments).toHaveLength(1);
 });
+
+/** A short real video, recorded in the page (base64 WebM). */
+async function recordWebm(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 48;
+    const g = c.getContext("2d")!;
+    const rec = new MediaRecorder(c.captureStream(15), { mimeType: "video/webm" });
+    const parts: Blob[] = [];
+    rec.ondataavailable = (e) => parts.push(e.data);
+    rec.start();
+    for (let i = 0; i < 12; i++) {
+      g.fillStyle = `hsl(${i * 30} 80% 50%)`;
+      g.fillRect(0, 0, 64, 48);
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    await new Promise((r) => { rec.onstop = r; rec.stop(); });
+    const buf = new Uint8Array(await new Blob(parts).arrayBuffer());
+    let s = "";
+    for (const x of buf) s += String.fromCharCode(x);
+    return btoa(s);
+  });
+}
+
+test("desktop_video_gets_poster_frame", async ({ page }) => {
+  // Like the real app, attachments come from another origin than the page.
+  let video = Buffer.alloc(0);
+  await page.route("http://media.test/**", (route) =>
+    route.fulfill({ contentType: "video/webm", body: video, headers: { "Access-Control-Allow-Origin": "http://localhost:4173" } }));
+  await page.addInitScript(() => ((window as any).__YAKLUU_MEDIA_BASE__ = "http://media.test/"));
+  await open(page, {
+    first_run: false, contacts: [sofia()],
+    pick: ["/home/u/clip.webm"], files: { "/home/u/clip.webm": { size: 5000, mime: "video/webm" } },
+  });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const b64 = await recordWebm(page);
+  video = Buffer.from(b64, "base64");
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await expect.poll(async () => (await calls(page, "set_poster")).length, { timeout: 10_000 }).toBe(1);
+  const poster = (await calls(page, "set_poster"))[0].args;
+  expect(poster.width).toBe(64);
+  expect(atob(poster.thumbB64).slice(0, 2)).toBe("\xff\xd8");
+});
+
+test("upload_finishing_after_chat_closes_is_dropped", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()], delay: { upload_chunk: 400 } });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(1000)], "notes.bin"));
+    document.querySelector("textarea")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(page.getByRole("list", { name: "Files to send" })).toContainText("Adding");
+  // Off to another chat while it's still on its way.
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await expect.poll(async () => (await calls(page, "upload_finish")).length).toBe(1);
+  await expect.poll(async () => (await calls(page, "discard_staged")).length).toBe(1);
+});
+
+test("video_keeps_playing_when_its_message_changes", async ({ page }) => {
+  let video = Buffer.alloc(0);
+  await page.route("http://media.test/**", (route) =>
+    route.fulfill({ contentType: "video/webm", body: video, headers: { "Access-Control-Allow-Origin": "http://localhost:4173" } }));
+  await page.addInitScript(() => ((window as any).__YAKLUU_MEDIA_BASE__ = "http://media.test/"));
+  await open(page, { first_run: false, contacts: [sofia()] });
+  video = Buffer.from(await recordWebm(page), "base64");
+  await page.evaluate((k) => (window as any).__mock.receiveMedia(k, [{
+    id: "v", name: "clip.webm", mime: "video/webm", size: 5000, kind: "video", state: "done", has_thumb: false,
+    width: 64, height: 48, duration_ms: 800 }]), SOFIA_KEY);
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const el = page.locator(".msg video");
+  await expect.poll(() => el.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(0);
+  await el.evaluate((v) => ((v as any).__mark = true));
+  // She reacts to it: the same player stays.
+  const id = await page.evaluate(() => (window as any).__mock.calls.length && document.querySelector(".msg")!.getAttribute("data-id"));
+  await page.evaluate((id) => (window as any).__mock.update(id, { reactions: [{ emoji: "👍", mine: false }] }), id);
+  await expect(page.locator(".msg")).toContainText("👍");
+  await page.waitForTimeout(100);
+  expect(await el.evaluate((v) => (v as any).__mark === true)).toBe(true);
+});
