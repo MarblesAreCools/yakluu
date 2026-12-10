@@ -2,7 +2,8 @@
 
 use crate::avatar::validate_avatar;
 use crate::model::{
-    new_id, now_ms, Event, EventBody, Key, Message, MessageStatus, MsgId, Profile, Snapshot,
+    clean_file_name, new_id, now_ms, Attachment, Event, EventBody, Key, Message, MessageStatus,
+    MsgId, Profile, Snapshot, MAX_ATTACHMENTS, MAX_FILE, MAX_THUMB,
 };
 use crate::store::{Store, StoreError};
 
@@ -67,6 +68,36 @@ fn check_body(body: &str) -> Result<(), ApplyError> {
     Ok(())
 }
 
+/// Checks a message's files and returns them with safe names. Ids must be new
+/// (a peer can't take over an attachment that already exists here).
+fn check_attachments(store: &Store, atts: &[Attachment]) -> Result<Vec<Attachment>, ApplyError> {
+    if atts.len() > MAX_ATTACHMENTS {
+        return Err(ApplyError::Invalid);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(atts.len());
+    for a in atts {
+        let mime_ok = !a.mime.is_empty()
+            && a.mime.len() <= 100
+            && a.mime.contains('/')
+            && a.mime.bytes().all(|b| b.is_ascii_graphic());
+        if a.size > MAX_FILE
+            || a.thumb.as_ref().is_some_and(|t| t.len() > MAX_THUMB)
+            || !mime_ok
+            || !seen.insert(a.id)
+            || store.attachment_owner(&a.id)?.is_some()
+        {
+            return Err(ApplyError::Invalid);
+        }
+        out.push(Attachment {
+            name: clean_file_name(&a.name),
+            mime: a.mime.to_ascii_lowercase(),
+            ..a.clone()
+        });
+    }
+    Ok(out)
+}
+
 fn check_emoji(emoji: &str) -> Result<(), ApplyError> {
     if emoji.is_empty() || emoji.len() > MAX_EMOJI {
         return Err(ApplyError::Invalid);
@@ -102,8 +133,13 @@ pub fn local_send(
     contact: &Key,
     body: &str,
     reply_to: Option<MsgId>,
+    attachments: Vec<Attachment>,
 ) -> Result<Message, ApplyError> {
     check_body(body)?;
+    if body.trim().is_empty() && attachments.is_empty() {
+        return Err(ApplyError::Invalid);
+    }
+    let attachments = check_attachments(store, &attachments)?;
     let now = now_ms();
     let id = new_id(now);
     let m = Message {
@@ -120,6 +156,7 @@ pub fn local_send(
         grace_until: None,
         status: MessageStatus::Waiting,
         reactions: vec![],
+        attachments,
     };
     store.atomically(|| {
         store.upsert_message(&m)?;
@@ -132,6 +169,7 @@ pub fn local_send(
                     id,
                     body: m.body.clone(),
                     reply_to,
+                    attachments: m.attachments.clone(),
                 },
             },
         )?;
@@ -228,6 +266,7 @@ fn local_pin_inner(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, A
         ts: m.ts,
         body: m.body.clone(),
         reply_to: m.reply_to,
+        attachments: m.attachments.clone(),
     });
     queue(
         store,
@@ -320,11 +359,17 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
         Ok(store.message(id)?.filter(|m| m.contact == *contact))
     };
     match &ev.body {
-        EventBody::Msg { id, body, reply_to } => {
+        EventBody::Msg {
+            id,
+            body,
+            reply_to,
+            attachments,
+        } => {
             check_body(body)?;
             if store.message(id)?.is_some() {
                 return Ok(out);
             }
+            let attachments = check_attachments(store, attachments)?;
             store.upsert_message(&Message {
                 id: *id,
                 contact: *contact,
@@ -339,6 +384,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                 grace_until: None,
                 status: MessageStatus::Received,
                 reactions: vec![],
+                attachments,
             })?;
             out.inserted.push(*id);
             out.changed.push(*id);
@@ -401,6 +447,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                     gone_for_good,
                 ) {
                     check_body(&snap.body)?;
+                    let attachments = check_attachments(store, &snap.attachments)?;
                     store.upsert_message(&Message {
                         id: *id,
                         contact: *contact,
@@ -415,6 +462,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                         grace_until: None,
                         status: MessageStatus::Received,
                         reactions: vec![],
+                        attachments,
                     })?;
                     out.changed.push(*id);
                 }
@@ -482,6 +530,7 @@ mod tests {
                 id,
                 body: body.into(),
                 reply_to: None,
+                attachments: vec![],
             },
         }
     }
@@ -510,7 +559,7 @@ mod tests {
     #[test]
     fn apply_rejects_foreign_edit() {
         let s = store();
-        let mine = local_send(&s, &ME_PEER, "mine", None).unwrap();
+        let mine = local_send(&s, &ME_PEER, "mine", None, vec![]).unwrap();
         let r = apply_remote(
             &s,
             &ME_PEER,
@@ -547,7 +596,7 @@ mod tests {
             Err(ApplyError::Invalid)
         ));
         assert!(matches!(
-            local_send(&s, &ME_PEER, &long, None),
+            local_send(&s, &ME_PEER, &long, None, vec![]),
             Err(ApplyError::Invalid)
         ));
     }
@@ -636,7 +685,7 @@ mod tests {
     #[test]
     fn delete_frees_slot() {
         let s = store();
-        let mine = local_send(&s, &ME_PEER, "bye", None).unwrap();
+        let mine = local_send(&s, &ME_PEER, "bye", None, vec![]).unwrap();
         for i in 0..999 {
             apply_remote(&s, &ME_PEER, &remote_msg(10_000 + i, "m")).unwrap();
         }
@@ -677,6 +726,7 @@ mod tests {
             ts: 5,
             body: "keep me".into(),
             reply_to: None,
+            attachments: vec![],
         };
         let r = apply_remote(
             &s,
@@ -759,7 +809,7 @@ mod tests {
     #[test]
     fn local_send_queues_event_with_message_id() {
         let s = store();
-        let m = local_send(&s, &ME_PEER, "hi", None).unwrap();
+        let m = local_send(&s, &ME_PEER, "hi", None, vec![]).unwrap();
         let pending = s.pending(&ME_PEER).unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, m.id);
@@ -774,7 +824,7 @@ mod tests {
     #[test]
     fn pin_does_not_resurrect_deleted_message() {
         let s = store();
-        let m = local_send(&s, &ME_PEER, "oops", None).unwrap();
+        let m = local_send(&s, &ME_PEER, "oops", None, vec![]).unwrap();
         local_delete(&s, &m.id).unwrap();
         // Their pin crossed my delete in flight.
         let pin = ev(
@@ -787,6 +837,7 @@ mod tests {
                     ts: m.ts,
                     body: "oops".into(),
                     reply_to: None,
+                    attachments: vec![],
                 }),
             },
         );
@@ -912,6 +963,7 @@ mod tests {
                     ts: now - 5,
                     body: "I owe you $500".into(),
                     reply_to: None,
+                    attachments: vec![],
                 }),
             },
         );
@@ -935,6 +987,7 @@ mod tests {
                     ts: now - 5,
                     body: "remember this".into(),
                     reply_to: None,
+                    attachments: vec![],
                 }),
             },
         );
@@ -956,12 +1009,13 @@ mod tests {
                     id,
                     body: format!("spam {i}"),
                     reply_to: None,
+                    attachments: vec![],
                 },
             };
             apply_remote(&s, &ME_PEER, &e).unwrap();
         }
         std::thread::sleep(std::time::Duration::from_millis(3));
-        let mine = local_send(&s, &ME_PEER, "newest", None).unwrap();
+        let mine = local_send(&s, &ME_PEER, "newest", None, vec![]).unwrap();
         // Mine sorts last, and nothing the peer sent is dated in the future.
         let newest = s.messages(&ME_PEER, 11, None).unwrap();
         assert_eq!(newest.last().unwrap().id, mine.id);
@@ -971,7 +1025,7 @@ mod tests {
     #[test]
     fn deleting_an_unsent_message_never_sends_it() {
         let s = store();
-        let m = local_send(&s, &ME_PEER, "secret", None).unwrap();
+        let m = local_send(&s, &ME_PEER, "secret", None, vec![]).unwrap();
         local_react(&s, &m.id, "👍", true).unwrap();
         local_delete(&s, &m.id).unwrap();
         // Only the delete goes out, in case the message was already in flight.
@@ -983,7 +1037,7 @@ mod tests {
     #[test]
     fn editing_an_unsent_message_sends_only_the_new_text() {
         let s = store();
-        let m = local_send(&s, &ME_PEER, "draft", None).unwrap();
+        let m = local_send(&s, &ME_PEER, "draft", None, vec![]).unwrap();
         local_edit(&s, &m.id, "final").unwrap();
         // The queued message carries the new text; the old text never leaves.
         let pending = s.pending(&ME_PEER).unwrap();
@@ -1014,5 +1068,218 @@ mod tests {
         );
         let out = apply_remote(&s, &ME_PEER, &theirs).unwrap();
         assert_eq!(out.changed, vec![msg.id]);
+    }
+
+    // ---- Attachments ----
+
+    fn att(b: u8, size: u64) -> Attachment {
+        Attachment {
+            id: [b; 16],
+            name: format!("photo {b}.jpg"),
+            mime: "image/jpeg".into(),
+            size,
+            hash: [b; 32],
+            thumb: Some(vec![1, 2, 3]),
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+        }
+    }
+
+    fn remote_with(ts: i64, body: &str, atts: Vec<Attachment>) -> Event {
+        let id = new_id(ts);
+        Event {
+            id,
+            ts,
+            body: EventBody::Msg {
+                id,
+                body: body.into(),
+                reply_to: None,
+                attachments: atts,
+            },
+        }
+    }
+
+    #[test]
+    fn msg_with_attachments_roundtrips_and_queues_fetch() {
+        let s = store();
+        let e = remote_with(10, "look", vec![att(1, 5), att(2, 0)]);
+        let EventBody::Msg { id, .. } = e.body else {
+            unreachable!()
+        };
+        apply_remote(&s, &ME_PEER, &e).unwrap();
+        let m = s.message(&id).unwrap().unwrap();
+        assert_eq!(m.attachments.len(), 2);
+        assert_eq!(m.attachments[0].thumb, Some(vec![1, 2, 3]));
+        assert_eq!(
+            s.fetch_queue(&ME_PEER).unwrap(),
+            vec![(id, [1; 16]), (id, [2; 16])]
+        );
+        assert_eq!(s.att_state(&[1; 16]).unwrap(), Some(AttState::Fetching));
+        assert!(s.set_att_state(&[1; 16], AttState::Done).unwrap());
+        assert_eq!(s.fetch_queue(&ME_PEER).unwrap(), vec![(id, [2; 16])]);
+
+        // Mine are local and never fetched; sending queues them in the event.
+        let mine = local_send(&s, &ME_PEER, "", None, vec![att(3, 9)]).unwrap();
+        assert_eq!(s.att_state(&[3; 16]).unwrap(), Some(AttState::Local));
+        let pending = s.pending(&ME_PEER).unwrap();
+        let EventBody::Msg { attachments, .. } = &pending.last().unwrap().body else {
+            panic!("expected the message")
+        };
+        assert_eq!(attachments, &mine.attachments);
+
+        // Deleting the message takes its attachment rows along.
+        local_delete(&s, &mine.id).unwrap();
+        assert_eq!(s.att_state(&[3; 16]).unwrap(), None);
+        assert!(!s.attachment_ids().unwrap().contains(&[3; 16]));
+        assert!(s.attachment_ids().unwrap().contains(&[1; 16]));
+    }
+
+    #[test]
+    fn remote_attachments_validated() {
+        let s = store();
+        let bad: Vec<Vec<Attachment>> = vec![
+            (0..11).map(|i| att(i, 1)).collect(),
+            vec![att(1, MAX_FILE + 1)],
+            vec![Attachment {
+                thumb: Some(vec![0; MAX_THUMB + 1]),
+                ..att(1, 1)
+            }],
+            vec![Attachment {
+                mime: "image jpeg".into(),
+                ..att(1, 1)
+            }],
+            vec![att(1, 1), att(1, 2)],
+        ];
+        for (i, atts) in bad.into_iter().enumerate() {
+            let e = remote_with(10 + i as i64, "x", atts);
+            assert_eq!(
+                apply_remote(&s, &ME_PEER, &e),
+                Err(ApplyError::Invalid),
+                "case {i}"
+            );
+        }
+        // A peer can't reuse an attachment id that's already here (e.g. one of mine).
+        local_send(&s, &ME_PEER, "mine", None, vec![att(7, 1)]).unwrap();
+        let steal = remote_with(30, "x", vec![att(7, 1)]);
+        assert_eq!(apply_remote(&s, &ME_PEER, &steal), Err(ApplyError::Invalid));
+        assert_eq!(s.att_state(&[7; 16]).unwrap(), Some(AttState::Local));
+
+        // Names are made safe rather than refused.
+        let named = Attachment {
+            name: "../../etc/pa\u{7}sswd\\x".into(),
+            mime: "Image/PNG".into(),
+            ..att(8, 1)
+        };
+        let e = remote_with(
+            40,
+            "",
+            vec![
+                named,
+                Attachment {
+                    name: "  ".into(),
+                    ..att(9, 1)
+                },
+            ],
+        );
+        let EventBody::Msg { id, .. } = e.body else {
+            unreachable!()
+        };
+        apply_remote(&s, &ME_PEER, &e).unwrap();
+        let m = s.message(&id).unwrap().unwrap();
+        assert_eq!(m.attachments[0].name, ".._.._etc_passwd_x");
+        assert_eq!(m.attachments[0].mime, "image/png");
+        assert_eq!(m.attachments[1].name, "file");
+        assert_eq!(
+            clean_file_name(&"é".repeat(300)).chars().count(),
+            MAX_FILE_NAME
+        );
+    }
+
+    #[test]
+    fn caption_optional_with_attachments() {
+        let s = store();
+        assert!(local_send(&s, &ME_PEER, "  ", None, vec![]).is_err());
+        assert!(local_send(&s, &ME_PEER, "", None, vec![att(1, 1)]).is_ok());
+        assert!(local_send(
+            &s,
+            &ME_PEER,
+            "",
+            None,
+            (20..31).map(|i| att(i, 1)).collect()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn pin_restore_keeps_attachments() {
+        let s = store();
+        let id = new_id(5);
+        let pin = ev(
+            now_ms(),
+            EventBody::Pin {
+                id,
+                pinned: true,
+                snapshot: Some(Snapshot {
+                    from_sender: true,
+                    ts: 5,
+                    body: "".into(),
+                    reply_to: None,
+                    attachments: vec![att(4, 10)],
+                }),
+            },
+        );
+        apply_remote(&s, &ME_PEER, &pin).unwrap();
+        let m = s.message(&id).unwrap().unwrap();
+        assert_eq!(m.attachments, vec![att(4, 10)]);
+        assert_eq!(s.fetch_queue(&ME_PEER).unwrap(), vec![(id, [4; 16])]);
+
+        // My own pin carries the files in its snapshot.
+        let mine = local_send(&s, &ME_PEER, "", None, vec![att(5, 1)]).unwrap();
+        local_pin(&s, &mine.id, true).unwrap();
+        let pending = s.pending(&ME_PEER).unwrap();
+        let EventBody::Pin {
+            snapshot: Some(snap),
+            ..
+        } = &pending.last().unwrap().body
+        else {
+            panic!("expected the pin")
+        };
+        assert_eq!(snap.attachments, mine.attachments);
+    }
+
+    #[test]
+    fn old_event_without_attachments_still_parses() {
+        let id = [3u8; 16];
+        let json = format!(
+            r#"{{"id":{id:?},"ts":1,"body":{{"Msg":{{"id":{id:?},"body":"hi","reply_to":null}}}}}}"#
+        );
+        let e: Event = serde_json::from_str(&json).unwrap();
+        assert!(matches!(e.body, EventBody::Msg { ref attachments, .. } if attachments.is_empty()));
+        let m = r#"{"id":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"contact":[2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],"from_me":true,"ts":1,"body":"x","reply_to":null,"edited":false,"deleted":false,"pinned":false,"pin_ts":0,"grace_until":null,"status":"waiting","reactions":[]}"#;
+        let m: Message = serde_json::from_str(m).unwrap();
+        assert!(m.attachments.is_empty());
+    }
+
+    #[test]
+    fn preview_for_media() {
+        let s = store();
+        let photo = local_send(&s, &ME_PEER, "", None, vec![att(1, 1)]).unwrap();
+        assert_eq!(preview(&photo), "📷 Photo");
+        let video = Attachment {
+            mime: "video/mp4".into(),
+            ..att(2, 1)
+        };
+        let doc = Attachment {
+            mime: "application/pdf".into(),
+            name: "plan.pdf".into(),
+            ..att(3, 1)
+        };
+        let both = local_send(&s, &ME_PEER, "", None, vec![video, att(4, 1)]).unwrap();
+        assert_eq!(preview(&both), "🎬 Video +1");
+        let file = local_send(&s, &ME_PEER, "", None, vec![doc]).unwrap();
+        assert_eq!(preview(&file), "📎 plan.pdf");
+        let captioned = local_send(&s, &ME_PEER, "look!", None, vec![att(5, 1)]).unwrap();
+        assert_eq!(preview(&captioned), "look!");
     }
 }

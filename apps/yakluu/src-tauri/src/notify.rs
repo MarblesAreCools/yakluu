@@ -139,6 +139,7 @@ mod tests {
             grace_until: None,
             status: MessageStatus::Received,
             reactions: vec![],
+            attachments: vec![],
         });
         assert_eq!(n.arrived(&changed), None);
     }

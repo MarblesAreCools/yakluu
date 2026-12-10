@@ -57,6 +57,101 @@ pub enum MessageStatus {
     Received,
 }
 
+pub type AttId = [u8; 16];
+
+/// Files per message, bytes per file, bytes per thumbnail, characters per file name.
+pub const MAX_ATTACHMENTS: usize = 10;
+pub const MAX_FILE: u64 = 100 * 1024 * 1024;
+pub const MAX_THUMB: usize = 32 * 1024;
+pub const MAX_FILE_NAME: usize = 200;
+
+/// A file sent with a message. The bytes travel separately (`yakluu/files/1`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: AttId,
+    /// For showing only; never used as a path.
+    pub name: String,
+    /// Sniffed from the content by the sender.
+    pub mime: String,
+    pub size: u64,
+    /// BLAKE3 of the whole file.
+    pub hash: [u8; 32],
+    #[serde(with = "b64", default)]
+    pub thumb: Option<Vec<u8>>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub duration_ms: Option<u32>,
+}
+
+/// Where a file's bytes are: mine (`Local`), on the way, here, or given up on.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AttState {
+    Local,
+    Fetching,
+    Done,
+    Failed,
+}
+
+impl AttState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AttState::Local => "local",
+            AttState::Fetching => "fetching",
+            AttState::Done => "done",
+            AttState::Failed => "failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<AttState> {
+        Some(match s {
+            "local" => AttState::Local,
+            "fetching" => AttState::Fetching,
+            "done" => AttState::Done,
+            "failed" => AttState::Failed,
+            _ => return None,
+        })
+    }
+}
+
+/// A file name safe to show: no path separators or control characters, at most
+/// `MAX_FILE_NAME` characters, never empty.
+pub fn clean_file_name(name: &str) -> String {
+    let n: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '/' || c == '\\' { '_' } else { c })
+        .collect();
+    let n: String = n.trim().chars().take(MAX_FILE_NAME).collect();
+    if n.is_empty() {
+        "file".into()
+    } else {
+        n
+    }
+}
+
+/// The sidebar's text for a message: its caption, or what it carries.
+pub fn preview(m: &Message) -> String {
+    if !m.body.trim().is_empty() || m.attachments.is_empty() {
+        return m.body.clone();
+    }
+    let first = &m.attachments[0];
+    let what = if first.mime.starts_with("image/") {
+        "📷 Photo".to_string()
+    } else if first.mime.starts_with("video/") {
+        "🎬 Video".to_string()
+    } else {
+        format!("📎 {}", first.name)
+    };
+    match m.attachments.len() {
+        1 => what,
+        n => format!("{what} +{}", n - 1),
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: MsgId,
@@ -73,6 +168,8 @@ pub struct Message {
     pub status: MessageStatus,
     /// (emoji, reacted by me)
     pub reactions: Vec<(String, bool)>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -90,6 +187,8 @@ pub struct Snapshot {
     pub ts: i64,
     pub body: String,
     pub reply_to: Option<MsgId>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -98,6 +197,8 @@ pub enum EventBody {
         id: MsgId,
         body: String,
         reply_to: Option<MsgId>,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
     },
     Edit {
         id: MsgId,

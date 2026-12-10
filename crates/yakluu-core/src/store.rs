@@ -3,12 +3,13 @@
 //! Rows keep a few index columns plus the full record as JSON, so the schema
 //! stays small while the types evolve.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::model::{Contact, Device, Event, Key, Message, MsgId, Profile};
+use crate::model::{AttId, AttState, Contact, Device, Event, Key, Message, MsgId, Profile};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -44,6 +45,17 @@ CREATE TABLE IF NOT EXISTS unread (contact BLOB PRIMARY KEY, count INTEGER NOT N
 PRAGMA user_version = 2;
 ";
 
+/// Version 3 (media): where each attachment's bytes are. Rows go with their message.
+const SCHEMA_V3: &str = "
+CREATE TABLE IF NOT EXISTS attachments (
+    id BLOB PRIMARY KEY, msg BLOB NOT NULL, contact BLOB NOT NULL,
+    ts INTEGER NOT NULL, state TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS attachments_by_msg ON attachments(msg);
+CREATE TRIGGER IF NOT EXISTS attachments_follow_messages AFTER DELETE ON messages
+    BEGIN DELETE FROM attachments WHERE msg = old.id; END;
+PRAGMA user_version = 3;
+";
+
 pub struct Store {
     db: Mutex<Connection>,
     /// Held for the length of `atomically`, so two transactions can't nest.
@@ -73,6 +85,7 @@ impl Store {
         })?;
         db.execute_batch(SCHEMA).map_err(io)?;
         db.execute_batch(SCHEMA_V2).map_err(io)?;
+        db.execute_batch(SCHEMA_V3).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
@@ -143,17 +156,108 @@ impl Store {
         Ok(())
     }
 
+    /// Also notes each new attachment: `local` if I sent it, else `fetching`.
     pub fn upsert_message(&self, m: &Message) -> Result<(), StoreError> {
         let json = serde_json::to_string(m).map_err(io)?;
-        self.db()
-            .execute(
-                "INSERT INTO messages (id, contact, ts, pinned, json) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, pinned = excluded.pinned,
-                 json = excluded.json",
-                params![&m.id[..], &m.contact[..], m.ts, m.pinned, json],
+        let db = self.db();
+        db.execute(
+            "INSERT INTO messages (id, contact, ts, pinned, json) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, pinned = excluded.pinned,
+             json = excluded.json",
+            params![&m.id[..], &m.contact[..], m.ts, m.pinned, json],
+        )
+        .map_err(io)?;
+        let state = if m.from_me {
+            AttState::Local
+        } else {
+            AttState::Fetching
+        };
+        for a in &m.attachments {
+            db.execute(
+                "INSERT OR IGNORE INTO attachments (id, msg, contact, ts, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![&a.id[..], &m.id[..], &m.contact[..], m.ts, state.as_str()],
             )
             .map_err(io)?;
+        }
         Ok(())
+    }
+
+    /// The message an attachment belongs to.
+    pub fn attachment_owner(&self, id: &AttId) -> Result<Option<MsgId>, StoreError> {
+        let v: Option<Vec<u8>> = self
+            .db()
+            .query_row(
+                "SELECT msg FROM attachments WHERE id = ?1",
+                [&id[..]],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(io)?;
+        Ok(v.and_then(|v| v.try_into().ok()))
+    }
+
+    pub fn att_state(&self, id: &AttId) -> Result<Option<AttState>, StoreError> {
+        let v: Option<String> = self
+            .db()
+            .query_row(
+                "SELECT state FROM attachments WHERE id = ?1",
+                [&id[..]],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(io)?;
+        Ok(v.and_then(|s| AttState::parse(&s)))
+    }
+
+    /// False if there is no such attachment (its message is gone).
+    pub fn set_att_state(&self, id: &AttId, state: AttState) -> Result<bool, StoreError> {
+        let n = self
+            .db()
+            .execute(
+                "UPDATE attachments SET state = ?2 WHERE id = ?1",
+                params![&id[..], state.as_str()],
+            )
+            .map_err(io)?;
+        Ok(n > 0)
+    }
+
+    /// Attachments still to fetch from `contact`, oldest message first.
+    pub fn fetch_queue(&self, contact: &Key) -> Result<Vec<(MsgId, AttId)>, StoreError> {
+        let db = self.db();
+        let mut st = db
+            .prepare(
+                "SELECT msg, id FROM attachments WHERE contact = ?1 AND state = 'fetching'
+                 ORDER BY ts, msg, rowid",
+            )
+            .map_err(io)?;
+        let rows = st
+            .query_map([&contact[..]], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(io)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (m, a) = row.map_err(io)?;
+            if let (Ok(m), Ok(a)) = (m.try_into(), a.try_into()) {
+                out.push((m, a));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every attachment that still has a message.
+    pub fn attachment_ids(&self) -> Result<HashSet<AttId>, StoreError> {
+        let db = self.db();
+        let mut st = db.prepare("SELECT id FROM attachments").map_err(io)?;
+        let rows = st.query_map([], |r| r.get::<_, Vec<u8>>(0)).map_err(io)?;
+        let mut out = HashSet::new();
+        for row in rows {
+            if let Ok(id) = row.map_err(io)?.try_into() {
+                out.insert(id);
+            }
+        }
+        Ok(out)
     }
 
     pub fn delete_message(&self, id: &MsgId) -> Result<(), StoreError> {
@@ -514,6 +618,7 @@ mod tests {
             grace_until: None,
             status: MessageStatus::Waiting,
             reactions: vec![],
+            attachments: vec![],
         }
     }
 
@@ -531,6 +636,38 @@ CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY CHECK (id = 1), json 
 CREATE TABLE IF NOT EXISTS tombstones (id BLOB PRIMARY KEY);
 PRAGMA user_version = 1;
 ";
+
+    #[test]
+    fn migrates_v2_to_v3() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let m = msg(2, 100, "from the phone stage");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(K1)))
+                .unwrap();
+            db.execute_batch(SCHEMA_V1).unwrap();
+            db.execute_batch(SCHEMA_V2).unwrap();
+            db.execute(
+                "INSERT INTO messages (id, contact, ts, pinned, json) VALUES (?1, ?2, ?3, 0, ?4)",
+                params![
+                    &m.id[..],
+                    &m.contact[..],
+                    m.ts,
+                    serde_json::to_string(&m).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path, &K1).unwrap();
+        assert_eq!(s.message(&m.id).unwrap(), Some(m));
+        let v: i64 = s
+            .db()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 3);
+        assert!(s.attachment_ids().unwrap().is_empty());
+    }
 
     #[test]
     fn migrates_v1_database_keeping_messages() {
@@ -559,7 +696,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.

@@ -169,7 +169,7 @@ pub fn send_impl(
         return Err("Unknown contact.".into());
     }
     let reply_to = reply_to.map(|s| id_from_hex(&s)).transpose()?;
-    let m = local_send(&r.store, &key, body, reply_to).map_err(err)?;
+    let m = local_send(&r.store, &key, body, reply_to, vec![]).map_err(err)?;
     r.messenger.notify_outbox(&key);
     Ok(message_view(&m))
 }

@@ -102,7 +102,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool) {
 }
 
 fn send(p: &Peer, to: Key, body: &str) -> [u8; 16] {
-    let m = local_send(&p.store, &to, body, None).unwrap();
+    let m = local_send(&p.store, &to, body, None, vec![]).unwrap();
     p.m.notify_outbox(&to);
     m.id
 }
@@ -423,6 +423,7 @@ async fn unknown_event_is_acked_and_queue_continues() {
             id: ok_id,
             body: "after".into(),
             reply_to: None,
+            attachments: vec![],
         },
     };
     tx.write_all(&encode(&Frame::Event(ev)).unwrap())
