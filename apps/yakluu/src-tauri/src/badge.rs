@@ -30,7 +30,9 @@ fn show(app: &AppHandle, text: Option<String>) -> tauri::Result<()> {
 #[cfg(target_os = "windows")]
 fn show(app: &AppHandle, text: Option<String>) -> tauri::Result<()> {
     use tauri::{image::Image, Manager};
-    let Some(w) = app.get_webview_window("main") else { return Ok(()) };
+    let Some(w) = app.get_webview_window("main") else {
+        return Ok(());
+    };
     let icon = match text.as_deref() {
         None => None,
         Some(t) => Some(Image::from_bytes(overlay_png(t))?),

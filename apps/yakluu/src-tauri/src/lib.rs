@@ -1,8 +1,8 @@
 //! The YaKluu desktop app.
 
+mod badge;
 pub mod commands;
 pub mod core;
-mod badge;
 #[cfg(debug_assertions)]
 mod dev;
 mod notify;
