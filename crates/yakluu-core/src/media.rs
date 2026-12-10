@@ -191,6 +191,16 @@ impl MediaStore {
         Ok(out)
     }
 
+    /// Moves a complete file here from `from`, which must use the same key
+    /// (a staging folder opened with the same database key).
+    pub fn adopt(&self, from: &MediaStore, id: &AttId) -> Result<(), MediaError> {
+        if from.len(id).is_none() {
+            return Err(MediaError::NotFound);
+        }
+        fs::rename(from.done_path(id), self.done_path(id))?;
+        Ok(())
+    }
+
     /// Deletes a file, complete or not.
     pub fn remove(&self, id: &AttId) {
         let _ = fs::remove_file(self.done_path(id));

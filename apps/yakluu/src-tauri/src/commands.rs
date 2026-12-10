@@ -3,7 +3,7 @@
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use yakluu_core::apply::{
     local_delete, local_edit, local_pin, local_react, local_send, set_my_profile_and_broadcast,
     MAX_NAME,
@@ -12,7 +12,8 @@ use yakluu_core::avatar::{validate_avatar, AvatarError};
 use yakluu_core::{new_id, now_ms, Contact, Event, EventBody, MsgId, Profile};
 use yakluu_net::{safety_number, ContactCode};
 
-use crate::core::{message_view, AppCore, ContactView, MeView, MessageView};
+use crate::core::{AppCore, ContactView, MeView, MessageView};
+use crate::media::{att_from_hex, Staged};
 use crate::unread::ViewerId;
 
 #[derive(Serialize, Clone, Debug)]
@@ -143,14 +144,14 @@ pub fn messages_impl(
         None => None,
     };
     let list = r.store.messages(&key, PAGE, before).map_err(err)?;
-    Ok(list.iter().map(message_view).collect())
+    Ok(list.iter().map(|m| r.message_view(m)).collect())
 }
 
 pub fn pinned_impl(core: &AppCore, contact: &str) -> Result<Vec<MessageView>, String> {
     let r = core.running()?;
     let key = key_from_hex(contact)?;
     let list = r.store.pinned(&key).map_err(err)?;
-    Ok(list.iter().map(message_view).collect())
+    Ok(list.iter().map(|m| r.message_view(m)).collect())
 }
 
 pub fn send_impl(
@@ -158,20 +159,121 @@ pub fn send_impl(
     contact: &str,
     body: &str,
     reply_to: Option<String>,
+    attachments: Vec<String>,
 ) -> Result<MessageView, String> {
     let r = core.running()?;
     let key = key_from_hex(contact)?;
     let body = body.trim();
-    if body.is_empty() {
+    let ids = attachments
+        .iter()
+        .map(|s| att_from_hex(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let atts = r.staging.get(&ids)?;
+    if body.is_empty() && atts.is_empty() {
         return Err("Message is empty.".into());
     }
     if r.store.contact(&key).map_err(err)?.is_none() {
         return Err("Unknown contact.".into());
     }
     let reply_to = reply_to.map(|s| id_from_hex(&s)).transpose()?;
-    let m = local_send(&r.store, &key, body, reply_to, vec![]).map_err(err)?;
+    // Files move into the media folder before the message exists, and back if it fails.
+    let mut moved = Vec::new();
+    let mut result = Ok(());
+    for id in &ids {
+        match r.media.adopt(&r.staging.files, id) {
+            Ok(()) => moved.push(*id),
+            Err(_) => {
+                result = Err("A file waiting to be sent went missing. Add it again.".to_string());
+                break;
+            }
+        }
+    }
+    let sent = result.and_then(|()| local_send(&r.store, &key, body, reply_to, atts).map_err(err));
+    let m = match sent {
+        Ok(m) => m,
+        Err(e) => {
+            for id in moved {
+                let _ = r.staging.files.adopt(&r.media, &id);
+            }
+            return Err(e);
+        }
+    };
+    r.staging.forget(&ids);
     r.messenger.notify_outbox(&key);
-    Ok(message_view(&m))
+    Ok(r.message_view(&m))
+}
+
+// ---- Attachments ------------------------------------------------------------
+
+pub fn upload_begin_impl(core: &AppCore, name: &str, size: u64) -> Result<String, String> {
+    core.running()?.staging.upload_begin(name, size)
+}
+
+pub fn upload_chunk_impl(
+    core: &AppCore,
+    id: &str,
+    offset: u64,
+    data_b64: &str,
+) -> Result<(), String> {
+    let data = B64
+        .decode(data_b64.as_bytes())
+        .map_err(|_| "The file didn't arrive in one piece. Try adding it again.".to_string())?;
+    core.running()?
+        .staging
+        .upload_chunk(&att_from_hex(id)?, offset, &data)
+}
+
+pub fn upload_finish_impl(core: &AppCore, id: &str) -> Result<Staged, String> {
+    core.running()?.staging.upload_finish(&att_from_hex(id)?)
+}
+
+pub fn set_poster_impl(
+    core: &AppCore,
+    id: &str,
+    thumb_b64: &str,
+    width: u32,
+    height: u32,
+    duration_ms: Option<u32>,
+) -> Result<(), String> {
+    let thumb = B64
+        .decode(thumb_b64.as_bytes())
+        .map_err(|_| "That poster frame isn't a small picture.".to_string())?;
+    core.running()?
+        .staging
+        .set_poster(&att_from_hex(id)?, thumb, width, height, duration_ms)
+}
+
+pub fn discard_staged_impl(core: &AppCore, id: &str) -> Result<(), String> {
+    core.running()?.staging.discard(&att_from_hex(id)?);
+    Ok(())
+}
+
+pub fn media_read_impl(
+    core: &AppCore,
+    msg: &str,
+    att: &str,
+    offset: u64,
+    len: u64,
+    thumb: bool,
+) -> Result<String, String> {
+    let r = core.running()?;
+    let bytes = crate::media::read(
+        &r.media,
+        &r.store,
+        &id_from_hex(msg)?,
+        &att_from_hex(att)?,
+        offset,
+        len,
+        thumb,
+    )?;
+    Ok(crate::media::b64(&bytes))
+}
+
+pub fn retry_attachment_impl(core: &AppCore, msg: &str, att: &str) -> Result<(), String> {
+    let r = core.running()?;
+    r.messenger
+        .retry_attachment(&id_from_hex(msg)?, &att_from_hex(att)?);
+    Ok(())
 }
 
 pub fn edit_impl(core: &AppCore, id: &str, body: &str) -> Result<MessageView, String> {
@@ -182,13 +284,14 @@ pub fn edit_impl(core: &AppCore, id: &str, body: &str) -> Result<MessageView, St
     }
     let m = local_edit(&r.store, &id_from_hex(id)?, body).map_err(err)?;
     r.messenger.notify_outbox(&m.contact);
-    Ok(message_view(&m))
+    Ok(r.message_view(&m))
 }
 
 pub fn delete_impl(core: &AppCore, id: &str) -> Result<(), String> {
     let r = core.running()?;
     let contact = local_delete(&r.store, &id_from_hex(id)?).map_err(err)?;
     r.messenger.notify_outbox(&contact);
+    r.messenger.sweep_media();
     Ok(())
 }
 
@@ -196,14 +299,14 @@ pub fn react_impl(core: &AppCore, id: &str, emoji: &str, on: bool) -> Result<Mes
     let r = core.running()?;
     let m = local_react(&r.store, &id_from_hex(id)?, emoji, on).map_err(err)?;
     r.messenger.notify_outbox(&m.contact);
-    Ok(message_view(&m))
+    Ok(r.message_view(&m))
 }
 
 pub fn pin_impl(core: &AppCore, id: &str, pinned: bool) -> Result<MessageView, String> {
     let r = core.running()?;
     let m = local_pin(&r.store, &id_from_hex(id)?, pinned).map_err(err)?;
     r.messenger.notify_outbox(&m.contact);
-    Ok(message_view(&m))
+    Ok(r.message_view(&m))
 }
 
 pub fn set_profile_impl(
@@ -273,8 +376,117 @@ pub fn send(
     contact: String,
     body: String,
     reply_to: Option<String>,
+    attachments: Option<Vec<String>>,
 ) -> Result<MessageView, String> {
-    send_impl(&core, &contact, &body, reply_to)
+    send_impl(
+        &core,
+        &contact,
+        &body,
+        reply_to,
+        attachments.unwrap_or_default(),
+    )
+}
+
+/// Runs blocking work (files, pictures) off the window's thread.
+async fn blocking<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&AppCore) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || f(&app.state::<AppCore>()))
+        .await
+        .map_err(|_| "Something went wrong. Try again.".to_string())?
+}
+
+#[tauri::command]
+pub async fn attach_paths(app: AppHandle, paths: Vec<String>) -> Result<Vec<Staged>, String> {
+    blocking(app, move |core| {
+        let r = core.running()?;
+        let mut out = Vec::new();
+        for p in paths {
+            match r.staging.stage_path(std::path::Path::new(&p)) {
+                Ok(s) => out.push(s),
+                Err(e) => {
+                    for s in &out {
+                        let _ = discard_staged_impl(core, &s.id);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn upload_begin(core: State<'_, AppCore>, name: String, size: u64) -> Result<String, String> {
+    upload_begin_impl(&core, &name, size)
+}
+
+#[tauri::command]
+pub async fn upload_chunk(
+    app: AppHandle,
+    id: String,
+    offset: u64,
+    data_b64: String,
+) -> Result<(), String> {
+    blocking(app, move |core| {
+        upload_chunk_impl(core, &id, offset, &data_b64)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn upload_finish(app: AppHandle, id: String) -> Result<Staged, String> {
+    blocking(app, move |core| upload_finish_impl(core, &id)).await
+}
+
+#[tauri::command]
+pub fn set_poster(
+    core: State<'_, AppCore>,
+    id: String,
+    thumb_b64: String,
+    width: u32,
+    height: u32,
+    duration_ms: Option<u32>,
+) -> Result<(), String> {
+    set_poster_impl(&core, &id, &thumb_b64, width, height, duration_ms)
+}
+
+#[tauri::command]
+pub fn discard_staged(core: State<'_, AppCore>, id: String) -> Result<(), String> {
+    discard_staged_impl(&core, &id)
+}
+
+#[tauri::command]
+pub fn retry_attachment(core: State<'_, AppCore>, msg: String, att: String) -> Result<(), String> {
+    retry_attachment_impl(&core, &msg, &att)
+}
+
+/// Asks where to save (Downloads by default) and writes a copy there.
+/// False if the person cancelled.
+#[tauri::command]
+pub async fn save_attachment(app: AppHandle, msg: String, att: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let handle = app.clone();
+    blocking(app, move |core| {
+        let r = core.running()?;
+        let (m, a) = (id_from_hex(&msg)?, att_from_hex(&att)?);
+        let (_, found) = crate::media::find(&r.store, &m, &a)?;
+        let mut dialog = handle.dialog().file().set_file_name(&found.name);
+        if let Ok(dir) = handle.path().download_dir() {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(to) = dialog.blocking_save_file() else {
+            return Ok(false);
+        };
+        let to = to
+            .into_path()
+            .map_err(|_| "Couldn't save the file there. Try another folder.".to_string())?;
+        crate::media::save_to(&r.media, &r.store, &m, &a, &to)?;
+        Ok(true)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -388,7 +600,7 @@ mod tests {
         std::thread::scope(|s| {
             s.spawn(|| {
                 let added = add_contact_impl(&core, &code, Some("Lucía".into())).unwrap();
-                let m = send_impl(&core, &added.contact.key, "hola", None).unwrap();
+                let m = send_impl(&core, &added.contact.key, "hola", None, vec![]).unwrap();
                 react_impl(&core, &m.id, "👍", true).unwrap();
                 pin_impl(&core, &m.id, true).unwrap();
                 edit_impl(&core, &m.id, "hola!").unwrap();
@@ -429,7 +641,7 @@ mod tests {
             .unwrap()
             .contact;
         assert_eq!(
-            send_impl(&core, &c.key, "   \n ", None).unwrap_err(),
+            send_impl(&core, &c.key, "   \n ", None, vec![]).unwrap_err(),
             "Message is empty."
         );
     }
@@ -572,7 +784,7 @@ mod tests {
         assert_eq!(std::fs::read(&db).unwrap(), b"existing encrypted data");
         let state = get_state_impl(&core);
         assert!(state.startup_error.is_some());
-        assert!(send_impl(&core, &"00".repeat(32), "hi", None).is_err());
+        assert!(send_impl(&core, &"00".repeat(32), "hi", None, vec![]).is_err());
 
         // A key that's simply missing for an existing database is also an error, not a reset.
         let (core, _) = AppCore::start(
@@ -593,7 +805,7 @@ mod tests {
         let c = add_contact_impl(&core, &other_code().await, None)
             .unwrap()
             .contact;
-        let sent = send_impl(&core, &c.key, "  hola <b>x</b>  ", None).unwrap();
+        let sent = send_impl(&core, &c.key, "  hola <b>x</b>  ", None, vec![]).unwrap();
         assert_eq!(sent.body, "hola <b>x</b>");
         assert!(sent.from_me);
         let list = messages_impl(&core, &c.key, None).unwrap();
@@ -610,7 +822,7 @@ mod tests {
             .unwrap()
             .contact;
         for i in 0..60 {
-            send_impl(&core, &c.key, &format!("m{i}"), None).unwrap();
+            send_impl(&core, &c.key, &format!("m{i}"), None, vec![]).unwrap();
         }
         let page = messages_impl(&core, &c.key, None).unwrap();
         assert_eq!(page.len(), PAGE);
@@ -645,7 +857,7 @@ mod tests {
             .unwrap()
             .contact;
         set_profile_impl(&core, "Marco", None).unwrap();
-        let sent = send_impl(&core, &c.key, "te quiero", None).unwrap();
+        let sent = send_impl(&core, &c.key, "te quiero", None, vec![]).unwrap();
         core.dismiss_first_run().unwrap();
         core.shutdown().await;
         drop(core);
@@ -677,7 +889,7 @@ mod tests {
         let c = add_contact_impl(&core, &other_code().await, None)
             .unwrap()
             .contact;
-        let m = send_impl(&core, &c.key, "hi", None).unwrap();
+        let m = send_impl(&core, &c.key, "hi", None, vec![]).unwrap();
         let keys = |v: serde_json::Value| {
             let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
             k.sort();
@@ -687,6 +899,7 @@ mod tests {
         assert_eq!(
             keys(serde_json::to_value(&m).unwrap()),
             [
+                "attachments",
                 "body",
                 "contact",
                 "edited",
@@ -734,6 +947,47 @@ mod tests {
             ev,
             serde_json::json!({"type": "connection", "contact": "a", "state": "relay"})
         );
+        let ev = serde_json::to_value(UiEventView::Progress {
+            contact: "a".into(),
+            msg: "b".into(),
+            att: "c".into(),
+            done: 1,
+            total: 2,
+        })
+        .unwrap();
+        assert_eq!(
+            ev,
+            serde_json::json!({"type": "progress", "contact": "a", "msg": "b", "att": "c", "done": 1, "total": 2})
+        );
+        let av = crate::media::AttachmentView {
+            id: "a".into(),
+            name: "n".into(),
+            mime: "image/png".into(),
+            size: 1,
+            kind: "image".into(),
+            state: yakluu_core::AttState::Fetching,
+            has_thumb: true,
+            width: Some(1),
+            height: None,
+            duration_ms: None,
+        };
+        let av = serde_json::to_value(av).unwrap();
+        assert_eq!(
+            keys(av.clone()),
+            [
+                "duration_ms",
+                "has_thumb",
+                "height",
+                "id",
+                "kind",
+                "mime",
+                "name",
+                "size",
+                "state",
+                "width"
+            ]
+        );
+        assert_eq!(av["state"], "fetching");
         let ev = serde_json::to_value(UiEventView::Message { message: m }).unwrap();
         assert_eq!(ev["type"], "message");
         assert_eq!(ev["message"]["status"], "waiting");

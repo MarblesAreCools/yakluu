@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-poster"
+description = "Enables the set_poster command without any pre-configured scope."
+commands.allow = ["set_poster"]
+
+[[permission]]
+identifier = "deny-set-poster"
+description = "Denies the set_poster command without any pre-configured scope."
+commands.deny = ["set_poster"]

@@ -237,6 +237,8 @@ struct SendArgs {
     contact: String,
     body: String,
     reply_to: Option<String>,
+    #[serde(default)]
+    attachments: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -307,7 +309,13 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
         }
         "send" => {
             let x: SendArgs = args(a)?;
-            out(commands::send_impl(core, &x.contact, &x.body, x.reply_to)?)
+            out(commands::send_impl(
+                core,
+                &x.contact,
+                &x.body,
+                x.reply_to,
+                x.attachments,
+            )?)
         }
         "edit" => {
             let x: EditArgs = args(a)?;

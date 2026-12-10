@@ -6,6 +6,7 @@ pub mod commands;
 pub mod core;
 #[cfg(debug_assertions)]
 mod dev;
+pub mod media;
 mod notify;
 mod push;
 pub mod remote;
@@ -140,6 +141,27 @@ fn push_arrival(core: &AppCore, running: &crate::core::Running, contact: &yakluu
     });
 }
 
+/// Answers the `yakluu-media` scheme: attachments for the window, nothing else.
+fn media_response(app: &AppHandle, request: &http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
+    let core = app.state::<AppCore>();
+    let (status, headers, body) = match core.running() {
+        Ok(r) => {
+            let range = request
+                .headers()
+                .get(http::header::RANGE)
+                .and_then(|v| v.to_str().ok());
+            let thumb = request.uri().query() == Some("thumb");
+            media::respond(&r.media, &r.store, request.uri().path(), thumb, range)
+        }
+        Err(_) => (503, Vec::new(), Vec::new()),
+    };
+    let mut res = http::Response::builder().status(status);
+    for (k, v) in headers {
+        res = res.header(k, v);
+    }
+    res.body(body).unwrap_or_default()
+}
+
 pub fn run() {
     let mut builder = tauri::Builder::default();
     if !dev_mode() {
@@ -155,6 +177,13 @@ pub fn run() {
             Some(vec![AUTOSTART_ARG]),
         ))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol("yakluu-media", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(media_response(&app, &request));
+            });
+        })
         .setup(|app| {
             let Locations {
                 data_dir,
@@ -242,6 +271,14 @@ pub fn run() {
             commands::dismiss_first_run,
             commands::set_viewing,
             commands::mark_read,
+            commands::attach_paths,
+            commands::upload_begin,
+            commands::upload_chunk,
+            commands::upload_finish,
+            commands::set_poster,
+            commands::discard_staged,
+            commands::save_attachment,
+            commands::retry_attachment,
             remote::pair_start,
             remote::pair_cancel,
             remote::devices,

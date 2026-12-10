@@ -6,11 +6,14 @@ use std::sync::Arc;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
+use yakluu_core::files::FILES_ALPN;
+use yakluu_core::media::MediaStore;
 use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
 use yakluu_core::{Contact, Key, Message, MessageStatus, Store, StoreError};
 use yakluu_net::{safety_number, ContactCode, KeyStore, NetMode, Node, CHAT_ALPN};
 use yakluu_remote::REMOTE_ALPN;
 
+use crate::media::{attachment_view, AttachmentView, Staging};
 use crate::push::{HttpSender, Pusher};
 use crate::remote::Remote;
 use crate::unread::{self, ViewerId, Viewers};
@@ -20,6 +23,9 @@ const EVENT_BACKLOG: usize = 1024;
 
 pub const KEYCHAIN_SERVICE: &str = "app.yakluu.desktop";
 pub const DB_FILE: &str = "yakluu.db";
+/// Attachments, encrypted; and files waiting to be sent.
+pub const MEDIA_DIR: &str = "media";
+pub const STAGING_DIR: &str = "staging";
 const FIRST_RUN_MARKER: &str = "how-it-works-seen";
 
 const KEYCHAIN_ERROR: &str =
@@ -35,6 +41,8 @@ pub struct Running {
     pub messenger: Messenger,
     /// Web Push to paired phones; None if it couldn't be set up.
     pub pusher: Option<Arc<Pusher>>,
+    pub media: Arc<MediaStore>,
+    pub staging: Staging,
 }
 
 pub struct AppCore {
@@ -111,13 +119,22 @@ impl AppCore {
             other => format!("Your message database couldn't be opened: {other}"),
         })?;
         let store = Arc::new(store);
-        let alpns = vec![CHAT_ALPN.to_vec(), REMOTE_ALPN.to_vec()];
+        let files_error = |e: std::io::Error| format!("Couldn't open the attachments folder: {e}");
+        let media =
+            Arc::new(MediaStore::open(&data_dir.join(MEDIA_DIR), &db_key).map_err(files_error)?);
+        let staging = Staging::open(&data_dir.join(STAGING_DIR), &db_key).map_err(files_error)?;
+        let alpns = vec![
+            CHAT_ALPN.to_vec(),
+            REMOTE_ALPN.to_vec(),
+            FILES_ALPN.to_vec(),
+        ];
         let node = Node::start_with(secret, mode, alpns)
             .await
             .map_err(|e| format!("Couldn't start networking: {e}"))?;
         // Before the messenger starts accepting, so phones never reach the chat loop.
         remote.listen(&node, store.clone());
         let (messenger, rx) = Messenger::start(node.clone(), store.clone()).await;
+        messenger.enable_files(media.clone());
         let pusher = HttpSender::new()
             .and_then(|sender| Pusher::load(&store, Arc::new(sender)))
             .ok()
@@ -128,6 +145,8 @@ impl AppCore {
                 store,
                 messenger,
                 pusher,
+                media,
+                staging,
             },
             rx,
         ))
@@ -257,6 +276,7 @@ pub struct MessageView {
     pub pinned: bool,
     pub status: MessageStatus,
     pub reactions: Vec<ReactionView>,
+    pub attachments: Vec<AttachmentView>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -286,6 +306,14 @@ pub enum UiEventView {
     },
     /// The list of paired phones (or which are online) changed.
     Devices,
+    /// An attachment on its way, in either direction.
+    Progress {
+        contact: String,
+        msg: String,
+        att: String,
+        done: u64,
+        total: u64,
+    },
 }
 
 pub fn b64(bytes: &Option<Vec<u8>>) -> Option<String> {
@@ -305,7 +333,7 @@ pub fn display_name(c: &Contact) -> String {
         .unwrap_or_else(|| short_code(&c.key))
 }
 
-pub fn message_view(m: &Message) -> MessageView {
+pub fn message_view(store: &Store, m: &Message) -> MessageView {
     MessageView {
         id: hex::encode(m.id),
         contact: hex::encode(m.contact),
@@ -324,10 +352,19 @@ pub fn message_view(m: &Message) -> MessageView {
                 mine: *mine,
             })
             .collect(),
+        attachments: m
+            .attachments
+            .iter()
+            .map(|a| attachment_view(store, a, m.from_me))
+            .collect(),
     }
 }
 
 impl Running {
+    pub fn message_view(&self, m: &Message) -> MessageView {
+        message_view(&self.store, m)
+    }
+
     pub fn me(&self) -> Result<MeView, String> {
         let p = self.store.my_profile().map_err(|e| e.to_string())?;
         Ok(MeView {
@@ -359,7 +396,7 @@ impl Running {
     pub fn event_view(&self, ev: &UiEvent) -> Option<UiEventView> {
         Some(match ev {
             UiEvent::Message(m) => UiEventView::Message {
-                message: message_view(m),
+                message: self.message_view(m),
             },
             UiEvent::Arrived { contact, id } => UiEventView::Arrived {
                 contact: hex::encode(contact),
@@ -375,6 +412,19 @@ impl Running {
             UiEvent::Connection { contact, state } => UiEventView::Connection {
                 contact: hex::encode(contact),
                 state: *state,
+            },
+            UiEvent::Progress {
+                contact,
+                msg,
+                att,
+                done,
+                total,
+            } => UiEventView::Progress {
+                contact: hex::encode(contact),
+                msg: hex::encode(msg),
+                att: hex::encode(att),
+                done: *done,
+                total: *total,
             },
         })
     }

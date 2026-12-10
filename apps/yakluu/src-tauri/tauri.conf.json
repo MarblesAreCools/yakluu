@@ -14,7 +14,7 @@
       { "label": "main", "title": "YaKluu", "width": 1080, "height": 720, "minWidth": 720, "minHeight": 480, "visible": false }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: blob: yakluu-media: http://yakluu-media.localhost; media-src 'self' blob: yakluu-media: http://yakluu-media.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost"
     }
   },
   "bundle": {

@@ -165,3 +165,19 @@ fn cut_file_is_damaged() {
     assert_eq!(m.len(&[1; 16]), None);
     assert!(m.read(&[1; 16], 0, 10).is_err());
 }
+
+#[test]
+fn adopt_moves_a_file_between_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    let staging = MediaStore::open(&dir.path().join("staging"), &[7; 32]).unwrap();
+    let media = MediaStore::open(&dir.path().join("media"), &[7; 32]).unwrap();
+    let id = [3u8; 16];
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    staging.import(&id, &mut data.as_slice()).unwrap();
+    media.adopt(&staging, &id).unwrap();
+    assert_eq!(staging.len(&id), None);
+    assert_eq!(media.read(&id, 0, u64::MAX).unwrap(), data);
+    // Nothing to move: an error, and nothing appears.
+    assert!(media.adopt(&staging, &[4u8; 16]).is_err());
+    assert_eq!(media.len(&[4u8; 16]), None);
+}
