@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::Connection;
@@ -16,7 +16,9 @@ use tokio::task::AbortHandle;
 use yakluu_net::{path_of, Node, PathKind, CHAT_ALPN};
 
 use crate::apply::trim;
-use crate::model::{now_ms, Contact, Key, Message, MsgId};
+use crate::files::{Files, FILES_ALPN};
+use crate::media::MediaStore;
+use crate::model::{now_ms, AttId, Contact, Key, Message, MsgId};
 use crate::store::Store;
 use crate::sync::run_sync;
 
@@ -29,6 +31,10 @@ const POKE_COOLDOWN: Duration = Duration::from_secs(10);
 const PATH_POLL: Duration = Duration::from_secs(2);
 const DAILY: Duration = Duration::from_secs(24 * 3600);
 const CLOSE_CODE: u32 = 0;
+/// Downloads also look for work this often, in case a wake-up was missed.
+const FETCH_POLL: Duration = Duration::from_secs(30);
+/// Wait after a failed download connection before trying again.
+const FETCH_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UiEvent {
@@ -46,6 +52,14 @@ pub enum UiEvent {
     Connection {
         contact: Key,
         state: ConnState,
+    },
+    /// An attachment on its way, in either direction (at most ~5 a second).
+    Progress {
+        contact: Key,
+        msg: MsgId,
+        att: AttId,
+        done: u64,
+        total: u64,
     },
 }
 
@@ -119,6 +133,8 @@ struct Shared {
     contacts: Mutex<HashMap<Key, ContactRt>>,
     tasks: Mutex<Vec<AbortHandle>>,
     next_gen: AtomicU64,
+    /// Set once by `enable_files`.
+    files: OnceLock<Arc<Files>>,
     /// Lets callers on threads without a runtime (the app's UI thread) start tasks.
     rt: tokio::runtime::Handle,
 }
@@ -225,6 +241,9 @@ impl Shared {
             // Set under the lock, so a session that already ended can't be shown as online.
             self.set_state_locked(rt, contact, state);
         }
+        if let Some(f) = self.files.get() {
+            f.wake(&contact);
+        }
     }
 
     fn session_ended(&self, contact: Key, gen: u64) {
@@ -249,6 +268,10 @@ impl Shared {
                 return;
             }
             contacts.insert(key, ContactRt::new());
+        }
+        if self.files.get().is_some() {
+            let me = self.clone();
+            self.spawn(async move { me.fetch_loop(key).await });
         }
         if self.node.public_key() < key {
             let me = self.clone();
@@ -364,6 +387,84 @@ impl Shared {
         }
     }
 
+    /// Downloads `peer`'s attachments, oldest first, one at a time, whenever
+    /// there is something to fetch and the peer can be reached.
+    async fn fetch_loop(self: Arc<Self>, peer: Key) {
+        let Some(files) = self.files.get().cloned() else {
+            return;
+        };
+        let wake = files.wake_handle(&peer);
+        loop {
+            let queue = files.store.fetch_queue(&peer).unwrap_or_default();
+            if queue.is_empty() {
+                tokio::select! {
+                    _ = wake.notified() => {}
+                    _ = tokio::time::sleep(FETCH_POLL) => {}
+                }
+                if !self.is_known(&peer) {
+                    return;
+                }
+                continue;
+            }
+            let conn = match files.conn_for(&peer) {
+                Some(c) => Some(c),
+                None => {
+                    let hint = self.lock().get(&peer).and_then(|rt| rt.hint.clone());
+                    match self.node.connect_alpn(peer, hint, FILES_ALPN).await {
+                        Ok(c) => {
+                            files.keep_conn(peer, c.clone());
+                            Some(c)
+                        }
+                        Err(_) => None,
+                    }
+                }
+            };
+            let mut lost = conn.is_none();
+            if let Some(conn) = conn {
+                for (msg, att) in queue {
+                    if files.fetch_one(&conn, &peer, &msg, &att).await.is_err() {
+                        lost = true;
+                        break;
+                    }
+                }
+            }
+            if lost {
+                tokio::select! {
+                    _ = wake.notified() => {}
+                    _ = tokio::time::sleep(FETCH_RETRY) => {}
+                }
+            }
+        }
+    }
+
+    /// Accepts file connections from contacts and serves them.
+    async fn serve_files(
+        self: Arc<Self>,
+        mut incoming: mpsc::UnboundedReceiver<(Key, Connection)>,
+    ) {
+        while let Some((peer, conn)) = incoming.recv().await {
+            if let Some(f) = self.files.get().cloned() {
+                self.spawn(f.serve(peer, conn));
+            }
+        }
+    }
+
+    /// Passes events on to the app, noticing the ones that matter for files.
+    async fn relay(self: Arc<Self>, mut rx: mpsc::UnboundedReceiver<UiEvent>, out: UiTx) {
+        while let Some(ev) = rx.recv().await {
+            if let Some(f) = self.files.get() {
+                match &ev {
+                    UiEvent::Arrived { contact, .. } => f.wake(contact),
+                    UiEvent::MessageRemoved { .. } => f.sweep(),
+                    _ => {}
+                }
+            }
+            if out.send(ev).is_err() {
+                return;
+            }
+        }
+    }
+
     async fn trim_loop(self: Arc<Self>) {
         let mut tick = tokio::time::interval(DAILY);
         loop {
@@ -386,7 +487,8 @@ impl Messenger {
         node: Node,
         store: Arc<Store>,
     ) -> (Messenger, mpsc::UnboundedReceiver<UiEvent>) {
-        let (ui, rx) = mpsc::unbounded_channel();
+        let (out, rx) = mpsc::unbounded_channel();
+        let (ui, inner) = mpsc::unbounded_channel();
         let shared = Arc::new(Shared {
             node,
             store: store.clone(),
@@ -394,8 +496,10 @@ impl Messenger {
             contacts: Mutex::new(HashMap::new()),
             tasks: Mutex::new(Vec::new()),
             next_gen: AtomicU64::new(0),
+            files: OnceLock::new(),
             rt: tokio::runtime::Handle::current(),
         });
+        shared.spawn(shared.clone().relay(inner, out));
         for c in store.contacts().unwrap_or_default() {
             shared.add(c.key);
             if store.pending(&c.key).is_ok_and(|p| !p.is_empty()) {
@@ -415,6 +519,68 @@ impl Messenger {
             rt.wake.notify_one();
         }
         self.shared.poke(*contact);
+    }
+
+    /// Sends and receives attachments, keeping their bytes in `media`. The node
+    /// must speak `FILES_ALPN`. Call once, right after `start`.
+    pub fn enable_files(&self, media: Arc<MediaStore>) {
+        let s = &self.shared;
+        let files = Arc::new(Files::new(s.store.clone(), media, s.ui.clone()));
+        if s.files.set(files.clone()).is_err() {
+            return;
+        }
+        files.sweep();
+        let weak: Weak<Shared> = Arc::downgrade(s);
+        let incoming = s.node.route(FILES_ALPN, move |k| {
+            weak.upgrade().is_some_and(|s| s.is_known(k))
+        });
+        s.spawn(s.clone().serve_files(incoming));
+        let keys: Vec<Key> = s.lock().keys().copied().collect();
+        for k in keys {
+            let me = s.clone();
+            s.spawn(async move { me.fetch_loop(k).await });
+        }
+    }
+
+    /// Asks again for an attachment that couldn't be received.
+    pub fn retry_attachment(&self, msg: &MsgId, att: &AttId) {
+        let Some(f) = self.shared.files.get() else {
+            return;
+        };
+        if let Ok(Some(m)) = self.shared.store.message(msg) {
+            f.retry(&m.contact, att);
+            let _ = self.shared.ui.send(UiEvent::Message(m));
+        }
+    }
+
+    /// Deletes files that no message has any more (after deleting messages here).
+    pub fn sweep_media(&self) {
+        if let Some(f) = self.shared.files.get() {
+            f.sweep();
+        }
+    }
+
+    /// Sends files slowly (a pause after each piece), for tests.
+    pub fn set_file_pace_for_tests(&self, pace: Option<Duration>) {
+        if let Some(f) = self.shared.files.get() {
+            f.set_pace(pace);
+        }
+    }
+
+    /// Every file request served: (attachment, offset), for tests.
+    pub fn served_for_tests(&self) -> Vec<(AttId, u64)> {
+        self.shared
+            .files
+            .get()
+            .map(|f| f.served())
+            .unwrap_or_default()
+    }
+
+    /// Drops the download connections, as a network hiccup would, for tests.
+    pub fn cut_files_for_tests(&self) {
+        if let Some(f) = self.shared.files.get() {
+            f.cut();
+        }
     }
 
     /// Starts talking to a contact added while running.
