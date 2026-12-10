@@ -789,3 +789,90 @@ test("keep_awake_toggle", async ({ page }) => {
   const set = await calls(page, "set_keep_awake");
   expect(set.at(-1)!.args.on).toBe(false);
 });
+
+// ---- Emoji picker ----
+
+test("picker_inserts_at_cursor", async ({ page }) => {
+  await withSofia(page);
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill("ab");
+  await box.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(1, 1));
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await expect(picker).toBeVisible();
+  await picker.getByRole("button", { name: "grinning face", exact: true }).click();
+  await expect(box).toHaveValue("a😀b");
+  // Stays open for more; the cursor sits after the emoji.
+  await expect(picker).toBeVisible();
+  await picker.getByRole("button", { name: "grinning face", exact: true }).click();
+  await expect(box).toHaveValue("a😀😀b");
+  await shot(page, "emoji_picker");
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  await expect(box).toBeFocused();
+});
+
+test("picker_search_and_recent", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  const search = picker.getByPlaceholder("Search emoji");
+  await search.fill("red heart");
+  await expect(picker.getByRole("button", { name: "red heart", exact: true })).toBeVisible();
+  await search.fill("zzzz");
+  await expect(picker).toContainText("No emoji found");
+  await search.fill("");
+  await expect(picker.getByRole("button", { name: "Animals & Nature" })).toBeVisible();
+  await search.fill("red heart");
+  await picker.getByRole("button", { name: "red heart", exact: true }).click();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const recent = page.getByRole("dialog", { name: "Emoji" }).getByRole("group", { name: "Recently used" });
+  await expect(recent.getByRole("button").first()).toHaveAccessibleName("red heart");
+});
+
+test("tone_applies_to_sequences", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await picker.getByRole("button", { name: "Skin tone 3" }).click();
+  await picker.getByPlaceholder("Search emoji").fill("waving hand");
+  await picker.getByRole("button", { name: "waving hand", exact: true }).click();
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await expect(box).toHaveValue("👋🏽");
+  // Every person in a sequence takes the tone; a trailing FE0F goes; no-tone emoji stay.
+  for (const [name, want] of [
+    ["people holding hands", "🧑🏽‍🤝‍🧑🏽"],
+    ["victory hand", "✌🏽"],
+    ["man running", "🏃🏽‍♂️"],
+    ["grinning face", "😀"],
+  ]) {
+    await box.fill("");
+    await picker.getByPlaceholder("Search emoji").fill(name);
+    await picker.getByRole("button", { name, exact: true }).click();
+    await expect(box).toHaveValue(want);
+  }
+  // The tone is remembered.
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Emoji" }).getByRole("button", { name: "Skin tone 3" })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("unsupported_versions_hidden", async ({ page }) => {
+  await page.addInitScript(() => ((window as any).__EMOJI_MAX_VERSION__ = 13));
+  await withSofia(page);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await picker.getByPlaceholder("Search emoji").fill("melting face");
+  await expect(picker).toContainText("No emoji found");
+  // A device that draws newer emoji shows them.
+  await page.evaluate(() => ((window as any).__EMOJI_MAX_VERSION__ = 99));
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const again = page.getByRole("dialog", { name: "Emoji" });
+  await again.getByPlaceholder("Search emoji").fill("melting face");
+  await expect(again.getByRole("button", { name: "melting face", exact: true })).toBeVisible();
+});

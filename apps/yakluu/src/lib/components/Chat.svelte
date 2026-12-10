@@ -32,6 +32,9 @@
   let box: HTMLTextAreaElement | undefined = $state();
   let pill = $state(false);
   let menu = $state<{ id: string; x: number; y: number } | null>(null);
+  /** The emoji picker: for the message box, or (with `react`) to react to that message. */
+  let picker = $state<{ x: number; y: number; react: string | null } | null>(null);
+  const loadPicker = () => import("./EmojiPicker.svelte");
   let confirming = $state<MessageView | null>(null);
   let loadingOlder = false;
   let atBottom = true;
@@ -176,7 +179,7 @@
 
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || menu || confirming || pinsOpen || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || menu || picker || confirming || pinsOpen || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     // Space presses whatever button has focus; it never starts a message.
     if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
@@ -200,6 +203,28 @@
         startEdit(mine);
       }
     }
+  }
+
+  function openPicker(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    picker = picker && !picker.react ? null : { x: r.left, y: r.top - 6, react: null };
+  }
+
+  /** Puts `e` where the cursor is in the message box, and the cursor after it. */
+  async function insertEmoji(e: string) {
+    if (!box) return;
+    const start = box.selectionStart ?? text.length;
+    const end = box.selectionEnd ?? start;
+    if (text.length - (end - start) + e.length > MAX_BODY) return;
+    text = text.slice(0, start) + e + text.slice(end);
+    await tick();
+    box.setSelectionRange(start + e.length, start + e.length);
+  }
+
+  function closePicker() {
+    const forBox = picker && !picker.react;
+    picker = null;
+    if (forBox && !matchMedia("(pointer: coarse)").matches) box?.focus();
   }
 
   function cancelContext() {
@@ -264,6 +289,13 @@
     oncopy={() => copy(m)} ondelete={() => (confirming = m)}
     onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))} />
   {/key}
+{/if}
+{#if picker}
+  {#await loadPicker() then { default: EmojiPicker }}
+    {@const target = picker.react}
+    <EmojiPicker x={picker.x} y={picker.y} forReaction={!!target} onclose={closePicker}
+      onpick={(e) => (target ? act(() => api.react(target, e, true)) : insertEmoji(e))} />
+  {/await}
 {/if}
 {#if confirming && confirmMsg}
   {@const m = confirmMsg}
@@ -356,6 +388,7 @@
       </div>
     {/if}
     <div class="row">
+      <button class="emoji" aria-label="Emoji" title="Emoji" aria-expanded={!!picker && !picker.react} onclick={openPicker}>😊</button>
       <textarea
         bind:this={box}
         bind:value={text}
@@ -419,7 +452,10 @@
   .compose:focus-within { border-color: #3b4250; }
   .context { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; color: var(--muted); font-size: 12px; }
   .context span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row { display: flex; align-items: flex-end; gap: 10px; padding: 8px 8px 8px 12px; }
+  .row { display: flex; align-items: flex-end; gap: 10px; padding: 8px 8px 8px 8px; }
+  .emoji { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; font-size: 20px; flex: none; opacity: 0.75;
+    filter: grayscale(0.6); transition: opacity 0.12s, filter 0.12s; }
+  .emoji:hover, .emoji[aria-expanded="true"] { opacity: 1; filter: none; background: var(--panel2); }
   textarea { flex: 1; resize: none; background: transparent; border: 0; outline: none; padding: 6px 0; max-height: 160px; field-sizing: content; min-width: 0; }
   textarea::placeholder { color: var(--dim); }
   .send { width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--accent2); color: #fff; flex: none;
