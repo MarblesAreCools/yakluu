@@ -6910,6 +6910,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "yakluu-remote"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "data-encoding",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "yoke"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
