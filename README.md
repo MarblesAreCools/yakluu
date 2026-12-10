@@ -5,8 +5,9 @@ computer to the other, encrypted end to end, with no server in between.
 
 This repo has two apps:
 
-- **YaKluu** (stage 1): encrypted direct messages with names, profile pictures,
-  replies, reactions, pins, and edits. Calls, screen share, and photos come in later stages.
+- **YaKluu**: encrypted direct messages with names, profile pictures, replies,
+  reactions, every emoji, pins, edits, and photos, videos and files. Calls and
+  screen share come in later stages.
 - **YaKluu Connection Test** (stage 0): a tiny app that checks whether your two
   computers can connect directly.
 
@@ -53,6 +54,21 @@ unlocks your messages.
 Closing the window keeps YaKluu running in the tray (menu bar on Mac), so messages
 keep arriving. To quit for real, use **Quit YaKluu** in the tray menu. YaKluu
 starts when you log in; you can turn that off in your system's login items.
+
+### Photos, videos and files
+
+- Press **📎** next to the message box, drop files on the window, or paste a
+  picture. Up to 10 files per message, each up to 100 MB; a caption is optional.
+- Photos show in the chat (click one to see it big; ← → step through, Esc closes),
+  videos play in place, and anything else shows as a card with **Save**.
+  Right-click an attachment for **Save as…**.
+- Files go straight from one computer to the other, encrypted, and stay encrypted
+  on disk. A transfer that's cut off carries on where it stopped. Every file is
+  checked when it arrives; one that doesn't match is fetched once more, then
+  shows **Retry**.
+- On a Mac, iPhone photos (HEIC) are sent as JPEG and iPhone videos as MP4, so a
+  Windows computer can show them.
+- Saved copies are ordinary files outside YaKluu: they stay until you delete them.
 
 ### On your phone
 

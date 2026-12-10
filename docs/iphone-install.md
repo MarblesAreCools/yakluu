@@ -33,6 +33,12 @@ Tap **🔔 Turn on notifications** at the top of the chat list and allow them.
 Notifications only say **"New message from …"**, never what the message says.
 Tapping one opens that chat.
 
+## Photos and videos
+
+Tap **📎** in a chat to pick photos and videos from your camera roll; they go
+through your computer like your messages. Photos show in the chat, and a video
+loads from your computer when you tap ▶. **Save** hands a file to your phone.
+
 ## Good to know
 
 - **Your computer is offline?** The phone shows "Your computer is offline since …".

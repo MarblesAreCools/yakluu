@@ -309,6 +309,9 @@ into stopping outsiders:
    hardening (CSP, sanitizing, keychain).
 2. **Media in chat:** image and video transfer, inline playback, embeds, save to
    disk, GIF picker (search, favorites, uploads), custom emoji with sync.
+   *Shipped first (2026-12-10): photos, videos and files on computers and phones,
+   and the full emoji picker — see `2026-12-10-media-design.md` and
+   `2026-12-10-emoji-design.md`. GIFs, link previews and custom emoji come later.*
 3. **Voice:** media-pipeline spike, 1:1 calls with ringing, push-to-talk, call
    timer.
 4. **Video and screen share:** camera, native screen/window picker, 1080p60,

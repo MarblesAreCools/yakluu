@@ -450,6 +450,7 @@ impl Shared {
     }
 
     /// Passes events on to the app, noticing the ones that matter for files.
+    /// Keeps going if the app stops listening: downloads still need the wake-ups.
     async fn relay(self: Arc<Self>, mut rx: mpsc::UnboundedReceiver<UiEvent>, out: UiTx) {
         while let Some(ev) = rx.recv().await {
             if let Some(f) = self.files.get() {
@@ -459,9 +460,7 @@ impl Shared {
                     _ => {}
                 }
             }
-            if out.send(ev).is_err() {
-                return;
-            }
+            let _ = out.send(ev);
         }
     }
 
