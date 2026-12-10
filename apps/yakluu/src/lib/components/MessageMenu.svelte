@@ -6,11 +6,13 @@
   import type { MessageView } from "../types";
 
   let {
-    m, x, y, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact,
+    m, x, y, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact, onmore,
   }: {
     m: MessageView; x: number; y: number; onclose: () => void;
     onreply: () => void; onedit: () => void; onpin: () => void; oncopy: () => void; ondelete: () => void;
     onreact: (emoji: string, on: boolean) => void;
+    /** "More reactions": the full emoji picker, from where the menu was. */
+    onmore: (x: number, y: number) => void;
   } = $props();
 
   const QUICK = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
@@ -82,6 +84,7 @@
     {#each QUICK as e}
       <button title="React {e}" aria-label="React {e}" class:on={mineReacted(e)} onclick={pick(() => onreact(e, !mineReacted(e)))}>{e}</button>
     {/each}
+    <button class="more" title="More reactions" aria-label="More reactions" onclick={pick(() => onmore(left, top))}>＋</button>
   </div>
   <button role="menuitem" onclick={pick(onreply)}><span>Reply</span><span class="ic">↪</span></button>
   {#if m.from_me}

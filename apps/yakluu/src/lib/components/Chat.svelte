@@ -287,7 +287,8 @@
   <MessageMenu {m} x={menu.x} y={menu.y} onclose={() => (menu = null)}
     onreply={() => reply(m)} onedit={() => startEdit(m)} onpin={() => act(() => api.pin(m.id, !m.pinned))}
     oncopy={() => copy(m)} ondelete={() => (confirming = m)}
-    onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))} />
+    onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
+    onmore={(x, y) => (picker = { x, y, react: m.id })} />
   {/key}
 {/if}
 {#if picker}
@@ -366,6 +367,7 @@
           onreply={() => reply(m)}
           onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
           onmenu={(x, y) => (menu = { id: m.id, x, y })}
+          onpicker={(x, y) => (picker = { x, y, react: m.id })}
           flash={flash === m.id}
         />
       {/each}

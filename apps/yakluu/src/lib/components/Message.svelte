@@ -5,12 +5,14 @@
   import Avatar from "./Avatar.svelte";
 
   let {
-    m, name, avatar, replyText, onreply, onreact, onmenu, flash = false,
+    m, name, avatar, replyText, onreply, onreact, onmenu, onpicker, flash = false,
   }: {
     m: MessageView; name: string; avatar: string | null; replyText: string | null;
     /** Briefly highlights the message, after jumping to it from the pins panel. */
     flash?: boolean;
     onreply: () => void; onreact: (emoji: string, on: boolean) => void;
+    /** Open the emoji picker to react, with its corner at (x, y). */
+    onpicker: (x: number, y: number) => void;
     /** Opens the message menu at a point on screen. */
     onmenu: (x: number, y: number) => void;
   } = $props();
@@ -103,7 +105,10 @@
   </div>
   <!-- Sits beside the bubble in space the message reserves, so it never covers another message. -->
   <div class="actions">
-    <button title="Add reaction" aria-label="Add reaction" onclick={fromButton}>😊</button>
+    <button title="Add reaction" aria-label="Add reaction" onclick={(e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      onpicker(r.left, r.top - 4);
+    }}>😊</button>
     <button title="Reply" aria-label="Reply" onclick={onreply}>↪</button>
     <button title="More" aria-label="More" aria-haspopup="menu" onclick={fromButton}>⋯</button>
   </div>

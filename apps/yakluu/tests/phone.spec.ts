@@ -188,3 +188,35 @@ test("computer_needs_update_keeps_pairing", async ({ page }) => {
   await page.evaluate(() => (window as any).__fake.setState({ state: "online" }));
   await expect(page.getByRole("status").filter({ hasText: reason })).toHaveCount(0);
 });
+
+test("phone_picker_fits_and_reacts", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 3) } } });
+  const vw = page.viewportSize()!;
+  const inside = async (loc: ReturnType<Page["locator"]>) => {
+    const b = (await loc.boundingBox())!;
+    expect(b.x).toBeGreaterThanOrEqual(0);
+    expect(b.y).toBeGreaterThanOrEqual(0);
+    expect(b.x + b.width).toBeLessThanOrEqual(vw.width);
+    expect(b.y + b.height).toBeLessThanOrEqual(vw.height);
+  };
+  // Composer picker fits and a tap outside closes it.
+  await page.getByRole("button", { name: "Emoji", exact: true }).tap();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await expect(picker).toBeVisible();
+  await inside(picker);
+  await picker.getByRole("button", { name: "grinning face", exact: true }).tap();
+  await expect(page.getByPlaceholder("Message Sofía…")).toHaveValue("😀");
+  await page.getByRole("list").tap({ position: { x: 10, y: 10 } });
+  await expect(picker).toBeHidden();
+
+  // Hold a message → More reactions → pick.
+  const msg = page.locator(".msg", { hasText: "message 1" });
+  const b = (await msg.locator(".bub").boundingBox())!;
+  await msg.locator(".bub").dispatchEvent("pointerdown", { pointerType: "touch", isPrimary: true, bubbles: true, clientX: b.x + 10, clientY: b.y + 10 });
+  await page.getByRole("menu").getByRole("button", { name: "More reactions" }).tap();
+  await expect(picker).toBeVisible();
+  await inside(picker);
+  await picker.getByRole("button", { name: "Animals & Nature" }).tap();
+  await picker.getByRole("button", { name: "dog face", exact: true }).tap();
+  await expect(msg.locator(".react")).toHaveText("🐶 1");
+});

@@ -184,7 +184,7 @@ test("react_pin_reply_flow", async ({ page }) => {
   const theirs = page.locator(".msg", { hasText: "flight lands" });
   await theirs.hover();
   await theirs.getByTitle("Add reaction").click();
-  await page.getByRole("menu").getByTitle("React ❤️").click();
+  await page.getByRole("dialog", { name: "Emoji" }).getByRole("button", { name: "red heart", exact: true }).click();
   await expect(theirs.locator(".react")).toHaveText("❤️ 1");
   await theirs.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Pin message" }).click();
@@ -875,4 +875,35 @@ test("unsupported_versions_hidden", async ({ page }) => {
   const again = page.getByRole("dialog", { name: "Emoji" });
   await again.getByPlaceholder("Search emoji").fill("melting face");
   await expect(again.getByRole("button", { name: "melting face", exact: true })).toBeVisible();
+});
+
+test("react_with_any_emoji", async ({ page }) => {
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.receive(k, "dinner at 8?"), SOFIA_KEY);
+  const theirs = page.locator(".msg", { hasText: "dinner at 8?" });
+  await theirs.hover();
+  await theirs.getByTitle("Add reaction").click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await picker.getByPlaceholder("Search emoji").fill("pizza");
+  await picker.getByRole("button", { name: "pizza", exact: true }).click();
+  await expect(picker).toBeHidden();
+  await expect(theirs.locator(".react")).toHaveText("🍕 1");
+  const [r] = await calls(page, "react");
+  expect(r.args).toMatchObject({ emoji: "🍕", on: true });
+  // The message box didn't get it.
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
+
+  // From the message menu too.
+  await theirs.click({ button: "right" });
+  await page.getByRole("menu").getByRole("button", { name: "More reactions" }).click();
+  await expect(page.getByRole("menu")).toBeHidden();
+  await picker.getByPlaceholder("Search emoji").fill("taco");
+  await picker.getByRole("button", { name: "taco", exact: true }).click();
+  await expect(theirs.locator(".react")).toHaveText(["🍕 1", "🌮 1"]);
+  // Reactions too long for the partner's app aren't offered (a kiss with two skin tones).
+  await theirs.hover();
+  await theirs.getByTitle("Add reaction").click();
+  await picker.getByRole("button", { name: "Skin tone 5" }).click();
+  await picker.getByPlaceholder("Search emoji").fill("kiss woman man");
+  await expect(picker).toContainText("No emoji found");
 });
