@@ -9,7 +9,9 @@ use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
 use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
 use yakluu_core::{Contact, Key, Message, MessageStatus, Store, StoreError};
 use yakluu_net::{safety_number, ContactCode, KeyStore, NetMode, Node, CHAT_ALPN};
+use yakluu_remote::REMOTE_ALPN;
 
+use crate::remote::Remote;
 use crate::unread::{self, ViewerId, Viewers};
 
 /// How many UI events a slow screen may fall behind before it misses some.
@@ -41,6 +43,8 @@ pub struct AppCore {
     pub viewers: Viewers,
     /// Every UI event, for the window and for paired phones.
     events: broadcast::Sender<UiEventView>,
+    /// Paired phones and the pairing offer.
+    pub remote: Remote,
 }
 
 /// Loads a 32-byte key, creating it only if `may_create`. Keychain failures are errors.
@@ -73,8 +77,9 @@ impl AppCore {
             warning: None,
             viewers: Viewers::default(),
             events: broadcast::channel(EVENT_BACKLOG).0,
+            remote: Remote::default(),
         };
-        match Self::start_inner(data_dir, db_keys, id_keys, mode).await {
+        match Self::start_inner(data_dir, db_keys, id_keys, mode, &core.remote).await {
             Ok((running, rx)) => {
                 core.running = Some(running);
                 (core, Some(rx))
@@ -91,6 +96,7 @@ impl AppCore {
         db_keys: &dyn KeyStore,
         id_keys: &dyn KeyStore,
         mode: NetMode,
+        remote: &Remote,
     ) -> Result<(Running, UnboundedReceiver<UiEvent>), String> {
         std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
         let db_path = data_dir.join(DB_FILE);
@@ -102,9 +108,12 @@ impl AppCore {
             other => format!("Your message database couldn't be opened: {other}"),
         })?;
         let store = Arc::new(store);
-        let node = Node::start_with(secret, mode, vec![CHAT_ALPN.to_vec()])
+        let alpns = vec![CHAT_ALPN.to_vec(), REMOTE_ALPN.to_vec()];
+        let node = Node::start_with(secret, mode, alpns)
             .await
             .map_err(|e| format!("Couldn't start networking: {e}"))?;
+        // Before the messenger starts accepting, so phones never reach the chat loop.
+        remote.listen(&node, store.clone());
         let (messenger, rx) = Messenger::start(node.clone(), store.clone()).await;
         Ok((
             Running {
@@ -234,12 +243,30 @@ pub struct MessageView {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEventView {
-    Message { message: MessageView },
-    Arrived { contact: String, id: String },
-    MessageRemoved { contact: String, id: String },
-    Contact { contact: ContactView },
-    Connection { contact: String, state: ConnState },
-    Unread { contact: String, count: u32 },
+    Message {
+        message: MessageView,
+    },
+    Arrived {
+        contact: String,
+        id: String,
+    },
+    MessageRemoved {
+        contact: String,
+        id: String,
+    },
+    Contact {
+        contact: ContactView,
+    },
+    Connection {
+        contact: String,
+        state: ConnState,
+    },
+    Unread {
+        contact: String,
+        count: u32,
+    },
+    /// The list of paired phones (or which are online) changed.
+    Devices,
 }
 
 pub fn b64(bytes: &Option<Vec<u8>>) -> Option<String> {

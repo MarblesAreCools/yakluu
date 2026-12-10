@@ -189,6 +189,12 @@
           "markdownDescription": "Enables the delete command without any pre-configured scope."
         },
         {
+          "description": "Enables the devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-devices",
+          "markdownDescription": "Enables the devices command without any pre-configured scope."
+        },
+        {
           "description": "Enables the dismiss_first_run command without any pre-configured scope.",
           "type": "string",
           "const": "allow-dismiss-first-run",
@@ -225,6 +231,18 @@
           "markdownDescription": "Enables the messages command without any pre-configured scope."
         },
         {
+          "description": "Enables the pair_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pair-cancel",
+          "markdownDescription": "Enables the pair_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the pair_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pair-start",
+          "markdownDescription": "Enables the pair_start command without any pre-configured scope."
+        },
+        {
           "description": "Enables the pin command without any pre-configured scope.",
           "type": "string",
           "const": "allow-pin",
@@ -241,6 +259,12 @@
           "type": "string",
           "const": "allow-react",
           "markdownDescription": "Enables the react command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the remove_device command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-remove-device",
+          "markdownDescription": "Enables the remove_device command without any pre-configured scope."
         },
         {
           "description": "Enables the send command without any pre-configured scope.",
@@ -285,6 +309,12 @@
           "markdownDescription": "Denies the delete command without any pre-configured scope."
         },
         {
+          "description": "Denies the devices command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-devices",
+          "markdownDescription": "Denies the devices command without any pre-configured scope."
+        },
+        {
           "description": "Denies the dismiss_first_run command without any pre-configured scope.",
           "type": "string",
           "const": "deny-dismiss-first-run",
@@ -321,6 +351,18 @@
           "markdownDescription": "Denies the messages command without any pre-configured scope."
         },
         {
+          "description": "Denies the pair_cancel command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pair-cancel",
+          "markdownDescription": "Denies the pair_cancel command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pair_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pair-start",
+          "markdownDescription": "Denies the pair_start command without any pre-configured scope."
+        },
+        {
           "description": "Denies the pin command without any pre-configured scope.",
           "type": "string",
           "const": "deny-pin",
@@ -337,6 +379,12 @@
           "type": "string",
           "const": "deny-react",
           "markdownDescription": "Denies the react command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the remove_device command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-remove-device",
+          "markdownDescription": "Denies the remove_device command without any pre-configured scope."
         },
         {
           "description": "Denies the send command without any pre-configured scope.",

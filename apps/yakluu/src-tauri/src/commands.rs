@@ -32,7 +32,7 @@ pub struct Added {
 
 pub const PAGE: usize = 50;
 
-fn key_from_hex(s: &str) -> Result<[u8; 32], String> {
+pub fn key_from_hex(s: &str) -> Result<[u8; 32], String> {
     hex::decode(s)
         .ok()
         .and_then(|b| b.try_into().ok())

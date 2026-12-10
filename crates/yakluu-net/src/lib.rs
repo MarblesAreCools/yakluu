@@ -11,6 +11,7 @@ pub use identity::{
 pub use safety::safety_number;
 
 pub mod node;
+pub use iroh::endpoint::{Connection, RecvStream, SendStream};
 pub use node::{path_of, NetError, NetMode, Node, PathKind, CHAT_ALPN, CONNTEST_ALPN};
 
 pub mod conntest;

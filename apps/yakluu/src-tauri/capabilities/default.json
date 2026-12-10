@@ -19,6 +19,10 @@
     "allow-dismiss-first-run",
     "allow-set-viewing",
     "allow-mark-read",
+    "allow-pair-start",
+    "allow-pair-cancel",
+    "allow-devices",
+    "allow-remove-device",
     "allow-set-badge",
     "allow-get-autostart",
     "allow-set-autostart"

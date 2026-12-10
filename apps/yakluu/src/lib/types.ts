@@ -50,4 +50,5 @@ export type UiEvent =
   | { type: "message_removed"; contact: string; id: string }
   | { type: "contact"; contact: ContactView }
   | { type: "connection"; contact: string; state: ConnState }
-  | { type: "unread"; contact: string; count: number };
+  | { type: "unread"; contact: string; count: number }
+  | { type: "devices" };

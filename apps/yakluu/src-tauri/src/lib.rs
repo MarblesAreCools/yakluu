@@ -6,6 +6,7 @@ pub mod core;
 #[cfg(debug_assertions)]
 mod dev;
 mod notify;
+pub mod remote;
 mod tray;
 mod unread;
 
@@ -16,6 +17,17 @@ use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use yakluu_net::{KeyStore, KeychainStore, NetMode};
 
 use crate::core::{AppCore, KEYCHAIN_SERVICE};
+
+/// The app's core, reached through the app handle, for tasks that outlive `setup`.
+#[derive(Clone)]
+struct CoreRef(AppHandle);
+
+impl std::ops::Deref for CoreRef {
+    type Target = AppCore;
+    fn deref(&self) -> &AppCore {
+        self.0.state::<AppCore>().inner()
+    }
+}
 
 const AUTOSTART_MARKER: &str = "autostart-set";
 
@@ -143,6 +155,7 @@ pub fn run() {
 
             if let Some(mut rx) = rx {
                 let handle = app.handle().clone();
+                tauri::async_runtime::spawn(remote::serve(CoreRef(handle.clone())));
                 // Every UI event goes to this window (and, through the core, to paired phones).
                 let mut events = handle.state::<AppCore>().subscribe();
                 let window = handle.clone();
@@ -196,6 +209,10 @@ pub fn run() {
             commands::dismiss_first_run,
             commands::set_viewing,
             commands::mark_read,
+            remote::pair_start,
+            remote::pair_cancel,
+            remote::devices,
+            remote::remove_device,
             badge::set_badge,
             get_autostart,
             set_autostart
