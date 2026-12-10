@@ -13,6 +13,7 @@ use yakluu_core::{new_id, now_ms, Contact, Event, EventBody, MsgId, Profile};
 use yakluu_net::{safety_number, ContactCode};
 
 use crate::core::{message_view, AppCore, ContactView, MeView, MessageView};
+use crate::unread::ViewerId;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct InitialState {
@@ -310,11 +311,24 @@ pub fn set_profile(
     set_profile_impl(&core, &name, avatar_b64)
 }
 
-/// Which chat is on screen (none while a dialog covers it), for notifications.
+/// Which chat is on this computer's screen (none while unfocused or a dialog covers it).
+/// Showing a chat reads it.
 pub fn set_viewing_impl(core: &AppCore, contact: Option<String>) -> Result<(), String> {
     let key = contact.as_deref().map(key_from_hex).transpose()?;
-    core.set_viewing(key);
+    core.set_viewer(ViewerId::Desktop, key);
     Ok(())
+}
+
+/// Marks a chat read on every screen.
+pub fn mark_read_impl(core: &AppCore, contact: &str) -> Result<(), String> {
+    core.running()?;
+    core.mark_read(&key_from_hex(contact)?);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mark_read(core: State<'_, AppCore>, contact: String) -> Result<(), String> {
+    mark_read_impl(&core, &contact)
 }
 
 #[tauri::command]
@@ -330,6 +344,7 @@ pub fn dismiss_first_run(core: State<'_, AppCore>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::UiEventView;
     use yakluu_net::{identity::FailingStore, ContactCode, MemoryStore, NetMode};
 
     async fn core_in(dir: &std::path::Path) -> AppCore {
@@ -478,6 +493,66 @@ mod tests {
         set_viewing_impl(&core, None).unwrap();
         assert!(core.viewing().is_none());
         assert!(set_viewing_impl(&core, Some("zz".into())).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mark_read_clears_and_emits() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let code = other_code().await;
+        let added = add_contact_impl(&core, &code, None).unwrap();
+        let key = key_from_hex(&added.contact.key).unwrap();
+        let mut events = core.subscribe();
+        core.on_arrived(&key);
+        core.on_arrived(&key);
+        assert_eq!(
+            events.recv().await.unwrap(),
+            UiEventView::Unread {
+                contact: added.contact.key.clone(),
+                count: 1
+            }
+        );
+        assert_eq!(
+            events.recv().await.unwrap(),
+            UiEventView::Unread {
+                contact: added.contact.key.clone(),
+                count: 2
+            }
+        );
+        let r = core.running().unwrap();
+        assert_eq!(
+            r.contact_view(&r.store.contact(&key).unwrap().unwrap())
+                .unread,
+            2
+        );
+        // Opening the chat on the desktop reads it, for every screen.
+        set_viewing_impl(&core, Some(added.contact.key.clone())).unwrap();
+        assert_eq!(
+            events.recv().await.unwrap(),
+            UiEventView::Unread {
+                contact: added.contact.key.clone(),
+                count: 0
+            }
+        );
+        core.on_arrived(&key); // seen while open: not unread
+        set_viewing_impl(&core, None).unwrap();
+        core.on_arrived(&key);
+        assert_eq!(
+            events.recv().await.unwrap(),
+            UiEventView::Unread {
+                contact: added.contact.key.clone(),
+                count: 1
+            }
+        );
+        mark_read_impl(&core, &added.contact.key).unwrap();
+        assert_eq!(
+            events.recv().await.unwrap(),
+            UiEventView::Unread {
+                contact: added.contact.key.clone(),
+                count: 0
+            }
+        );
+        assert!(events.try_recv().is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -633,7 +708,8 @@ mod tests {
                 "key",
                 "name",
                 "safety_number",
-                "state"
+                "state",
+                "unread"
             ]
         );
         assert_eq!(

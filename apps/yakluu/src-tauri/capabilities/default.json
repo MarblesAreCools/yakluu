@@ -18,6 +18,7 @@
     "allow-set-profile",
     "allow-dismiss-first-run",
     "allow-set-viewing",
+    "allow-mark-read",
     "allow-set-badge",
     "allow-get-autostart",
     "allow-set-autostart"

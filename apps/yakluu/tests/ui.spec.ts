@@ -703,3 +703,16 @@ test("pin_button_toggles_panel", async ({ page }) => {
   await button.click();
   await expect(panel).toBeHidden();
 });
+
+test("unread_comes_from_the_computer", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), { ...pablo(), unread: 3 }] });
+  const pabloRow = page.getByRole("button", { name: /Pablo/ });
+  await expect(pabloRow.locator(".unread")).toHaveText("3");
+  // Read on the phone: the computer says so.
+  await page.evaluate((k) => (window as any).__mock.emit("ui-event", { type: "unread", contact: k, count: 0 }), PABLO_KEY);
+  await expect(pabloRow.locator(".unread")).toHaveCount(0);
+  // Opening a chat tells the computer it was read.
+  await page.evaluate((k) => (window as any).__mock.emit("ui-event", { type: "unread", contact: k, count: 2 }), PABLO_KEY);
+  await pabloRow.click();
+  expect((await calls(page, "mark_read")).map((c: any) => c.args.contact)).toContain(PABLO_KEY);
+});

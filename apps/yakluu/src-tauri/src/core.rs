@@ -5,10 +5,15 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
 use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
 use yakluu_core::{Contact, Key, Message, MessageStatus, Store, StoreError};
 use yakluu_net::{safety_number, ContactCode, KeyStore, NetMode, Node, CHAT_ALPN};
+
+use crate::unread::{self, ViewerId, Viewers};
+
+/// How many UI events a slow screen may fall behind before it misses some.
+const EVENT_BACKLOG: usize = 1024;
 
 pub const KEYCHAIN_SERVICE: &str = "app.yakluu.desktop";
 pub const DB_FILE: &str = "yakluu.db";
@@ -32,8 +37,10 @@ pub struct AppCore {
     pub running: Option<Running>,
     pub startup_error: Option<String>,
     pub warning: Option<String>,
-    /// The chat on screen, so its notifications can be skipped.
-    viewing: std::sync::Mutex<Option<Key>>,
+    /// Which chat each screen (this window, paired phones) is looking at.
+    pub viewers: Viewers,
+    /// Every UI event, for the window and for paired phones.
+    events: broadcast::Sender<UiEventView>,
 }
 
 /// Loads a 32-byte key, creating it only if `may_create`. Keychain failures are errors.
@@ -64,7 +71,8 @@ impl AppCore {
             running: None,
             startup_error: None,
             warning: None,
-            viewing: Default::default(),
+            viewers: Viewers::default(),
+            events: broadcast::channel(EVENT_BACKLOG).0,
         };
         match Self::start_inner(data_dir, db_keys, id_keys, mode).await {
             Ok((running, rx)) => {
@@ -108,12 +116,54 @@ impl AppCore {
         ))
     }
 
+    /// The chat on this computer's screen, so its notifications can be skipped.
     pub fn viewing(&self) -> Option<Key> {
-        *self.viewing.lock().expect("viewing lock")
+        self.viewers.of(ViewerId::Desktop)
     }
 
-    pub fn set_viewing(&self, contact: Option<Key>) {
-        *self.viewing.lock().expect("viewing lock") = contact;
+    /// A screen now shows `contact` (or nothing). Showing a chat reads it.
+    pub fn set_viewer(&self, viewer: ViewerId, contact: Option<Key>) {
+        self.viewers.set(viewer, contact);
+        if let Some(c) = contact {
+            self.mark_read(&c);
+        }
+    }
+
+    /// Clears a chat's unread count everywhere.
+    pub fn mark_read(&self, contact: &Key) {
+        let Ok(r) = self.running() else { return };
+        let had = r
+            .store
+            .unread_counts()
+            .unwrap_or_default()
+            .iter()
+            .any(|(k, _)| k == contact);
+        if had && r.store.clear_unread(contact).is_ok() {
+            self.publish(UiEventView::Unread {
+                contact: hex::encode(contact),
+                count: 0,
+            });
+        }
+    }
+
+    /// A message arrived: counts it as unread unless a screen shows that chat.
+    pub fn on_arrived(&self, contact: &Key) {
+        let Ok(r) = self.running() else { return };
+        if let Ok(Some(count)) = unread::on_arrived(&r.store, &self.viewers, contact) {
+            self.publish(UiEventView::Unread {
+                contact: hex::encode(contact),
+                count,
+            });
+        }
+    }
+
+    /// Sends an event to every screen.
+    pub fn publish(&self, ev: UiEventView) {
+        let _ = self.events.send(ev);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<UiEventView> {
+        self.events.subscribe()
     }
 
     pub fn running(&self) -> Result<&Running, String> {
@@ -142,14 +192,14 @@ impl AppCore {
 
 // ---- Views ---------------------------------------------------------------
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct MeView {
     pub code: String,
     pub name: String,
     pub avatar_b64: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct ContactView {
     pub key: String,
     pub code: String,
@@ -158,6 +208,7 @@ pub struct ContactView {
     pub state: ConnState,
     pub safety_number: String,
     pub kept: usize,
+    pub unread: u32,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -166,7 +217,7 @@ pub struct ReactionView {
     pub mine: bool,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct MessageView {
     pub id: String,
     pub contact: String,
@@ -180,7 +231,7 @@ pub struct MessageView {
     pub reactions: Vec<ReactionView>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEventView {
     Message { message: MessageView },
@@ -188,6 +239,7 @@ pub enum UiEventView {
     MessageRemoved { contact: String, id: String },
     Contact { contact: ContactView },
     Connection { contact: String, state: ConnState },
+    Unread { contact: String, count: u32 },
 }
 
 pub fn b64(bytes: &Option<Vec<u8>>) -> Option<String> {
@@ -248,6 +300,13 @@ impl Running {
             state: self.messenger.state(&c.key),
             safety_number: safety_number(&self.node.public_key(), &c.key),
             kept: self.store.count_unpinned(&c.key).unwrap_or(0),
+            unread: self
+                .store
+                .unread_counts()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|(k, _)| *k == c.key)
+                .map_or(0, |(_, n)| n),
         }
     }
 

@@ -13,7 +13,8 @@
 
   // Tell the app which chat is on screen, so only that chat's notifications are skipped.
   $effect(() => {
-    const on = app.modal ? null : app.selected;
+    // Only while the window is focused: an open chat in a background window isn't "read".
+    const on = app.modal || !app.focused ? null : app.selected;
     api.setViewing(on).catch(() => {});
   });
 

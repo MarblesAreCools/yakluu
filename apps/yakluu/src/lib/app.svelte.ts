@@ -49,6 +49,8 @@ class AppState {
       this.warning = s.warning;
       this.me = s.me;
       this.contacts = s.contacts;
+      // Unread counts are kept by the computer, shared with paired phones.
+      this.unread = Object.fromEntries(s.contacts.map((c) => [c.key, c.unread]));
       this.firstRun = s.first_run;
       if (s.first_run && !s.startup_error) this.modal = "how";
       if (!s.startup_error) {
@@ -86,6 +88,8 @@ class AppState {
   async select(key: string) {
     this.selected = key;
     this.unread[key] = 0;
+    // Opening a chat reads it, on the phones too.
+    api.markRead(key).catch(() => {});
     this.loadPins(key);
     await this.loadHistory(key);
   }
@@ -172,9 +176,9 @@ class AppState {
         break;
       case "arrived":
         if (ev.contact === this.selected) this.arrivals++;
-        if (ev.contact !== this.selected || !this.focused) {
-          this.unread[ev.contact] = (this.unread[ev.contact] ?? 0) + 1;
-        }
+        break;
+      case "unread":
+        this.unread[ev.contact] = ev.count;
         break;
       case "message_removed":
         this.remove(ev.contact, ev.id);

@@ -18,6 +18,14 @@
   let nextId = 1;
   const calls = [];
   let autostart = cfg.autostart ?? true;
+  // Unread counts as the real core keeps them: an arrival counts unless that chat is being viewed.
+  let viewing = null;
+  const unread = {};
+  for (const c of state.contacts) unread[c.key] = c.unread ?? 0;
+  const setUnread = (contact, count) => {
+    unread[contact] = count;
+    emit("ui-event", { type: "unread", contact, count });
+  };
 
   const hexId = () => (nextId++).toString(16).padStart(32, "0");
   const emit = (event, payload) => {
@@ -37,13 +45,21 @@
       return handler;
     },
     "plugin:event|unlisten": () => null,
-    get_state: () => structuredClone(state),
+    get_state: () => structuredClone({ ...state, contacts: state.contacts.map((c) => ({ ...c, unread: unread[c.key] ?? 0 })) }),
     get_autostart: () => autostart,
     set_autostart: ({ on }) => {
       autostart = on;
       return on;
     },
-    set_viewing: () => null,
+    set_viewing: ({ contact }) => {
+      viewing = contact;
+      if (contact && unread[contact]) setUnread(contact, 0);
+      return null;
+    },
+    mark_read: ({ contact }) => {
+      if (unread[contact]) setUnread(contact, 0);
+      return null;
+    },
     set_badge: () => null,
     dismiss_first_run: () => {
       state.first_run = false;
@@ -151,6 +167,7 @@
       (messages[contact] ||= []).push(m);
       emit("ui-event", { type: "message", message: structuredClone(m) });
       emit("ui-event", { type: "arrived", contact, id: m.id });
+      if (viewing !== contact) setUnread(contact, (unread[contact] ?? 0) + 1);
       return m.id;
     },
     connection(contact, state) {

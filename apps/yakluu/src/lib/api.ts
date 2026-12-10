@@ -20,6 +20,7 @@ export const api = {
     invoke<Me>("set_profile", { name, avatarB64 }),
   dismissFirstRun: () => invoke<null>("dismiss_first_run"),
   pinned: (contact: string) => invoke<MessageView[]>("pinned", { contact }),
+  markRead: (contact: string) => invoke<null>("mark_read", { contact }),
   setViewing: (contact: string | null) => invoke<null>("set_viewing", { contact }),
   setBadge: (count: number) => invoke<null>("set_badge", { count }),
   getAutostart: () => invoke<boolean>("get_autostart"),

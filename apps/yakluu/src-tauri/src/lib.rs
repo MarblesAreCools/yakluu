@@ -7,6 +7,7 @@ pub mod core;
 mod dev;
 mod notify;
 mod tray;
+mod unread;
 
 use std::path::PathBuf;
 
@@ -142,6 +143,20 @@ pub fn run() {
 
             if let Some(mut rx) = rx {
                 let handle = app.handle().clone();
+                // Every UI event goes to this window (and, through the core, to paired phones).
+                let mut events = handle.state::<AppCore>().subscribe();
+                let window = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        match events.recv().await {
+                            Ok(view) => {
+                                let _ = window.emit("ui-event", view);
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(_) => break,
+                        }
+                    }
+                });
                 tauri::async_runtime::spawn(async move {
                     let mut notifier = notify::Notifier::default();
                     while let Some(ev) = rx.recv().await {
@@ -151,7 +166,10 @@ pub fn run() {
                         };
                         notifier.on_event(&handle, running, core.viewing(), &ev);
                         if let Some(view) = running.event_view(&ev) {
-                            let _ = handle.emit("ui-event", view);
+                            core.publish(view);
+                        }
+                        if let yakluu_core::messenger::UiEvent::Arrived { contact, .. } = &ev {
+                            core.on_arrived(contact);
                         }
                     }
                 });
@@ -177,6 +195,7 @@ pub fn run() {
             commands::set_profile,
             commands::dismiss_first_run,
             commands::set_viewing,
+            commands::mark_read,
             badge::set_badge,
             get_autostart,
             set_autostart

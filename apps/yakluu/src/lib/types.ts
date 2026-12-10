@@ -15,6 +15,7 @@ export interface ContactView {
   state: ConnState;
   safety_number: string;
   kept: number;
+  unread: number;
 }
 
 export interface Reaction {
@@ -48,4 +49,5 @@ export type UiEvent =
   | { type: "arrived"; contact: string; id: string }
   | { type: "message_removed"; contact: string; id: string }
   | { type: "contact"; contact: ContactView }
-  | { type: "connection"; contact: string; state: ConnState };
+  | { type: "connection"; contact: string; state: ConnState }
+  | { type: "unread"; contact: string; count: number };
