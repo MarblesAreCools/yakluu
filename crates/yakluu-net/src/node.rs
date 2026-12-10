@@ -52,8 +52,11 @@ pub enum NetError {
 }
 
 /// Where connections for one extra protocol go, and who may open them.
+/// Decides whether a peer may open a side-route connection.
+type AllowFn = Box<dyn Fn(&[u8; 32]) -> bool + Send + Sync>;
+
 struct SideRoute {
-    allow: Box<dyn Fn(&[u8; 32]) -> bool + Send + Sync>,
+    allow: AllowFn,
     tx: tokio::sync::mpsc::UnboundedSender<([u8; 32], Connection)>,
 }
 
