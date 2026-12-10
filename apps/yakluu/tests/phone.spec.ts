@@ -159,3 +159,32 @@ test("unread_shared_between_desktop_and_phone", async ({ page }) => {
     page.evaluate((k) => (window as any).__mock.calls.some((c: any) => c.cmd === "mark_read" && c.args.contact === k), PABLO_KEY),
   ).toBe(true);
 });
+
+test("viewing_restored_after_reconnect", async ({ page }) => {
+  await open(page, { cfg: two });
+  await page.getByRole("navigation").getByRole("button", { name: /Sofía/ }).tap();
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  const viewing = () =>
+    page.evaluate((k) => (window as any).__mock.calls.filter((c: any) => c.cmd === "set_viewing" && c.args.contact === k).length, SOFIA_KEY);
+  await expect.poll(viewing).toBeGreaterThan(0);
+
+  // The computer forgets what a phone shows when it drops; back online, the phone says again.
+  await page.evaluate(() => (window as any).__fake.setState({ state: "offline", since_ms: Date.now() }));
+  const before = await viewing();
+  await page.evaluate(() => (window as any).__fake.setState({ state: "online" }));
+  await expect.poll(viewing).toBe(before + 1);
+});
+
+test("computer_needs_update_keeps_pairing", async ({ page }) => {
+  await open(page, { cfg: two });
+  await expect(page.getByRole("navigation").getByRole("button", { name: /Sofía/ })).toBeVisible();
+  const reason = "YaKluu on your computer and on this phone are different versions.";
+  await page.evaluate((r) => (window as any).__fake.setState({ state: "waiting", reason: r }), reason);
+  await expect(page.getByRole("status").filter({ hasText: reason })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("yakluu.pairing"))).not.toBeNull();
+  await expect(page.getByRole("heading", { name: /Pair/ })).toHaveCount(0);
+
+  // Updated: back online, banner gone, everything reloads.
+  await page.evaluate(() => (window as any).__fake.setState({ state: "online" }));
+  await expect(page.getByRole("status").filter({ hasText: reason })).toHaveCount(0);
+});

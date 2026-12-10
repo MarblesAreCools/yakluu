@@ -47,7 +47,7 @@
         else if (missed) app.reload().catch(() => {});
         missed = false;
         offerNotifications(client);
-      } else if (s.state === "offline") {
+      } else if (s.state === "offline" || s.state === "waiting") {
         missed = true;
       } else if (s.state === "refused") {
         // Unpaired on the computer: forget it and start over at the pairing screen.
@@ -87,11 +87,14 @@
     <button class="btn" onclick={() => { saved.clear(); location.reload(); }}>Pair again</button></div></div>
 {:else if phase === "app" && started}
   <div class="frame">
-    {#if app.remote?.state === "offline"}<Offline since={app.remote.since_ms} />{/if}
+    {#if app.remote?.state === "offline"}<Offline since={app.remote.since_ms} />
+    {:else if app.remote?.state === "waiting"}<Offline reason={app.remote.reason} />{/if}
     <div class="fill"><App /></div>
   </div>
 {:else if app.remote?.state === "offline"}
   <div class="center"><div class="card"><Offline since={app.remote.since_ms} plain /></div></div>
+{:else if app.remote?.state === "waiting"}
+  <div class="center"><div class="card"><Offline reason={app.remote.reason} plain /></div></div>
 {:else}
   <div class="center"><p class="wait">Connecting to your computer…</p></div>
 {/if}

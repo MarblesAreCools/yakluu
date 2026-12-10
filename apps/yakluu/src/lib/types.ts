@@ -75,4 +75,5 @@ export type RemoteState =
   | { state: "connecting" }
   | { state: "online" }
   | { state: "offline"; since_ms: number }
+  | { state: "waiting"; reason: string }
   | { state: "refused"; reason: string };

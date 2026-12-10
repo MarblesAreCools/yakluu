@@ -154,6 +154,7 @@ async fn refused_pairing_reports_the_reason_and_stops() {
             assert_eq!(name, "Test iPhone");
             let denied = Frame::Denied {
                 reason: "That pairing code has expired.".into(),
+                keep: false,
             };
             write_frame(&mut send, &denied).await.unwrap();
             send.finish().unwrap();
@@ -174,5 +175,59 @@ async fn refused_pairing_reports_the_reason_and_stops() {
     )
     .await
     .is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn kept_denial_waits_and_retries() {
+    let (computer, addr) = fake_computer().await;
+    let server = tokio::spawn({
+        let computer = computer.clone();
+        async move {
+            // First: the computer can't serve this phone yet (say, it needs an update).
+            let conn = accept(&computer).await;
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            assert!(matches!(
+                read_frame(&mut recv).await,
+                Ok(Frame::Hello { .. })
+            ));
+            let denied = Frame::Denied {
+                reason: "Update YaKluu on your computer.".into(),
+                keep: true,
+            };
+            write_frame(&mut send, &denied).await.unwrap();
+            send.finish().unwrap();
+            conn.closed().await;
+
+            // Then it can: the phone is still paired and gets in.
+            let conn = accept(&computer).await;
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            assert!(matches!(
+                read_frame(&mut recv).await,
+                Ok(Frame::Hello { .. })
+            ));
+            let welcome = Frame::Welcome {
+                vapid_public: "V".into(),
+            };
+            write_frame(&mut send, &welcome).await.unwrap();
+            conn.closed().await;
+        }
+    });
+    let phone = bind([6; 32], Net::LocalOnlyForTests).await.unwrap();
+    let creds = Creds {
+        secret: hex::encode([6u8; 32]),
+        computer: hex::encode(computer.id().as_bytes()),
+        vapid_public: String::new(),
+    };
+    let client = Client::connect(phone, creds, Some(addr)).unwrap();
+    let mut state = client.state();
+    wait_for(&mut state, |s| {
+        *s == ConnState::Waiting {
+            reason: "Update YaKluu on your computer.".into(),
+        }
+    })
+    .await;
+    wait_for(&mut state, |s| *s == ConnState::Online).await;
+    client.close().await;
     server.abort();
 }

@@ -56,7 +56,12 @@ pub enum ConnState {
     Offline {
         since_ms: i64,
     },
-    /// The computer said no (unpaired, removed, wrong version). No more retries.
+    /// The computer answered but can't serve this phone yet (it needs an update,
+    /// or had a passing problem). Still paired; retrying.
+    Waiting {
+        reason: String,
+    },
+    /// The computer said no (unpaired, removed). No more retries.
     Refused {
         reason: String,
     },
@@ -146,6 +151,8 @@ enum Ended {
         was_online: bool,
     },
     Refused(String),
+    /// Turned away for now, still paired.
+    Held(String),
 }
 
 impl Client {
@@ -175,7 +182,8 @@ impl Client {
             let now = state.borrow_and_update().clone();
             match now {
                 ConnState::Online => return Ok(client),
-                ConnState::Refused { reason } => {
+                // Pairing doesn't wait: the person sees why and can try again.
+                ConnState::Refused { reason } | ConnState::Waiting { reason } => {
                     client.close().await;
                     return Err(reason);
                 }
@@ -319,6 +327,9 @@ async fn run(
                 shared.state.send_replace(ConnState::Refused { reason });
                 return;
             }
+            Ended::Held(reason) => {
+                shared.state.send_replace(ConnState::Waiting { reason });
+            }
             Ended::Lost { was_online } => {
                 if was_online {
                     backoff = BACKOFF_MIN;
@@ -379,7 +390,11 @@ async fn session(
         Ok(Ok(Frame::Welcome { vapid_public })) => {
             shared.creds.lock().expect("creds").vapid_public = vapid_public;
         }
-        Ok(Ok(Frame::Denied { reason })) => return Ended::Refused(reason),
+        Ok(Ok(Frame::Denied {
+            reason,
+            keep: false,
+        })) => return Ended::Refused(reason),
+        Ok(Ok(Frame::Denied { reason, keep: true })) => return Ended::Held(reason),
         _ => {
             // Refused at the door closes the connection with a reason.
             let closed = timeout(Duration::from_secs(2), conn.closed()).await;

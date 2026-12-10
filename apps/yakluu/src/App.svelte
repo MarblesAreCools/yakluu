@@ -16,6 +16,8 @@
   $effect(() => {
     // Only while the window is focused: an open chat in a background window isn't "read".
     const on = app.modal || !app.focused ? null : app.selected;
+    // Phone: the computer forgets this when the link drops, so say it again once back.
+    if (app.remote && app.remote.state !== "online") return;
     api.setViewing(on).catch(() => {});
   });
 

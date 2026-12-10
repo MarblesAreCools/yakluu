@@ -26,6 +26,8 @@ pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 /// How long a phone has to say hello (and show its code) after connecting.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a refusal waits for the phone to read it before hanging up.
+/// Frames waiting for a phone; past this it's too far behind and is hung up.
+const OUTBOX: usize = 256;
 const DENIED_LINGER: Duration = Duration::from_secs(3);
 const MAX_DEVICE_NAME: usize = 40;
 const REMOVED_CODE: u32 = 4;
@@ -54,7 +56,7 @@ const NOT_PAIRED: &str =
 const CODE_EXPIRED: &str =
     "That pairing code has expired or was already used. On your computer, open Settings → Phones → Pair a phone to get a new one.";
 const WRONG_VERSION: &str =
-    "YaKluu on your computer and on this phone are different versions. Update YaKluu on your computer, then reload this page.";
+    "YaKluu on your computer and on this phone are different versions. Update YaKluu on your computer; this phone reconnects by itself.";
 
 struct Offer {
     secret: [u8; 16],
@@ -88,7 +90,9 @@ impl Remote {
     pub fn listen(&self, node: &Node, store: Arc<Store>) {
         let offer = self.offer.clone();
         let rx = node.route(REMOTE_ALPN, move |k| {
-            store.is_device(k).unwrap_or(false) || offer_live(&offer)
+            // A store error lets the handshake decide: it turns the phone away
+            // for now without unpairing it.
+            store.is_device(k).unwrap_or(true) || offer_live(&offer)
         });
         *self.incoming.lock().expect("incoming lock") = Some(rx);
     }
@@ -366,15 +370,38 @@ where
     }
 }
 
-/// Checks hello and, for a new phone, its pairing code. Err is the reason to show it.
-async fn handshake(core: &AppCore, peer: &Key, recv: &mut RecvStream) -> Result<(), String> {
+/// Why a phone was turned away, and whether it stays paired (`keep`): a version
+/// mismatch or a problem here is fixable, so the phone keeps its pairing and retries.
+struct Refusal {
+    reason: String,
+    keep: bool,
+}
+
+impl From<&str> for Refusal {
+    fn from(reason: &str) -> Self {
+        Refusal {
+            reason: reason.into(),
+            keep: false,
+        }
+    }
+}
+
+fn passing(reason: impl ToString) -> Refusal {
+    Refusal {
+        reason: reason.to_string(),
+        keep: true,
+    }
+}
+
+/// Checks hello and, for a new phone, its pairing code.
+async fn handshake(core: &AppCore, peer: &Key, recv: &mut RecvStream) -> Result<(), Refusal> {
     match read_frame(recv).await {
         Ok(Frame::Hello { version }) if version == PROTOCOL_VERSION => {}
-        Ok(Frame::Hello { .. }) => return Err(WRONG_VERSION.into()),
+        Ok(Frame::Hello { .. }) => return Err(passing(WRONG_VERSION)),
         _ => return Err(NOT_PAIRED.into()),
     }
-    let r = core.running()?;
-    if r.store.is_device(peer).map_err(|e| e.to_string())? {
+    let r = core.running().map_err(passing)?;
+    if r.store.is_device(peer).map_err(passing)? {
         return Ok(());
     }
     match read_frame(recv).await {
@@ -385,9 +412,7 @@ async fn handshake(core: &AppCore, peer: &Key, recv: &mut RecvStream) -> Result<
             } else {
                 name
             };
-            r.store
-                .add_device(peer, &name, now_ms())
-                .map_err(|e| e.to_string())?;
+            r.store.add_device(peer, &name, now_ms()).map_err(passing)?;
             Ok(())
         }
         Ok(Frame::Pair { .. }) => Err(CODE_EXPIRED.into()),
@@ -395,8 +420,12 @@ async fn handshake(core: &AppCore, peer: &Key, recv: &mut RecvStream) -> Result<
     }
 }
 
-async fn deny(conn: &Connection, send: &mut SendStream, reason: String) {
-    let _ = write_frame(send, &Frame::Denied { reason }).await;
+async fn deny(conn: &Connection, send: &mut SendStream, no: Refusal) {
+    let denied = Frame::Denied {
+        reason: no.reason,
+        keep: no.keep,
+    };
+    let _ = write_frame(send, &denied).await;
     let _ = send.finish();
     let _ = tokio::time::timeout(DENIED_LINGER, conn.closed()).await;
 }
@@ -432,17 +461,19 @@ async fn session(core: &AppCore, peer: Key, conn: Connection) {
     {
         old.close(0u32.into(), b"replaced");
     }
-    // Removed while saying hello: hang up.
-    let still_paired = core
+    // Removed while saying hello: hang up. (Only when surely removed: hanging up
+    // with "removed" makes the phone forget its pairing.)
+    let removed = core
         .running()
-        .is_ok_and(|r| r.store.is_device(&peer).unwrap_or(false));
-    if !still_paired {
+        .is_ok_and(|r| r.store.is_device(&peer).is_ok_and(|d| !d));
+    if removed {
         core.remote.cut_off(&peer);
         return;
     }
     core.publish(UiEventView::Devices);
 
-    let (tx, mut outbox) = mpsc::unbounded_channel::<Frame>();
+    // Bounded, so a phone that stops reading can't grow this computer's memory.
+    let (tx, mut outbox) = mpsc::channel::<Frame>(OUTBOX);
     let writer = async {
         while let Some(frame) = outbox.recv().await {
             if write_frame(&mut send, &frame).await.is_err() {
@@ -451,12 +482,13 @@ async fn session(core: &AppCore, peer: Key, conn: Connection) {
         }
     };
     let forward = async {
-        // Missed events (lagging) end the loop too: the phone reconnects and reloads.
+        // Missed events (lagging here, or a phone too far behind) end the
+        // session: the phone reconnects and reloads.
         while let Ok(ev) = events.recv().await {
             let Ok(v) = serde_json::to_value(&ev) else {
                 continue;
             };
-            if tx.send(Frame::Event(v)).is_err() {
+            if tx.try_send(Frame::Event(v)).is_err() {
                 break;
             }
         }
@@ -469,7 +501,8 @@ async fn session(core: &AppCore, peer: Key, conn: Connection) {
                         Ok(v) => (Some(v), None),
                         Err(e) => (None, Some(e)),
                     };
-                    if tx.send(Frame::Response { id, ok, err }).is_err() {
+                    // Waits while the phone is behind, so requests stop being read.
+                    if tx.send(Frame::Response { id, ok, err }).await.is_err() {
                         break;
                     }
                 }

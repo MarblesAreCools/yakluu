@@ -1,10 +1,11 @@
 <script lang="ts">
-  let { since, plain = false }: { since: number; plain?: boolean } = $props();
+  // `reason`: the computer is reachable but turned this phone away for now (it needs an update).
+  let { since = 0, reason = null, plain = false }: { since?: number; reason?: string | null; plain?: boolean } = $props();
   const time = $derived(new Date(since).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 </script>
 
 <div class="offline" class:plain role="status">
-  Your computer is offline since {time}. You can read what's loaded; sending is paused.
+  {#if reason}{reason} You can read what's loaded; sending is paused.{:else}Your computer is offline since {time}. You can read what's loaded; sending is paused.{/if}
 </div>
 
 <style>

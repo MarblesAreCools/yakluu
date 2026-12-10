@@ -54,6 +54,15 @@ impl Phone {
 
     /// Says hello (and offers `pair` if given). Ok(session) on Welcome; Err(why) otherwise.
     async fn connect(&self, core: &AppCore, pair: Option<[u8; 16]>) -> Result<Session, String> {
+        self.connect_v(core, pair, PROTOCOL_VERSION).await
+    }
+
+    async fn connect_v(
+        &self,
+        core: &AppCore,
+        pair: Option<[u8; 16]>,
+        version: u32,
+    ) -> Result<Session, String> {
         let r = core.running().unwrap();
         let addr = r.node.local_addr_for_tests().await;
         let conn = self
@@ -62,9 +71,7 @@ impl Phone {
             .await
             .map_err(|e| e.to_string())?;
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| e.to_string())?;
-        let hello = Frame::Hello {
-            version: PROTOCOL_VERSION,
-        };
+        let hello = Frame::Hello { version };
         write_frame(&mut send, &hello)
             .await
             .map_err(|e| e.to_string())?;
@@ -84,7 +91,9 @@ impl Phone {
                 recv,
                 next_id: 1,
             }),
-            Ok(Ok(Frame::Denied { reason })) => Err(format!("denied: {reason}")),
+            Ok(Ok(Frame::Denied { reason, keep })) => {
+                Err(format!("denied (keep {keep}): {reason}"))
+            }
             Ok(other) => Err(format!("{other:?} / {:?}", conn.close_reason())),
             Err(_) => Err("timed out".into()),
         }
@@ -331,4 +340,51 @@ async fn phone_client_pairs_and_follows_the_computer() {
 
 fn yakluu_hex32(s: &str) -> [u8; 32] {
     hex::decode(s).unwrap().try_into().unwrap()
+}
+
+#[tokio::test]
+async fn wrong_version_keeps_the_pairing() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = desktop(dir.path()).await;
+    let offer = remote::pair_start_impl(&core).unwrap();
+    let phone = Phone::new().await;
+    let s = phone.connect(&core, Some(secret_of(&offer))).await.unwrap();
+    s.conn.close(0u32.into(), b"bye");
+
+    // A newer phone app than this computer: told to wait for an update, not unpaired.
+    let err = phone
+        .connect_v(&core, None, PROTOCOL_VERSION + 1)
+        .await
+        .err()
+        .unwrap();
+    assert!(err.starts_with("denied (keep true): "), "{err}");
+    assert_eq!(remote::devices_impl(&core).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn phone_that_stops_reading_is_hung_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = desktop(dir.path()).await;
+    let offer = remote::pair_start_impl(&core).unwrap();
+    let phone = Phone::new().await;
+    let s = phone.connect(&core, Some(secret_of(&offer))).await.unwrap();
+
+    // The phone reads nothing more while events keep coming (paced, so the
+    // computer's own event feed never falls behind): it must be cut loose,
+    // not buffered without end.
+    let flood = tokio::spawn({
+        let core = core.clone();
+        async move {
+            for _ in 0..2_000 {
+                for _ in 0..100 {
+                    core.publish(UiEventView::Devices);
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(30), s.conn.closed())
+        .await
+        .expect("a phone that stopped reading was never hung up");
+    flood.abort();
 }

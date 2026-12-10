@@ -30,9 +30,13 @@ pub enum Frame {
     Welcome {
         vapid_public: String,
     },
-    /// The computer refuses this phone; the connection closes after it.
+    /// The computer refuses this phone; the connection closes after it. With
+    /// `keep`, the phone stays paired and tries again later (an update or a
+    /// passing problem on the computer); without it, the phone forgets the pairing.
     Denied {
         reason: String,
+        #[serde(default)]
+        keep: bool,
     },
     Request {
         id: u32,
@@ -190,6 +194,7 @@ mod tests {
             },
             Frame::Denied {
                 reason: "Not paired".into(),
+                keep: false,
             },
             Frame::Request {
                 id: 3,
