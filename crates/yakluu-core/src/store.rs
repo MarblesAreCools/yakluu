@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::model::{Contact, Event, Key, Message, MsgId, Profile};
+use crate::model::{Contact, Device, Event, Key, Message, MsgId, Profile};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -33,7 +33,15 @@ CREATE TABLE IF NOT EXISTS outbox (
     event_id BLOB NOT NULL, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS tombstones (id BLOB PRIMARY KEY);
-PRAGMA user_version = 1;
+";
+
+/// Version 2 (phones): paired devices, small settings, unread counts. Only adds tables.
+const SCHEMA_V2: &str = "
+CREATE TABLE IF NOT EXISTS devices (
+    key BLOB PRIMARY KEY, name TEXT NOT NULL, added_at INTEGER NOT NULL, push TEXT);
+CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS unread (contact BLOB PRIMARY KEY, count INTEGER NOT NULL);
+PRAGMA user_version = 2;
 ";
 
 pub struct Store {
@@ -64,6 +72,7 @@ impl Store {
             _ => io(e),
         })?;
         db.execute_batch(SCHEMA).map_err(io)?;
+        db.execute_batch(SCHEMA_V2).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
@@ -189,6 +198,131 @@ impl Store {
             .map(|j| serde_json::from_str(&j.map_err(io)?).map_err(io))
             .collect::<Result<_, _>>()?;
         out.reverse();
+        Ok(out)
+    }
+
+    pub fn add_device(&self, key: &Key, name: &str, added_at: i64) -> Result<(), StoreError> {
+        self.db()
+            .execute(
+                "INSERT OR REPLACE INTO devices (key, name, added_at, push) VALUES (?1, ?2, ?3, NULL)",
+                params![&key[..], name, added_at],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    /// Paired phones, oldest first.
+    pub fn devices(&self) -> Result<Vec<Device>, StoreError> {
+        let db = self.db();
+        let mut st = db
+            .prepare("SELECT key, name, added_at, push FROM devices ORDER BY added_at, key")
+            .map_err(io)?;
+        let rows = st
+            .query_map([], |r| {
+                let key: Vec<u8> = r.get(0)?;
+                Ok((key, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(io)?;
+        let mut out = vec![];
+        for row in rows {
+            let (key, name, added_at, push) = row.map_err(io)?;
+            let key: Key = key.try_into().map_err(|_| io("bad device key"))?;
+            out.push(Device {
+                key,
+                name,
+                added_at,
+                push,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn is_device(&self, key: &Key) -> Result<bool, StoreError> {
+        self.db()
+            .query_row("SELECT 1 FROM devices WHERE key = ?1", [&key[..]], |_| {
+                Ok(())
+            })
+            .optional()
+            .map(|r| r.is_some())
+            .map_err(io)
+    }
+
+    /// Unpairs a phone. False if it wasn't paired.
+    pub fn remove_device(&self, key: &Key) -> Result<bool, StoreError> {
+        let n = self
+            .db()
+            .execute("DELETE FROM devices WHERE key = ?1", [&key[..]])
+            .map_err(io)?;
+        Ok(n > 0)
+    }
+
+    pub fn set_push(&self, key: &Key, push: Option<&str>) -> Result<(), StoreError> {
+        self.db()
+            .execute(
+                "UPDATE devices SET push = ?2 WHERE key = ?1",
+                params![&key[..], push],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    pub fn setting(&self, name: &str) -> Result<Option<String>, StoreError> {
+        self.db()
+            .query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(io)
+    }
+
+    pub fn set_setting(&self, name: &str, value: &str) -> Result<(), StoreError> {
+        self.db()
+            .execute(
+                "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)",
+                params![name, value],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    /// Adds one unread message for `contact`; returns the new count.
+    pub fn bump_unread(&self, contact: &Key) -> Result<u32, StoreError> {
+        let db = self.db();
+        db.execute(
+            "INSERT INTO unread (contact, count) VALUES (?1, 1)
+             ON CONFLICT(contact) DO UPDATE SET count = count + 1",
+            [&contact[..]],
+        )
+        .map_err(io)?;
+        db.query_row(
+            "SELECT count FROM unread WHERE contact = ?1",
+            [&contact[..]],
+            |r| r.get(0),
+        )
+        .map_err(io)
+    }
+
+    pub fn clear_unread(&self, contact: &Key) -> Result<(), StoreError> {
+        self.db()
+            .execute("DELETE FROM unread WHERE contact = ?1", [&contact[..]])
+            .map_err(io)?;
+        Ok(())
+    }
+
+    /// Chats with unread messages and how many.
+    pub fn unread_counts(&self) -> Result<Vec<(Key, u32)>, StoreError> {
+        let db = self.db();
+        let mut st = db
+            .prepare("SELECT contact, count FROM unread")
+            .map_err(io)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, u32>(1)?)))
+            .map_err(io)?;
+        let mut out = vec![];
+        for row in rows {
+            let (k, n) = row.map_err(io)?;
+            out.push((k.try_into().map_err(|_| io("bad contact key"))?, n));
+        }
         Ok(out)
     }
 
@@ -383,6 +517,98 @@ mod tests {
         }
     }
 
+    /// The schema as stage 1 shipped it.
+    const SCHEMA_V1: &str = "
+CREATE TABLE IF NOT EXISTS contacts (key BLOB PRIMARY KEY, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS messages (
+    id BLOB PRIMARY KEY, contact BLOB NOT NULL, ts INTEGER NOT NULL,
+    pinned INTEGER NOT NULL, json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS messages_by_contact ON messages(contact, ts, id);
+CREATE TABLE IF NOT EXISTS outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, contact BLOB NOT NULL,
+    event_id BLOB NOT NULL, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS tombstones (id BLOB PRIMARY KEY);
+PRAGMA user_version = 1;
+";
+
+    #[test]
+    fn migrates_v1_database_keeping_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let m = msg(2, 100, "from stage one");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(K1)))
+                .unwrap();
+            db.execute_batch(SCHEMA_V1).unwrap();
+            db.execute(
+                "INSERT INTO messages (id, contact, ts, pinned, json) VALUES (?1, ?2, ?3, 0, ?4)",
+                params![
+                    &m.id[..],
+                    &m.contact[..],
+                    m.ts,
+                    serde_json::to_string(&m).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path, &K1).unwrap();
+        assert_eq!(s.message(&m.id).unwrap(), Some(m));
+        let v: i64 = s
+            .db()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2);
+        s.add_device(&[9; 32], "iPhone", 7).unwrap();
+        drop(s);
+        // Reopening a v2 database changes nothing.
+        let s = Store::open(&path, &K1).unwrap();
+        assert_eq!(s.devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn devices_roundtrip_and_remove() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        s.add_device(&[9; 32], "Her iPhone", 7).unwrap();
+        s.add_device(&[8; 32], "My iPhone", 8).unwrap();
+        s.set_push(&[9; 32], Some("{\"endpoint\":\"x\"}")).unwrap();
+        let d = s.devices().unwrap();
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].key, [9; 32]);
+        assert_eq!(d[0].name, "Her iPhone");
+        assert_eq!(d[0].added_at, 7);
+        assert_eq!(d[0].push.as_deref(), Some("{\"endpoint\":\"x\"}"));
+        assert_eq!(d[1].push, None);
+        assert!(s.remove_device(&[9; 32]).unwrap());
+        assert!(!s.remove_device(&[9; 32]).unwrap());
+        assert_eq!(s.devices().unwrap().len(), 1);
+        assert!(s.is_device(&[8; 32]).unwrap());
+        assert!(!s.is_device(&[9; 32]).unwrap());
+    }
+
+    #[test]
+    fn settings_roundtrip() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        assert_eq!(s.setting("vapid").unwrap(), None);
+        s.set_setting("vapid", "abc").unwrap();
+        s.set_setting("vapid", "def").unwrap();
+        assert_eq!(s.setting("vapid").unwrap().as_deref(), Some("def"));
+    }
+
+    #[test]
+    fn unread_bump_and_clear() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        assert_eq!(s.bump_unread(&[2; 32]).unwrap(), 1);
+        assert_eq!(s.bump_unread(&[2; 32]).unwrap(), 2);
+        assert_eq!(s.bump_unread(&[3; 32]).unwrap(), 1);
+        let mut all = s.unread_counts().unwrap();
+        all.sort();
+        assert_eq!(all, vec![([2; 32], 2), ([3; 32], 1)]);
+        s.clear_unread(&[2; 32]).unwrap();
+        assert_eq!(s.unread_counts().unwrap(), vec![([3; 32], 1)]);
+    }
+
     #[test]
     fn pinned_lists_all_pins_newest_pin_first() {
         let s = Store::open_in_memory(&K1).unwrap();
@@ -410,7 +636,12 @@ mod tests {
         other.pin_ts = 99;
         s.upsert_message(&other).unwrap();
 
-        let got: Vec<_> = s.pinned(&[2; 32]).unwrap().into_iter().map(|m| m.body).collect();
+        let got: Vec<_> = s
+            .pinned(&[2; 32])
+            .unwrap()
+            .into_iter()
+            .map(|m| m.body)
+            .collect();
         assert_eq!(got, vec!["m199", "m0", "m100"]);
         assert!(pins.iter().all(|p| p.pinned));
     }

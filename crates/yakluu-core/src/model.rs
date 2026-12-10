@@ -129,3 +129,13 @@ pub struct Event {
     pub ts: i64,
     pub body: EventBody,
 }
+
+/// A phone paired with this computer.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub key: Key,
+    pub name: String,
+    pub added_at: i64,
+    /// Its Web Push subscription (JSON), once it turned notifications on.
+    pub push: Option<String>,
+}
