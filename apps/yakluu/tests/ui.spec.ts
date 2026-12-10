@@ -445,3 +445,34 @@ test("reports_the_chat_on_screen", async ({ page }) => {
   await page.getByRole("button", { name: "Settings" }).click();
   await expect.poll(async () => (await calls(page, "set_viewing")).at(-1)?.args.contact).toBeNull();
 });
+
+// ---- Quick fixes ---------------------------------------------------------------
+
+test("type_anywhere_goes_to_box", async ({ page }) => {
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.receive(k, "copy me please"), SOFIA_KEY);
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await page.locator(".head").first().click();
+  await expect(box).not.toBeFocused();
+  await page.keyboard.press("h");
+  await page.keyboard.press("i");
+  await expect(box).toHaveValue("hi");
+  await expect(box).toBeFocused();
+  // Selecting message text and copying must not jump to the box.
+  await page.locator(".head").first().click();
+  await page.locator(".msg .text", { hasText: "copy me please" }).selectText();
+  await page.keyboard.press("ControlOrMeta+c");
+  await expect(box).not.toBeFocused();
+  await expect(box).toHaveValue("hi");
+});
+
+test("type_anywhere_skips_dialogs", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const dlg = page.getByRole("dialog");
+  await dlg.getByRole("heading").click();
+  await page.keyboard.press("x");
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
+});

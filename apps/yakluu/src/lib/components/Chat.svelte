@@ -142,6 +142,15 @@
     }
   }
 
+  /** Like Discord: start typing anywhere and it goes into the message box. */
+  function typeAnywhere(e: KeyboardEvent) {
+    if (app.modal || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest("input, textarea, select, [contenteditable]")) return;
+    // Focus moves before the browser inserts the character, so it lands in the box.
+    box?.focus();
+  }
+
   function keydown(e: KeyboardEvent) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
@@ -195,6 +204,8 @@
   const snippet = (id: string | null) =>
     id === null ? null : (byId.get(id)?.body.split("\n")[0] ?? "Message no longer kept");
 </script>
+
+<svelte:window onkeydown={typeAnywhere} />
 
 <section class="main">
   <header class="head">
