@@ -1,0 +1,77 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { fade, slide } from "svelte/transition";
+  import { api } from "./lib/api";
+  import { app } from "./lib/app.svelte";
+  import { d } from "./lib/motion.svelte";
+  import AddContact from "./lib/components/AddContact.svelte";
+  import Chat from "./lib/components/Chat.svelte";
+  import HowItWorks from "./lib/components/HowItWorks.svelte";
+  import Settings from "./lib/components/Settings.svelte";
+  import Sidebar from "./lib/components/Sidebar.svelte";
+  import StartupError from "./lib/components/StartupError.svelte";
+
+  // Tell the app which chat is on screen, so only that chat's notifications are skipped.
+  $effect(() => {
+    const on = app.modal ? null : app.selected;
+    api.setViewing(on).catch(() => {});
+  });
+
+  onMount(() => {
+    app.init();
+  });
+</script>
+
+<svelte:window onfocus={() => app.setFocused(true)} onblur={() => app.setFocused(false)} />
+
+{#if !app.loaded}
+  <div class="boot"></div>
+{:else if app.startupError}
+  <StartupError message={app.startupError} />
+{:else}
+  <div class="page" in:fade={{ duration: d(200) }}>
+    {#if app.warning}
+      <div class="warning" role="alert" transition:slide={{ duration: d(200) }}>⚠ {app.warning}</div>
+    {/if}
+    <div class="shell">
+      <Sidebar />
+      {#if app.current}
+        {#key app.current.key}
+          <div class="pane" in:fade={{ duration: d(160) }}><Chat contact={app.current} /></div>
+        {/key}
+      {:else}
+        <div class="welcome" in:fade={{ duration: d(200) }}>
+          <div class="card">
+            <div class="big">👋</div>
+            {#if app.contacts.length === 0}
+              <h2>Add your partner to start chatting</h2>
+              <p>Swap contact codes, compare safety numbers, and you're connected directly.</p>
+              <button class="btn primary" onclick={() => (app.modal = "add")}>Add contact</button>
+            {:else}
+              <h2>Pick a chat</h2>
+              <p>Choose someone on the left.</p>
+            {/if}
+          </div>
+        </div>
+      {/if}
+    </div>
+  </div>
+  {#if app.modal === "add"}<AddContact />
+  {:else if app.modal === "settings"}<Settings />
+  {:else if app.modal === "how"}<HowItWorks />{/if}
+{/if}
+
+<style>
+  .boot { height: 100%; background: var(--bg); }
+  .page { display: flex; flex-direction: column; height: 100%; }
+  .shell { display: flex; flex: 1; min-height: 0; }
+  .pane { flex: 1; display: flex; min-width: 0; }
+  .welcome { flex: 1; display: grid; place-items: center; padding: 20px; }
+  .card { text-align: center; max-width: 380px; }
+  .big { font-size: 40px; animation: wave 1.8s ease-in-out 1; transform-origin: 70% 70%; }
+  @keyframes wave { 0%, 60%, 100% { transform: rotate(0); } 15%, 45% { transform: rotate(14deg); } 30% { transform: rotate(-8deg); } }
+  h2 { margin: 10px 0 6px; font-size: 18px; }
+  p { color: var(--muted); margin: 0 0 16px; }
+  .warning { background: rgba(242, 184, 75, 0.12); color: #f6cf7f; border-bottom: 1px solid rgba(242, 184, 75, 0.3);
+    padding: 8px 16px; font-size: 13px; flex: none; }
+</style>

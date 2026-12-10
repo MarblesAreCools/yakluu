@@ -1,0 +1,202 @@
+// App-wide state, kept in sync with the backend through `ui-event`.
+import { api, errText, PAGE, RETAIN } from "./api";
+import type { ContactView, Me, MessageView, UiEvent } from "./types";
+
+const TOAST_MS = 4000;
+
+export type Modal = "add" | "settings" | "how" | null;
+
+const byTime = (a: MessageView, b: MessageView) => a.ts - b.ts || (a.id < b.id ? -1 : 1);
+
+class AppState {
+  loaded = $state(false);
+  startupError = $state<string | null>(null);
+  warning = $state<string | null>(null);
+  me = $state<Me | null>(null);
+  contacts = $state<ContactView[]>([]);
+  selected = $state<string | null>(null);
+  messages = $state<Record<string, MessageView[]>>({});
+  hasOlder = $state<Record<string, boolean>>({});
+  unread = $state<Record<string, number>>({});
+  /** Bumped when a message arrives in the open chat, so it can offer a "new message" jump. */
+  arrivals = $state(0);
+  firstRun = $state(false);
+  /** Only one dialog is ever open; opening another replaces it. */
+  modal = $state<Modal>(null);
+  relayDismissed = $state<Record<string, boolean>>({});
+  toast = $state<string | null>(null);
+  autostart = $state<boolean | null>(null);
+  focused = $state(true);
+  private history: Record<string, Promise<void> | undefined> = {};
+  private toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+  get current(): ContactView | undefined {
+    return this.contacts.find((c) => c.key === this.selected);
+  }
+
+  /** Contacts with the most recent conversation first. */
+  get sorted(): ContactView[] {
+    const last = (c: ContactView) => this.messages[c.key]?.at(-1)?.ts ?? 0;
+    return [...this.contacts].sort((a, b) => last(b) - last(a));
+  }
+
+  async init() {
+    try {
+      const s = await api.getState();
+      this.startupError = s.startup_error;
+      this.warning = s.warning;
+      this.me = s.me;
+      this.contacts = s.contacts;
+      this.firstRun = s.first_run;
+      if (s.first_run && !s.startup_error) this.modal = "how";
+      if (!s.startup_error) {
+        await api.onUiEvent((ev) => this.onEvent(ev));
+        // A few contacts at most: load each chat's latest page for previews and order.
+        await Promise.all(s.contacts.map((c) => this.loadHistory(c.key)));
+        if (s.contacts.length === 1) await this.select(s.contacts[0].key);
+        api.getAutostart().then((on) => (this.autostart = on)).catch(() => {});
+      }
+    } catch (e) {
+      this.startupError = errText(e);
+    }
+    this.loaded = true;
+  }
+
+  /** Loads a chat's newest page once, merging anything that arrived meanwhile. */
+  loadHistory(key: string): Promise<void> {
+    this.history[key] ??= api.messages(key).then(
+      (page) => {
+        const live = this.messages[key] ?? [];
+        const ids = new Set(page.map((m) => m.id));
+        const older = page.length === PAGE;
+        // Updates to messages before this page arrive when paging back, fresh.
+        const keep = live.filter((m) => !ids.has(m.id) && !(older && m.ts < page[0].ts));
+        this.messages[key] = [...page, ...keep].sort(byTime);
+        this.hasOlder[key] = older;
+      },
+      () => {
+        this.history[key] = undefined; // Try again next time.
+      },
+    );
+    return this.history[key]!;
+  }
+
+  async select(key: string) {
+    this.selected = key;
+    this.unread[key] = 0;
+    await this.loadHistory(key);
+  }
+
+  async loadOlder(key: string) {
+    const list = this.messages[key];
+    if (!list?.length) return;
+    const page = await api.messages(key, list[0].id);
+    // Merge into the list as it is now: messages may have changed or gone meanwhile.
+    const now = this.messages[key] ?? [];
+    const ids = new Set(now.map((m) => m.id));
+    this.messages[key] = [...page.filter((m) => !ids.has(m.id)), ...now].sort(byTime);
+    this.hasOlder[key] = page.length === PAGE;
+  }
+
+  contact(key: string) {
+    return this.contacts.find((c) => c.key === key);
+  }
+
+  /** Adds or replaces a message. New, unpinned messages count toward the 1000 kept. */
+  upsert(m: MessageView) {
+    const list = (this.messages[m.contact] ??= []);
+    const i = list.findIndex((x) => x.id === m.id);
+    if (i >= 0) {
+      list[i] = m;
+      return;
+    }
+    // An update to a message older than what's loaded: it'll come fresh when paging back.
+    // Ignoring it keeps the paging cursor (the oldest loaded message) intact.
+    if (this.hasOlder[m.contact] && list.length && m.ts < list[0].ts) return;
+    list.push(m);
+    list.sort(byTime);
+    const c = this.contact(m.contact);
+    if (c && !m.pinned) c.kept = Math.min(RETAIN, c.kept + 1);
+  }
+
+  remove(contact: string, id: string) {
+    const list = this.messages[contact];
+    if (!list) return;
+    const gone = list.find((m) => m.id === id);
+    if (!gone) return;
+    this.messages[contact] = list.filter((m) => m.id !== id);
+    const c = this.contact(contact);
+    if (c && !gone.pinned) c.kept = Math.max(0, c.kept - 1);
+  }
+
+  onEvent(ev: UiEvent) {
+    switch (ev.type) {
+      case "message":
+        this.upsert(ev.message);
+        break;
+      case "arrived":
+        if (ev.contact === this.selected) this.arrivals++;
+        if (ev.contact !== this.selected || !this.focused) {
+          this.unread[ev.contact] = (this.unread[ev.contact] ?? 0) + 1;
+        }
+        break;
+      case "message_removed":
+        this.remove(ev.contact, ev.id);
+        break;
+      case "contact": {
+        const i = this.contacts.findIndex((c) => c.key === ev.contact.key);
+        if (i >= 0) this.contacts[i] = { ...ev.contact, kept: this.contacts[i].kept };
+        else this.contacts.push(ev.contact);
+        break;
+      }
+      case "connection": {
+        const c = this.contact(ev.contact);
+        if (!c) break;
+        const was = c.state;
+        c.state = ev.state;
+        if (was === "relay" && ev.state === "direct") {
+          this.relayDismissed[c.key] = false;
+          this.showToast("Direct connection restored");
+        }
+        break;
+      }
+    }
+  }
+
+  setFocused(on: boolean) {
+    this.focused = on;
+    if (on && this.selected) this.unread[this.selected] = 0;
+  }
+
+  showToast(text: string) {
+    this.toast = text;
+    clearTimeout(this.toastTimer);
+    this.toastTimer = setTimeout(() => (this.toast = null), TOAST_MS);
+  }
+
+  async send(contact: string, body: string, replyTo: string | null) {
+    const m = await api.send(contact, body, replyTo);
+    this.upsert(m);
+  }
+
+  async closeModal() {
+    const was = this.modal;
+    this.modal = null;
+    if (was === "how" && this.firstRun) {
+      this.firstRun = false;
+      await api.dismissFirstRun().catch(() => {});
+    }
+  }
+
+  addContact(c: ContactView) {
+    if (!this.contact(c.key)) this.contacts.push(c);
+    this.messages[c.key] ??= [];
+    this.history[c.key] ??= Promise.resolve();
+  }
+
+  async setAutostart(on: boolean) {
+    this.autostart = await api.setAutostart(on);
+  }
+}
+
+export const app = new AppState();

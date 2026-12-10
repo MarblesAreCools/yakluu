@@ -1,0 +1,447 @@
+import { test, expect, type Page } from "@playwright/test";
+import { PNG } from "pngjs";
+import { fileURLToPath } from "node:url";
+
+const MOCK = fileURLToPath(new URL("./mock-backend.js", import.meta.url));
+const SOFIA_KEY = "aa".repeat(32);
+const RELAY_COPY =
+  "Connected through backup relay: slower connection, calls limited to 720p. Messages are still end-to-end encrypted.";
+
+const sofia = (state = "direct") => ({
+  key: SOFIA_KEY,
+  code: "yakluu:sofia-code",
+  name: "Sofía",
+  avatar_b64: null,
+  state,
+  safety_number: "48213 90127 55309 11846",
+  kept: 412,
+});
+
+async function open(page: Page, cfg: Record<string, unknown> = {}) {
+  page.on("dialog", (d) => {
+    throw new Error(`unexpected dialog: ${d.message()}`);
+  });
+  await page.addInitScript((c) => {
+    (window as any).__MOCK_CONFIG__ = c;
+  }, cfg);
+  await page.addInitScript({ path: MOCK });
+  await page.goto("/");
+}
+
+async function withSofia(page: Page, state = "direct") {
+  await open(page, { first_run: false, contacts: [sofia(state)] });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+}
+
+// Let enter animations finish so screenshots show the settled UI.
+async function shot(page: Page, name: string) {
+  await page.waitForTimeout(450);
+  await page.screenshot({ path: `test-results/${name}.png` });
+}
+
+const calls = (page: Page, cmd: string) =>
+  page.evaluate((c) => (window as any).__mock.calls.filter((x: any) => x.cmd === c), cmd);
+
+async function sendText(page: Page, text: string) {
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill(text);
+  await box.press("Enter");
+}
+
+test("first_run_shows_how_it_works", async ({ page }) => {
+  await open(page, { first_run: true });
+  const how = page.getByRole("dialog", { name: /How YaKluu works/ });
+  await expect(how).toBeVisible();
+  await expect(how).toContainText("End-to-end encrypted");
+  await expect(how).toContainText("Nothing in a message can run");
+  await expect(how).not.toContainText("Screenshots");
+  await shot(page, "first_run_how_it_works");
+  await how.getByRole("button", { name: "Got it" }).click();
+  await expect(how).toBeHidden();
+  expect(await calls(page, "dismiss_first_run")).toHaveLength(1);
+});
+
+test("add_contact_shows_safety_number", async ({ page }) => {
+  await open(page, { first_run: false });
+  await page.getByRole("button", { name: "Add contact" }).first().click();
+  const dlg = page.getByRole("dialog", { name: "Add a contact" });
+  await expect(dlg).toContainText("yakluu:mycode-0000-0000");
+
+  await dlg.getByLabel("Their code").fill("yakluu:mycode-0000-0000");
+  await dlg.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dlg).toContainText("That's your own code. Paste your partner's code.");
+
+  await dlg.getByLabel("Their code").fill("yakluu:sofia-code");
+  await dlg.getByLabel("Nickname").fill("Sofía");
+  await dlg.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dlg).toContainText("48213 90127 55309 11846");
+  await expect(dlg).toContainText("Compare safety numbers with Sofía");
+  await shot(page, "add_contact_safety_number");
+  await dlg.getByRole("button", { name: "They match" }).click();
+  await expect(dlg).toBeHidden();
+  await expect(page.getByRole("button", { name: /Sofía/ })).toBeVisible();
+});
+
+test("send_message_appears_with_waiting_then_delivered", async ({ page }) => {
+  await withSofia(page);
+  await sendText(page, "hola from the US 🇺🇸");
+  const msg = page.locator(".msg", { hasText: "hola from the US" });
+  await expect(msg).toBeVisible();
+  await expect(msg).toContainText("waiting");
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
+  await expect(page.getByText("413 / 1000 messages kept · pinned don't count")).toBeVisible();
+  await page.evaluate(() => (window as any).__mock.deliverAll());
+  await expect(msg).toContainText("✓✓ delivered");
+  await page.evaluate((k) => (window as any).__mock.receive(k, "buenos días ☀️"), SOFIA_KEY);
+  await expect(page.locator(".msg", { hasText: "buenos días" })).toBeVisible();
+  await shot(page, "chat_direct");
+});
+
+test("html_in_message_is_shown_as_text", async ({ page }) => {
+  await withSofia(page);
+  const evil = "<img src=x onerror=alert(1)>";
+  await sendText(page, evil);
+  await page.evaluate(
+    ([k, b]) => (window as any).__mock.receive(k, b),
+    [SOFIA_KEY, "<script>alert(2)</script><b>bold?</b>"],
+  );
+  await expect(page.locator(".msg", { hasText: evil })).toBeVisible();
+  await expect(page.locator(".msg", { hasText: "<b>bold?</b>" })).toBeVisible();
+  await expect(page.locator(".msgs img")).toHaveCount(0);
+  await expect(page.locator(".msgs b")).toHaveCount(0);
+  await expect(page.locator(".msgs script")).toHaveCount(0);
+});
+
+test("relay_banner_appears_and_toast_on_restore", async ({ page }) => {
+  await withSofia(page);
+  await expect(page.getByText(RELAY_COPY)).toBeHidden();
+  await page.evaluate((k) => (window as any).__mock.connection(k, "relay"), SOFIA_KEY);
+  await expect(page.getByText(RELAY_COPY)).toBeVisible();
+  await expect(page.locator(".badge", { hasText: "RELAY" }).first()).toBeVisible();
+  await shot(page, "chat_relay");
+  await page.evaluate((k) => (window as any).__mock.connection(k, "direct"), SOFIA_KEY);
+  await expect(page.getByText(RELAY_COPY)).toBeHidden();
+  await expect(page.getByRole("status").filter({ hasText: "Direct connection restored" })).toBeVisible();
+  await shot(page, "toast_direct_restored");
+});
+
+test("reduced_motion_disables_animation", async ({ page }) => {
+  await withSofia(page);
+  await sendText(page, "moving");
+  const msg = page.locator(".msg", { hasText: "moving" });
+  await expect(msg).toBeVisible();
+  const duration = () => msg.evaluate((el) => getComputedStyle(el).transitionDuration);
+  expect(await duration()).not.toBe("0s");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(duration).toBe("0s");
+});
+
+test("avatar_upload_resizes_to_256", async ({ page }) => {
+  await open(page, { first_run: false });
+  await page.getByRole("button", { name: "Settings" }).click();
+  const dlg = page.getByRole("dialog", { name: "Settings" });
+
+  const png = new PNG({ width: 1000, height: 600 });
+  for (let i = 0; i < png.data.length; i += 4) {
+    png.data[i] = (i / 4) % 256;
+    png.data[i + 1] = 120;
+    png.data[i + 2] = 200;
+    png.data[i + 3] = 255;
+  }
+  await dlg.locator("input[type=file]").setInputFiles({
+    name: "wide.png",
+    mimeType: "image/png",
+    buffer: PNG.sync.write(png),
+  });
+  await expect(dlg.locator("img.preview")).toBeVisible();
+  await dlg.getByLabel("Your name").fill("Marco");
+  await dlg.getByRole("button", { name: "Save" }).click();
+  await expect(dlg).toBeHidden();
+
+  const [call] = await calls(page, "set_profile");
+  const b64: string = call.args.avatarB64;
+  expect(b64.length * 0.75).toBeLessThanOrEqual(300 * 1024);
+  const dims = await page.evaluate(async (data) => {
+    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    const bmp = await createImageBitmap(new Blob([bytes]));
+    return [bmp.width, bmp.height];
+  }, b64);
+  expect(dims).toEqual([256, 256]);
+  await expect(page.locator(".me img")).toBeVisible();
+  await shot(page, "avatar_set");
+});
+
+test("startup_error_screen", async ({ page }) => {
+  await open(page, { startup_error: "Your message database couldn't be unlocked." });
+  await expect(page.getByRole("alert")).toContainText("Your message database couldn't be unlocked.");
+  await expect(page.getByRole("button", { name: "Add contact" })).toHaveCount(0);
+  await shot(page, "startup_error");
+});
+
+test("react_pin_reply_flow", async ({ page }) => {
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.receive(k, "flight lands 7:40am 🛬"), SOFIA_KEY);
+  const theirs = page.locator(".msg", { hasText: "flight lands" });
+  await theirs.hover();
+  await theirs.getByTitle("Add reaction").click();
+  await theirs.getByTitle("React ❤️").click();
+  await expect(theirs.locator(".react")).toHaveText("❤️ 1");
+  await theirs.hover();
+  await theirs.getByTitle("Pin").click();
+  await expect(theirs).toContainText("📌 pinned");
+  await expect(page.locator(".pinbar")).toContainText("flight lands 7:40am");
+  await theirs.hover();
+  await theirs.getByTitle("Reply").click();
+  await expect(page.getByText(/Replying to “flight lands/)).toBeVisible();
+  await sendText(page, "I'll be there!");
+  const mine = page.locator(".msg", { hasText: "I'll be there!" });
+  await expect(mine.locator(".reply")).toContainText("flight lands");
+  const [send] = await calls(page, "send");
+  expect(send.args.replyTo).not.toBeNull();
+  await mine.hover();
+  await shot(page, "react_pin_reply");
+});
+
+// ---- Polish: one dialog, unread, scrolling, overlap, settings ---------------
+
+const PABLO_KEY = "cc".repeat(32);
+const pablo = () => ({ ...sofia(), key: PABLO_KEY, name: "Pablo", code: "yakluu:pablo", kept: 3 });
+
+function history(contact: string, n: number, start = Date.now() - n * 60_000) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: (i + 1).toString(16).padStart(32, "0").replace(/^0/, contact[0]),
+    contact, from_me: i % 2 === 0, ts: start + i * 60_000, body: `older message ${i}`,
+    reply_to: null, edited: false, pinned: false, status: i % 2 === 0 ? "delivered" : "received", reactions: [],
+  }));
+}
+
+/** Fails if any two visible elements matching the selectors overlap, or anything spills off-screen. */
+async function assertNoOverlap(page: Page, selectors: string[]) {
+  const problems = await page.evaluate((sels) => {
+    const boxes: { s: string; r: DOMRect }[] = [];
+    for (const s of sels)
+      for (const el of document.querySelectorAll(s)) {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        if (r.width && r.height && cs.visibility !== "hidden" && Number(cs.opacity) > 0.05) boxes.push({ s, r });
+      }
+    const out: string[] = [];
+    for (let i = 0; i < boxes.length; i++)
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i].r, b = boxes[j].r;
+        const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (ix > 1 && iy > 1) out.push(`${boxes[i].s} overlaps ${boxes[j].s}`);
+      }
+    for (const { s, r } of boxes)
+      if (r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.left < -1) out.push(`${s} is off-screen`);
+    if (document.documentElement.scrollWidth > innerWidth) out.push("page scrolls sideways");
+    return out;
+  }, selectors);
+  expect(problems).toEqual([]);
+}
+
+test("only_one_dialog_at_a_time", async ({ page }) => {
+  await open(page, { first_run: false });
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "How it works" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(page.getByRole("dialog", { name: /How YaKluu works/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // Opening one dialog while another is up replaces it instead of stacking.
+  await page.getByRole("button", { name: "Add contact" }).first().click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("dialog_focus_and_escape", async ({ page }) => {
+  await open(page, { first_run: false });
+  const opener = page.getByRole("button", { name: "Add contact" }).first();
+  await opener.click();
+  await expect(page.getByLabel("Their code")).toBeFocused();
+  // Tab stays inside the dialog.
+  for (let i = 0; i < 8; i++) await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => !!document.activeElement?.closest("[role=dialog]"))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+});
+
+test("unread_badge_and_preview", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()] });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await page.evaluate((k) => (window as any).__mock.receive(k, "are you up?"), PABLO_KEY);
+  const pabloRow = page.getByRole("button", { name: /Pablo/ });
+  await expect(pabloRow.locator(".unread")).toHaveText("1");
+  await expect(pabloRow).toContainText("are you up?");
+  // Pablo now has the newest message, so he moves to the top.
+  await expect(page.locator(".dm").first()).toContainText("Pablo");
+  await shot(page, "unread");
+  await pabloRow.click();
+  await expect(pabloRow.locator(".unread")).toHaveCount(0);
+  await expect(page.locator(".msg", { hasText: "are you up?" })).toBeVisible();
+});
+
+test("history_loads_for_chat_that_got_message_first", async ({ page }) => {
+  await open(page, {
+    first_run: false,
+    contacts: [sofia(), pablo()],
+    messages: { [PABLO_KEY]: history(PABLO_KEY, 3) },
+  });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await page.evaluate((k) => (window as any).__mock.receive(k, "new one"), PABLO_KEY);
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await expect(page.locator(".msg")).toHaveCount(4);
+  await expect(page.locator(".msg").first()).toContainText("older message 0");
+  await expect(page.locator(".msg").last()).toContainText("new one");
+});
+
+test("new_messages_pill_when_scrolled_up", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 40) } });
+  const list = page.locator(".msgs");
+  await expect(page.locator(".msg")).toHaveCount(40);
+  await list.evaluate((el) => el.scrollTo({ top: 0 }));
+  await page.evaluate((k) => (window as any).__mock.receive(k, "psst, down here"), SOFIA_KEY);
+  const pill = page.getByRole("button", { name: /New message/ });
+  await expect(pill).toBeVisible();
+  await assertNoOverlap(page, [".pill", ".compose", ".counter"]);
+  await shot(page, "new_message_pill");
+  await pill.click();
+  await expect(pill).toBeHidden();
+  await expect(page.locator(".msg", { hasText: "psst, down here" })).toBeInViewport();
+});
+
+test("no_overlap_at_min_window", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 520 });
+  const longName = "Sofía Valentina de los Ángeles García-Fernández";
+  const msgs = history(SOFIA_KEY, 6);
+  msgs[5].body = "supercalifragilisticexpialidocious".repeat(8);
+  msgs[4].body = "line\n".repeat(6) + "end";
+  msgs[3].pinned = true;
+  msgs[3].reactions = [{ emoji: "❤️", mine: false }, { emoji: "😂", mine: true }];
+  await open(page, {
+    first_run: false,
+    contacts: [{ ...sofia("relay"), name: longName }, pablo()],
+    messages: { [SOFIA_KEY]: msgs },
+  });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.locator(".banner")).toBeVisible();
+  await page.evaluate((k) => (window as any).__mock.connection(k, "direct"), SOFIA_KEY);
+  await expect(page.getByRole("status")).toBeVisible();
+  await page.waitForTimeout(400);
+  await assertNoOverlap(page, [".side", ".head", ".pinbar", ".msgs", ".counter", ".compose", ".toast"]);
+  await assertNoOverlap(page, [".head .who", ".head .stack"]);
+  await assertNoOverlap(page, [".msg"]);
+  // Hovering a message shows its toolbar without covering any other message.
+  for (const i of [3, 5]) {
+    const m = page.locator(".msg").nth(i);
+    await m.hover();
+    await expect(m.locator(".actions")).toBeVisible();
+    const clash = await m.evaluate((el) => {
+      const bar = el.querySelector(".actions")!.getBoundingClientRect();
+      const list = el.closest(".msgs")!.getBoundingClientRect();
+      const others = [...document.querySelectorAll(".msg")].filter((o) => o !== el);
+      const hit = others.some((o) => {
+        const r = o.getBoundingClientRect();
+        return Math.min(r.right, bar.right) - Math.max(r.left, bar.left) > 1 &&
+          Math.min(r.bottom, bar.bottom) - Math.max(r.top, bar.top) > 1;
+      });
+      return { hit, inside: bar.left >= list.left - 1 && bar.right <= list.right + 1 };
+    });
+    expect(clash).toEqual({ hit: false, inside: true });
+  }
+  await shot(page, "min_window");
+  // Dialogs fit in the small window too.
+  await page.getByRole("button", { name: "Settings" }).click();
+  await assertNoOverlap(page, ["[role=dialog]"]);
+  await shot(page, "min_window_settings");
+});
+
+test("launch_at_login_toggle", async ({ page }) => {
+  await open(page, { first_run: false, autostart: true });
+  await page.getByRole("button", { name: "Settings" }).click();
+  const toggle = page.getByRole("switch", { name: "Open YaKluu when I log in" });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  const [call] = await calls(page, "set_autostart");
+  expect(call.args.on).toBe(false);
+  // The code can be copied from Settings too.
+  await expect(page.getByRole("dialog", { name: "Settings" })).toContainText("yakluu:mycode-0000-0000");
+});
+
+test("delete_own_message_asks_then_removes", async ({ page }) => {
+  await withSofia(page);
+  await sendText(page, "delete me");
+  const m = page.locator(".msg", { hasText: "delete me" });
+  await m.hover();
+  await m.getByTitle("Delete").click();
+  await m.getByRole("button", { name: "Delete?" }).click();
+  await expect(m).toHaveCount(0);
+  await expect(page.getByText("412 / 1000 messages kept")).toBeVisible();
+});
+
+// ---- Races and stale state ----------------------------------------------------
+
+test("update_to_unloaded_message_keeps_paging_and_count", async ({ page }) => {
+  const msgs = history(SOFIA_KEY, 120);
+  await open(page, { first_run: false, contacts: [{ ...sofia(), kept: 120 }], messages: { [SOFIA_KEY]: msgs } });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.locator(".msg")).toHaveCount(50);
+  // The partner reacts to an old message that isn't loaded yet.
+  await page.evaluate((id) => (window as any).__mock.update(id, { reactions: [{ emoji: "❤️", mine: false }] }), msgs[5].id);
+  await expect(page.getByText("120 / 1000 messages kept")).toBeVisible();
+  const list = page.locator(".msgs");
+  for (let i = 0; i < 6 && (await page.locator(".msg").count()) < 120; i++) {
+    await list.evaluate((el) => el.scrollTo({ top: 0 }));
+    await page.waitForTimeout(250);
+  }
+  await expect(page.locator(".msg")).toHaveCount(120);
+  await expect(page.locator(".msg", { hasText: "older message 5" }).locator(".react")).toHaveText("❤️ 1");
+});
+
+test("enter_twice_sends_once", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia()], delay: { send: 300 } });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill("hello");
+  await box.press("Enter");
+  await box.press("Enter");
+  await expect(page.locator(".msg", { hasText: "hello" })).toHaveCount(1);
+  await page.waitForTimeout(400);
+  expect(await calls(page, "send")).toHaveLength(1);
+});
+
+test("typing_during_send_is_kept", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia()], delay: { send: 300 } });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill("first");
+  await box.press("Enter");
+  await box.pressSequentially("second");
+  await expect(page.locator(".msg", { hasText: "first" })).toHaveCount(1);
+  await expect(box).toHaveValue("second");
+});
+
+test("delete_during_older_load_stays_deleted", async ({ page }) => {
+  const msgs = history(SOFIA_KEY, 120);
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: msgs }, delay: { messages: 0 } });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.locator(".msg")).toHaveCount(50);
+  await page.evaluate(() => ((window as any).__mock.delay.messages = 500));
+  await page.locator(".msgs").evaluate((el) => el.scrollTo({ top: 0 }));
+  await page.waitForTimeout(100);
+  await page.evaluate(
+    ([contact, id]) => (window as any).__mock.emit("ui-event", { type: "message_removed", contact, id }),
+    [SOFIA_KEY, msgs[110].id],
+  );
+  await expect(page.locator(".msg")).toHaveCount(99);
+  await expect(page.locator(".msg", { hasText: "older message 110" })).toHaveCount(0);
+});
+
+test("reports_the_chat_on_screen", async ({ page }) => {
+  await withSofia(page);
+  await expect.poll(async () => (await calls(page, "set_viewing")).at(-1)?.args.contact).toBe(SOFIA_KEY);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect.poll(async () => (await calls(page, "set_viewing")).at(-1)?.args.contact).toBeNull();
+});

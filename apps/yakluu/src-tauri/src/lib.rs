@@ -1,0 +1,218 @@
+//! The YaKluu desktop app.
+
+pub mod commands;
+pub mod core;
+#[cfg(debug_assertions)]
+mod dev;
+mod notify;
+mod tray;
+
+use std::path::PathBuf;
+
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use yakluu_net::{KeyStore, KeychainStore, NetMode};
+
+use crate::core::{AppCore, KEYCHAIN_SERVICE};
+
+const AUTOSTART_MARKER: &str = "autostart-set";
+
+/// Where data and keys live. Debug builds can point both at a folder with
+/// `YAKLUU_DEV_DIR`, so two copies can run side by side for testing.
+struct Locations {
+    data_dir: PathBuf,
+    db_keys: Box<dyn KeyStore>,
+    id_keys: Box<dyn KeyStore>,
+    dev: bool,
+}
+
+fn locations(app: &tauri::App) -> tauri::Result<Locations> {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = dev::dir() {
+        return Ok(Locations {
+            db_keys: dev::keys(&dir, "db-key"),
+            id_keys: dev::keys(&dir, "identity"),
+            data_dir: dir,
+            dev: true,
+        });
+    }
+    Ok(Locations {
+        data_dir: app.path().app_data_dir()?,
+        db_keys: Box::new(KeychainStore::new(KEYCHAIN_SERVICE, "db-key")),
+        id_keys: Box::new(KeychainStore::new(KEYCHAIN_SERVICE, "identity")),
+        dev: false,
+    })
+}
+
+fn dev_mode() -> bool {
+    #[cfg(debug_assertions)]
+    return dev::dir().is_some();
+    #[cfg(not(debug_assertions))]
+    false
+}
+
+#[tauri::command]
+fn get_autostart(app: AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, on: bool) -> Result<bool, String> {
+    let launcher = app.autolaunch();
+    let result = if on {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    };
+    result.map_err(|_| {
+        "Couldn't change the login setting. Try again from your system settings.".to_string()
+    })?;
+    Ok(launcher.is_enabled().unwrap_or(on))
+}
+
+/// Passed when the system starts YaKluu at login.
+const AUTOSTART_ARG: &str = "--autostart";
+
+/// Launch at login is on by default; it's set once, so the user can turn it
+/// off. While it's on, it's re-saved each start so it follows the app if the
+/// app moves (the saved path is the app's location at the time).
+fn setup_autostart(app: &tauri::App, data_dir: &std::path::Path, dev: bool) {
+    if dev {
+        return;
+    }
+    let exe = std::env::current_exe().unwrap_or_default();
+    if !autostart_location_ok(&exe) {
+        return; // Running from the disk image or a temporary copy; wait for the real install.
+    }
+    let launcher = app.autolaunch();
+    let marker = data_dir.join(AUTOSTART_MARKER);
+    if !marker.exists() {
+        if launcher.enable().is_ok() {
+            let _ = std::fs::write(marker, b"1");
+        }
+    } else if launcher.is_enabled().unwrap_or(false) {
+        let _ = launcher.enable();
+    }
+}
+
+/// macOS runs apps opened from a disk image or from Downloads from a temporary
+/// location that's gone after a restart; launching from there at login fails.
+fn autostart_location_ok(exe: &std::path::Path) -> bool {
+    let p = exe.to_string_lossy();
+    !(p.contains("/AppTranslocation/") || p.starts_with("/Volumes/"))
+}
+
+pub fn run() {
+    let mut builder = tauri::Builder::default();
+    if !dev_mode() {
+        // Opening YaKluu again just brings the running copy to the front, so two
+        // copies never share one database.
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            tray::show_main(app)
+        }));
+    }
+    let app = builder
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![AUTOSTART_ARG]),
+        ))
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let Locations {
+                data_dir,
+                db_keys,
+                id_keys,
+                dev,
+            } = locations(app)?;
+            let (core, rx) = tauri::async_runtime::block_on(AppCore::start(
+                &data_dir,
+                db_keys.as_ref(),
+                id_keys.as_ref(),
+                NetMode::Internet,
+            ));
+            app.manage(core);
+
+            setup_autostart(app, &data_dir, dev);
+            tray::install(app)?;
+            // Started at login: stay in the tray. Otherwise the user opened us.
+            if !std::env::args().any(|a| a == AUTOSTART_ARG) {
+                tray::show_main(app.handle());
+            }
+
+            if let Some(mut rx) = rx {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut notifier = notify::Notifier::default();
+                    while let Some(ev) = rx.recv().await {
+                        let core = handle.state::<AppCore>();
+                        let Ok(running) = core.running() else {
+                            continue;
+                        };
+                        notifier.on_event(&handle, running, core.viewing(), &ev);
+                        if let Some(view) = running.event_view(&ev) {
+                            let _ = handle.emit("ui-event", view);
+                        }
+                    }
+                });
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::add_contact,
+            commands::messages,
+            commands::send,
+            commands::edit,
+            commands::delete,
+            commands::react,
+            commands::pin,
+            commands::set_profile,
+            commands::dismiss_first_run,
+            commands::set_viewing,
+            get_autostart,
+            set_autostart
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building YaKluu");
+
+    app.run(|handle, event| match event {
+        // Quitting from the tray: tell the partner we're going offline.
+        tauri::RunEvent::Exit => {
+            if let Some(core) = handle.try_state::<AppCore>() {
+                tauri::async_runtime::block_on(core.shutdown());
+            }
+        }
+        // macOS: clicking the Dock icon brings the hidden window back.
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen { .. } => tray::show_main(handle),
+        _ => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::autostart_location_ok;
+    use std::path::Path;
+
+    #[test]
+    fn autostart_skips_temporary_mac_locations() {
+        assert!(autostart_location_ok(Path::new(
+            "/Applications/YaKluu.app/Contents/MacOS/yakluu"
+        )));
+        assert!(autostart_location_ok(Path::new(
+            r"C:\Users\Ana\AppData\Local\YaKluu\yakluu.exe"
+        )));
+        assert!(!autostart_location_ok(Path::new(
+            "/Volumes/YaKluu/YaKluu.app/Contents/MacOS/yakluu"
+        )));
+        assert!(!autostart_location_ok(Path::new(
+            "/private/var/folders/x/AppTranslocation/ABC/d/YaKluu.app/Contents/MacOS/yakluu"
+        )));
+    }
+}

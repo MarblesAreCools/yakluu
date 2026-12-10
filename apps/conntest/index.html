@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>YaKluu Connection Test</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <main>
+    <header>
+      <div class="logo">Y</div>
+      <div>
+        <h1>YaKluu Connection Test</h1>
+        <p class="muted">Checks whether your two computers can connect directly.</p>
+      </div>
+    </header>
+
+    <section>
+      <h2>1 · Your code</h2>
+      <div class="code" id="my-code">Loading…</div>
+      <div class="row"><button id="copy">Copy</button><span class="muted" id="copied"></span></div>
+      <p class="note warn hidden" id="warning"></p>
+    </section>
+
+    <section>
+      <h2>2 · Your partner's code</h2>
+      <textarea id="their-code" rows="3" placeholder="Paste your partner's code here" spellcheck="false"></textarea>
+      <div class="row"><button id="pair" class="primary">Pair</button></div>
+      <p class="error hidden" id="pair-error"></p>
+      <div class="safety hidden" id="safety">
+        <div class="nums" id="safety-number"></div>
+        <p class="muted">Read these out loud to each other. If they match, nobody swapped your codes.</p>
+      </div>
+    </section>
+
+    <section>
+      <h2>3 · Run the test</h2>
+      <div class="row">
+        <button id="start" class="primary" disabled>Start test</button>
+        <span class="badge hidden" id="live-path"></span>
+      </div>
+      <p class="muted hidden" id="running">Testing… (up to a minute and a half)</p>
+      <p class="error hidden" id="test-error"></p>
+      <div class="result hidden" id="result">
+        <div class="badge big" id="result-badge"></div>
+        <p id="verdict"></p>
+        <dl>
+          <dt>Delay</dt><dd id="rtt"></dd>
+          <dt>Upload</dt><dd id="up"></dd>
+          <dt>Download</dt><dd id="down"></dd>
+        </dl>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

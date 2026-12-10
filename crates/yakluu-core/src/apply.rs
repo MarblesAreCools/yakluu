@@ -1,0 +1,1018 @@
+//! Applying local actions and remote events, plus retention.
+
+use crate::avatar::validate_avatar;
+use crate::model::{
+    new_id, now_ms, Event, EventBody, Key, Message, MessageStatus, MsgId, Profile, Snapshot,
+};
+use crate::store::{Store, StoreError};
+
+pub const MAX_BODY: usize = 4000;
+pub const MAX_EMOJI: usize = 32;
+/// Most distinct reactions a peer can put on one message.
+pub const MAX_REACTIONS: usize = 20;
+pub const MAX_NAME: usize = 32;
+pub const RETAIN: usize = 1000;
+pub const GRACE: i64 = 24 * 3600 * 1000;
+/// A peer's timestamp, never later than my own clock: a wrong or hostile
+/// clock can't sort messages above mine, push mine out of the 1000 kept, or
+/// win every pin.
+fn peer_ts(ts: i64) -> i64 {
+    ts.clamp(0, now_ms())
+}
+
+/// The message an outgoing event is about, if any.
+fn about(body: &EventBody) -> Option<&MsgId> {
+    match body {
+        EventBody::Msg { id, .. }
+        | EventBody::Edit { id, .. }
+        | EventBody::Delete { id }
+        | EventBody::React { id, .. }
+        | EventBody::Pin { id, .. } => Some(id),
+        EventBody::Profile { .. } => None,
+    }
+}
+
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum ApplyError {
+    #[error("That message is too long or invalid.")]
+    Invalid,
+    #[error("You can only change your own messages.")]
+    NotAllowed,
+    #[error("That message no longer exists.")]
+    NotFound,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// What changed after applying something.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// Messages that arrived for the first time (the ones worth a notification).
+    pub inserted: Vec<MsgId>,
+    pub changed: Vec<MsgId>,
+    pub removed: Vec<MsgId>,
+    pub profile: bool,
+}
+
+impl Applied {
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.removed.is_empty() && !self.profile
+    }
+}
+
+fn check_body(body: &str) -> Result<(), ApplyError> {
+    if body.chars().count() > MAX_BODY {
+        return Err(ApplyError::Invalid);
+    }
+    Ok(())
+}
+
+fn check_emoji(emoji: &str) -> Result<(), ApplyError> {
+    if emoji.is_empty() || emoji.len() > MAX_EMOJI {
+        return Err(ApplyError::Invalid);
+    }
+    Ok(())
+}
+
+fn own(store: &Store, id: &MsgId) -> Result<Message, ApplyError> {
+    let m = store.message(id)?.ok_or(ApplyError::NotFound)?;
+    if !m.from_me {
+        return Err(ApplyError::NotAllowed);
+    }
+    Ok(m)
+}
+
+fn queue(store: &Store, contact: &Key, body: EventBody) -> Result<(), ApplyError> {
+    let now = now_ms();
+    store.enqueue(
+        contact,
+        &Event {
+            id: new_id(now),
+            ts: now,
+            body,
+        },
+    )?;
+    Ok(())
+}
+
+/// Stores a new outgoing message and queues it. The event id is the message id,
+/// so the peer's ack marks the message delivered.
+pub fn local_send(
+    store: &Store,
+    contact: &Key,
+    body: &str,
+    reply_to: Option<MsgId>,
+) -> Result<Message, ApplyError> {
+    check_body(body)?;
+    let now = now_ms();
+    let id = new_id(now);
+    let m = Message {
+        id,
+        contact: *contact,
+        from_me: true,
+        ts: now,
+        body: body.to_string(),
+        reply_to,
+        edited: false,
+        deleted: false,
+        pinned: false,
+        pin_ts: 0,
+        grace_until: None,
+        status: MessageStatus::Waiting,
+        reactions: vec![],
+    };
+    store.atomically(|| {
+        store.upsert_message(&m)?;
+        store.enqueue(
+            contact,
+            &Event {
+                id,
+                ts: now,
+                body: EventBody::Msg {
+                    id,
+                    body: m.body.clone(),
+                    reply_to,
+                },
+            },
+        )?;
+        trim(store, contact, now, false)?;
+        Ok(m)
+    })
+}
+
+pub fn local_edit(store: &Store, id: &MsgId, body: &str) -> Result<Message, ApplyError> {
+    check_body(body)?;
+    store.atomically(|| {
+        let mut m = own(store, id)?;
+        m.body = body.to_string();
+        m.edited = true;
+        store.upsert_message(&m)?;
+        // Not sent yet: send the new text instead, so the old text never leaves.
+        for mut ev in store.pending(&m.contact)? {
+            match &mut ev.body {
+                EventBody::Msg {
+                    id: mid, body: b, ..
+                } if mid == id => {
+                    *b = m.body.clone();
+                    store.replace_pending(&m.contact, &ev)?;
+                }
+                EventBody::Edit { id: mid, .. } if mid == id => store.ack(&m.contact, &ev.id)?,
+                _ => {}
+            }
+        }
+        // Still sent, in case the original was already in flight.
+        queue(
+            store,
+            &m.contact,
+            EventBody::Edit {
+                id: *id,
+                body: m.body.clone(),
+            },
+        )?;
+        Ok(m)
+    })
+}
+
+/// Deletes one of my messages everywhere. Removing it frees its retention slot.
+pub fn local_delete(store: &Store, id: &MsgId) -> Result<Key, ApplyError> {
+    store.atomically(|| {
+        let m = own(store, id)?;
+        store.delete_forever(id)?;
+        // Anything about it that hasn't gone out yet never will.
+        for ev in store.pending(&m.contact)? {
+            if about(&ev.body) == Some(id) {
+                store.ack(&m.contact, &ev.id)?;
+            }
+        }
+        // Still sent, in case the message was already in flight.
+        queue(store, &m.contact, EventBody::Delete { id: *id })?;
+        Ok(m.contact)
+    })
+}
+
+pub fn local_react(
+    store: &Store,
+    id: &MsgId,
+    emoji: &str,
+    on: bool,
+) -> Result<Message, ApplyError> {
+    check_emoji(emoji)?;
+    store.atomically(|| {
+        let mut m = store.message(id)?.ok_or(ApplyError::NotFound)?;
+        set_reaction(&mut m, emoji, true, on);
+        store.upsert_message(&m)?;
+        queue(
+            store,
+            &m.contact,
+            EventBody::React {
+                id: *id,
+                emoji: emoji.to_string(),
+                on,
+            },
+        )?;
+        Ok(m)
+    })
+}
+
+pub fn local_pin(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, ApplyError> {
+    store.atomically(|| local_pin_inner(store, id, pinned))
+}
+
+fn local_pin_inner(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, ApplyError> {
+    let mut m = store.message(id)?.ok_or(ApplyError::NotFound)?;
+    let now = now_ms();
+    set_pin(&mut m, pinned, now);
+    store.upsert_message(&m)?;
+    let snapshot = pinned.then(|| Snapshot {
+        from_sender: m.from_me,
+        ts: m.ts,
+        body: m.body.clone(),
+        reply_to: m.reply_to,
+    });
+    queue(
+        store,
+        &m.contact,
+        EventBody::Pin {
+            id: *id,
+            pinned,
+            snapshot,
+        },
+    )?;
+    Ok(m)
+}
+
+/// Saves my profile and queues it to every contact.
+pub fn set_my_profile_and_broadcast(store: &Store, profile: &Profile) -> Result<(), ApplyError> {
+    let name = profile.name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME {
+        return Err(ApplyError::Invalid);
+    }
+    if let Some(a) = &profile.avatar {
+        validate_avatar(a).map_err(|_| ApplyError::Invalid)?;
+    }
+    store.atomically(|| broadcast_profile(store, profile, name))
+}
+
+fn broadcast_profile(store: &Store, profile: &Profile, name: &str) -> Result<(), ApplyError> {
+    store.set_my_profile(profile)?;
+    for c in store.contacts()? {
+        // Only the newest profile matters: drop any still-unsent older one.
+        for old in store.pending(&c.key)? {
+            if matches!(old.body, EventBody::Profile { .. }) {
+                store.ack(&c.key, &old.id)?;
+            }
+        }
+        queue(
+            store,
+            &c.key,
+            EventBody::Profile {
+                name: name.to_string(),
+                avatar: profile.avatar.clone(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+pub fn mark_delivered(store: &Store, id: &MsgId) -> Result<Option<Message>, ApplyError> {
+    let Some(mut m) = store.message(id)? else {
+        return Ok(None);
+    };
+    if m.from_me && m.status != MessageStatus::Delivered {
+        m.status = MessageStatus::Delivered;
+        store.upsert_message(&m)?;
+        return Ok(Some(m));
+    }
+    Ok(None)
+}
+
+fn set_reaction(m: &mut Message, emoji: &str, by_me: bool, on: bool) {
+    let entry = (emoji.to_string(), by_me);
+    m.reactions.retain(|r| r != &entry);
+    if on {
+        m.reactions.push(entry);
+    }
+}
+
+fn set_pin(m: &mut Message, pinned: bool, ts: i64) {
+    m.pinned = pinned;
+    m.pin_ts = ts;
+    m.grace_until = if pinned {
+        None
+    } else {
+        Some(ts.saturating_add(GRACE))
+    };
+}
+
+/// Applies an event received from `contact`. Idempotent.
+pub fn apply_remote(store: &Store, contact: &Key, ev: &Event) -> Result<Applied, ApplyError> {
+    store.atomically(|| apply_remote_inner(store, contact, ev))
+}
+
+fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applied, ApplyError> {
+    let ts = peer_ts(ev.ts);
+    let mut out = Applied::default();
+    if store.contact(contact)?.is_none() {
+        return Ok(out);
+    }
+    // The message, if it exists and belongs to this conversation.
+    let theirs = |id: &MsgId| -> Result<Option<Message>, ApplyError> {
+        Ok(store.message(id)?.filter(|m| m.contact == *contact))
+    };
+    match &ev.body {
+        EventBody::Msg { id, body, reply_to } => {
+            check_body(body)?;
+            if store.message(id)?.is_some() {
+                return Ok(out);
+            }
+            store.upsert_message(&Message {
+                id: *id,
+                contact: *contact,
+                from_me: false,
+                ts,
+                body: body.clone(),
+                reply_to: *reply_to,
+                edited: false,
+                deleted: false,
+                pinned: false,
+                pin_ts: 0,
+                grace_until: None,
+                status: MessageStatus::Received,
+                reactions: vec![],
+            })?;
+            out.inserted.push(*id);
+            out.changed.push(*id);
+            out.removed = trim(store, contact, now_ms(), false)?;
+        }
+        EventBody::Edit { id, body } => {
+            check_body(body)?;
+            if let Some(mut m) = theirs(id)?.filter(|m| !m.from_me) {
+                if m.body != *body || !m.edited {
+                    m.body = body.clone();
+                    m.edited = true;
+                    store.upsert_message(&m)?;
+                    out.changed.push(*id);
+                }
+            }
+        }
+        EventBody::Delete { id } => {
+            if theirs(id)?.filter(|m| !m.from_me).is_some() {
+                store.delete_forever(id)?;
+                out.removed.push(*id);
+            }
+        }
+        EventBody::React { id, emoji, on } => {
+            check_emoji(emoji)?;
+            if let Some(mut m) = theirs(id)? {
+                let before = m.reactions.clone();
+                let exists = m.reactions.iter().any(|r| r.0 == *emoji && !r.1);
+                let theirs_count = m.reactions.iter().filter(|r| !r.1).count();
+                if *on && !exists && theirs_count >= MAX_REACTIONS {
+                    return Ok(out);
+                }
+                set_reaction(&mut m, emoji, false, *on);
+                if m.reactions != before {
+                    store.upsert_message(&m)?;
+                    out.changed.push(*id);
+                }
+            }
+        }
+        EventBody::Pin {
+            id,
+            pinned,
+            snapshot,
+        } => match theirs(id)? {
+            Some(mut m) => {
+                if ts > m.pin_ts {
+                    set_pin(&mut m, *pinned, ts);
+                    store.upsert_message(&m)?;
+                    out.changed.push(*id);
+                }
+            }
+            None => {
+                // A pin always wins: restore a message we already trimmed,
+                // unless it was deleted on purpose. Only their own messages:
+                // a peer's word is no proof that I wrote something.
+                let gone_for_good = store.is_deleted_forever(id)?;
+                if let (true, Some(snap), None, false) = (
+                    *pinned,
+                    snapshot.as_ref().filter(|s| s.from_sender),
+                    store.message(id)?,
+                    gone_for_good,
+                ) {
+                    check_body(&snap.body)?;
+                    store.upsert_message(&Message {
+                        id: *id,
+                        contact: *contact,
+                        from_me: false,
+                        ts: peer_ts(snap.ts),
+                        body: snap.body.clone(),
+                        reply_to: snap.reply_to,
+                        edited: false,
+                        deleted: false,
+                        pinned: true,
+                        pin_ts: ts,
+                        grace_until: None,
+                        status: MessageStatus::Received,
+                        reactions: vec![],
+                    })?;
+                    out.changed.push(*id);
+                }
+            }
+        },
+        EventBody::Profile { name, avatar } => {
+            let name = name.trim();
+            if name.is_empty() || name.chars().count() > MAX_NAME {
+                return Err(ApplyError::Invalid);
+            }
+            // A bad picture is dropped; the name still applies.
+            let avatar = avatar.clone().filter(|a| validate_avatar(a).is_ok());
+            store.set_contact_profile(contact, Some(name.to_string()), avatar)?;
+            out.profile = true;
+        }
+    }
+    Ok(out)
+}
+
+/// Removes unpinned messages beyond the newest `RETAIN`. Recently unpinned
+/// messages (with a grace period) are only removed by the daily trim, once
+/// their grace has expired.
+pub fn trim(store: &Store, contact: &Key, now: i64, daily: bool) -> Result<Vec<MsgId>, ApplyError> {
+    let mut removed = vec![];
+    for m in store.unpinned_newest_first(contact, RETAIN)? {
+        let remove = match m.grace_until {
+            Some(g) => daily && g <= now,
+            None => true,
+        };
+        if remove {
+            store.delete_message(&m.id)?;
+            removed.push(m.id);
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::*;
+    use crate::store::Store;
+
+    const ME_PEER: Key = [2; 32];
+
+    fn store() -> Store {
+        let s = Store::open_in_memory(&[1; 32]).unwrap();
+        s.add_contact(&Contact {
+            key: ME_PEER,
+            nickname: None,
+            name: None,
+            avatar: None,
+            added_at: 0,
+        })
+        .unwrap();
+        s
+    }
+
+    fn remote_msg(ts: i64, body: &str) -> Event {
+        let id = new_id(ts);
+        Event {
+            id,
+            ts,
+            body: EventBody::Msg {
+                id,
+                body: body.into(),
+                reply_to: None,
+            },
+        }
+    }
+
+    fn ev(ts: i64, body: EventBody) -> Event {
+        Event {
+            id: new_id(ts),
+            ts,
+            body,
+        }
+    }
+
+    #[test]
+    fn remote_msg_inserted_once() {
+        let s = store();
+        let e = remote_msg(10, "hola");
+        let first = apply_remote(&s, &ME_PEER, &e).unwrap();
+        assert_eq!(first.changed.len(), 1);
+        let again = apply_remote(&s, &ME_PEER, &e).unwrap();
+        assert!(again.is_empty());
+        let m = s.message(&first.changed[0]).unwrap().unwrap();
+        assert!(!m.from_me);
+        assert_eq!(m.status, MessageStatus::Received);
+    }
+
+    #[test]
+    fn apply_rejects_foreign_edit() {
+        let s = store();
+        let mine = local_send(&s, &ME_PEER, "mine", None).unwrap();
+        let r = apply_remote(
+            &s,
+            &ME_PEER,
+            &ev(
+                20,
+                EventBody::Edit {
+                    id: mine.id,
+                    body: "hacked".into(),
+                },
+            ),
+        )
+        .unwrap();
+        assert!(r.is_empty());
+        assert_eq!(s.message(&mine.id).unwrap().unwrap().body, "mine");
+        let r = apply_remote(&s, &ME_PEER, &ev(21, EventBody::Delete { id: mine.id })).unwrap();
+        assert!(r.is_empty());
+        assert!(s.message(&mine.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn unknown_contact_is_ignored() {
+        let s = store();
+        assert!(apply_remote(&s, &[9; 32], &remote_msg(1, "x"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn body_too_long_rejected() {
+        let s = store();
+        let long = "a".repeat(MAX_BODY + 1);
+        assert!(matches!(
+            apply_remote(&s, &ME_PEER, &remote_msg(1, &long)),
+            Err(ApplyError::Invalid)
+        ));
+        assert!(matches!(
+            local_send(&s, &ME_PEER, &long, None),
+            Err(ApplyError::Invalid)
+        ));
+    }
+
+    #[test]
+    fn huge_emoji_rejected() {
+        let s = store();
+        let r = apply_remote(&s, &ME_PEER, &remote_msg(1, "x")).unwrap();
+        let big = "😀".repeat(20);
+        let e = ev(
+            2,
+            EventBody::React {
+                id: r.changed[0],
+                emoji: big,
+                on: true,
+            },
+        );
+        assert!(matches!(
+            apply_remote(&s, &ME_PEER, &e),
+            Err(ApplyError::Invalid)
+        ));
+    }
+
+    #[test]
+    fn remote_edit_delete_react() {
+        let s = store();
+        let id = apply_remote(&s, &ME_PEER, &remote_msg(1, "x"))
+            .unwrap()
+            .changed[0];
+        apply_remote(
+            &s,
+            &ME_PEER,
+            &ev(
+                2,
+                EventBody::Edit {
+                    id,
+                    body: "y".into(),
+                },
+            ),
+        )
+        .unwrap();
+        let m = s.message(&id).unwrap().unwrap();
+        assert!(m.edited && m.body == "y");
+        apply_remote(
+            &s,
+            &ME_PEER,
+            &ev(
+                3,
+                EventBody::React {
+                    id,
+                    emoji: "❤️".into(),
+                    on: true,
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            s.message(&id).unwrap().unwrap().reactions,
+            vec![("❤️".to_string(), false)]
+        );
+        let r = apply_remote(&s, &ME_PEER, &ev(4, EventBody::Delete { id })).unwrap();
+        assert_eq!(r.removed, vec![id]);
+        assert!(s.message(&id).unwrap().is_none());
+    }
+
+    #[test]
+    fn trim_keeps_1000_unpinned_plus_pins() {
+        let s = store();
+        let mut ids = vec![];
+        for i in 0..1003 {
+            ids.push(
+                apply_remote(&s, &ME_PEER, &remote_msg(1000 + i, "m"))
+                    .unwrap()
+                    .changed[0],
+            );
+            if i < 2 {
+                local_pin(&s, &ids[i as usize], true).unwrap();
+            }
+        }
+        assert_eq!(s.count_unpinned(&ME_PEER).unwrap(), 1000);
+        assert!(s.message(&ids[0]).unwrap().unwrap().pinned);
+        assert!(s.message(&ids[1]).unwrap().unwrap().pinned);
+        assert!(s.message(&ids[2]).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_frees_slot() {
+        let s = store();
+        let mine = local_send(&s, &ME_PEER, "bye", None).unwrap();
+        for i in 0..999 {
+            apply_remote(&s, &ME_PEER, &remote_msg(10_000 + i, "m")).unwrap();
+        }
+        let oldest_remote = s.messages(&ME_PEER, 1000, None).unwrap()[0].id;
+        local_delete(&s, &mine.id).unwrap();
+        apply_remote(&s, &ME_PEER, &remote_msg(50_000, "new")).unwrap();
+        assert_eq!(s.count_unpinned(&ME_PEER).unwrap(), 1000);
+        assert!(s.message(&oldest_remote).unwrap().is_some());
+    }
+
+    #[test]
+    fn unpinned_old_message_survives_until_daily_trim() {
+        let s = store();
+        let first = apply_remote(&s, &ME_PEER, &remote_msg(1, "old"))
+            .unwrap()
+            .changed[0];
+        local_pin(&s, &first, true).unwrap();
+        for i in 0..1000 {
+            apply_remote(&s, &ME_PEER, &remote_msg(100 + i, "m")).unwrap();
+        }
+        local_pin(&s, &first, false).unwrap();
+        let now = now_ms();
+        assert!(trim(&s, &ME_PEER, now, false).unwrap().is_empty());
+        assert!(
+            trim(&s, &ME_PEER, now, true).unwrap().is_empty(),
+            "grace not expired yet"
+        );
+        let removed = trim(&s, &ME_PEER, now + GRACE + 1, true).unwrap();
+        assert_eq!(removed, vec![first]);
+    }
+
+    #[test]
+    fn pin_restores_trimmed_message_from_snapshot() {
+        let s = store();
+        let id = new_id(5);
+        let snap = Snapshot {
+            from_sender: true,
+            ts: 5,
+            body: "keep me".into(),
+            reply_to: None,
+        };
+        let r = apply_remote(
+            &s,
+            &ME_PEER,
+            &ev(
+                9,
+                EventBody::Pin {
+                    id,
+                    pinned: true,
+                    snapshot: Some(snap),
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(r.changed, vec![id]);
+        let m = s.message(&id).unwrap().unwrap();
+        assert!(m.pinned && !m.from_me && m.body == "keep me");
+    }
+
+    #[test]
+    fn pin_last_writer_wins() {
+        let s = store();
+        let id = apply_remote(&s, &ME_PEER, &remote_msg(1, "x"))
+            .unwrap()
+            .changed[0];
+        apply_remote(
+            &s,
+            &ME_PEER,
+            &ev(
+                50,
+                EventBody::Pin {
+                    id,
+                    pinned: true,
+                    snapshot: None,
+                },
+            ),
+        )
+        .unwrap();
+        apply_remote(
+            &s,
+            &ME_PEER,
+            &ev(
+                40,
+                EventBody::Pin {
+                    id,
+                    pinned: false,
+                    snapshot: None,
+                },
+            ),
+        )
+        .unwrap();
+        assert!(
+            s.message(&id).unwrap().unwrap().pinned,
+            "older unpin must not win"
+        );
+    }
+
+    #[test]
+    fn profile_event_updates_contact() {
+        let s = store();
+        let r = apply_remote(
+            &s,
+            &ME_PEER,
+            &ev(
+                1,
+                EventBody::Profile {
+                    name: "Sofía".into(),
+                    avatar: None,
+                },
+            ),
+        )
+        .unwrap();
+        assert!(r.profile);
+        assert_eq!(
+            s.contact(&ME_PEER).unwrap().unwrap().name.as_deref(),
+            Some("Sofía")
+        );
+    }
+
+    #[test]
+    fn local_send_queues_event_with_message_id() {
+        let s = store();
+        let m = local_send(&s, &ME_PEER, "hi", None).unwrap();
+        let pending = s.pending(&ME_PEER).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, m.id);
+        assert_eq!(m.status, MessageStatus::Waiting);
+        mark_delivered(&s, &m.id).unwrap();
+        assert_eq!(
+            s.message(&m.id).unwrap().unwrap().status,
+            MessageStatus::Delivered
+        );
+    }
+
+    #[test]
+    fn pin_does_not_resurrect_deleted_message() {
+        let s = store();
+        let m = local_send(&s, &ME_PEER, "oops", None).unwrap();
+        local_delete(&s, &m.id).unwrap();
+        // Their pin crossed my delete in flight.
+        let pin = ev(
+            m.ts + 5,
+            EventBody::Pin {
+                id: m.id,
+                pinned: true,
+                snapshot: Some(Snapshot {
+                    from_sender: false,
+                    ts: m.ts,
+                    body: "oops".into(),
+                    reply_to: None,
+                }),
+            },
+        );
+        let out = apply_remote(&s, &ME_PEER, &pin).unwrap();
+        assert!(out.is_empty());
+        assert!(s.message(&m.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn huge_remote_ts_does_not_panic() {
+        let s = store();
+        let msg = remote_msg(10, "hi");
+        apply_remote(&s, &ME_PEER, &msg).unwrap();
+        let unpin = ev(
+            i64::MAX,
+            EventBody::Pin {
+                id: msg.id,
+                pinned: false,
+                snapshot: None,
+            },
+        );
+        apply_remote(&s, &ME_PEER, &unpin).unwrap();
+        let m = s.message(&msg.id).unwrap().unwrap();
+        assert!(m.grace_until.unwrap() > 0);
+    }
+
+    #[test]
+    fn peer_reactions_are_capped() {
+        let s = store();
+        let msg = remote_msg(10, "hi");
+        apply_remote(&s, &ME_PEER, &msg).unwrap();
+        for i in 0..30u32 {
+            let emoji = char::from_u32(0x1F600 + i).unwrap().to_string();
+            let r = ev(
+                20 + i as i64,
+                EventBody::React {
+                    id: msg.id,
+                    emoji,
+                    on: true,
+                },
+            );
+            apply_remote(&s, &ME_PEER, &r).unwrap();
+        }
+        let m = s.message(&msg.id).unwrap().unwrap();
+        assert_eq!(m.reactions.len(), MAX_REACTIONS);
+        // Removing still works at the cap.
+        let off = ev(
+            99,
+            EventBody::React {
+                id: msg.id,
+                emoji: "😀".into(),
+                on: false,
+            },
+        );
+        apply_remote(&s, &ME_PEER, &off).unwrap();
+        assert_eq!(
+            s.message(&msg.id).unwrap().unwrap().reactions.len(),
+            MAX_REACTIONS - 1
+        );
+    }
+
+    #[test]
+    fn new_messages_are_reported_as_inserted() {
+        let s = store();
+        let msg = remote_msg(10, "hi");
+        assert_eq!(
+            apply_remote(&s, &ME_PEER, &msg).unwrap().inserted,
+            vec![msg.id]
+        );
+        assert!(apply_remote(&s, &ME_PEER, &msg)
+            .unwrap()
+            .inserted
+            .is_empty());
+        let r = ev(
+            20,
+            EventBody::React {
+                id: msg.id,
+                emoji: "👍".into(),
+                on: true,
+            },
+        );
+        let out = apply_remote(&s, &ME_PEER, &r).unwrap();
+        assert!(out.inserted.is_empty());
+        assert_eq!(out.changed, vec![msg.id]);
+    }
+
+    #[test]
+    fn newer_profile_replaces_queued_one() {
+        let s = store();
+        for name in ["A", "B", "C"] {
+            set_my_profile_and_broadcast(
+                &s,
+                &Profile {
+                    name: name.into(),
+                    avatar: None,
+                },
+            )
+            .unwrap();
+        }
+        let profiles: Vec<_> = s
+            .pending(&ME_PEER)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.body {
+                EventBody::Profile { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(profiles, vec!["C".to_string()]);
+    }
+
+    #[test]
+    fn peer_cannot_plant_a_message_as_mine() {
+        let s = store();
+        let now = now_ms();
+        let forged = ev(
+            now,
+            EventBody::Pin {
+                id: new_id(now - 5),
+                pinned: true,
+                snapshot: Some(Snapshot {
+                    from_sender: false,
+                    ts: now - 5,
+                    body: "I owe you $500".into(),
+                    reply_to: None,
+                }),
+            },
+        );
+        let out = apply_remote(&s, &ME_PEER, &forged).unwrap();
+        assert!(out.is_empty());
+        assert!(s.messages(&ME_PEER, 50, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn peer_pin_still_restores_their_own_trimmed_message() {
+        let s = store();
+        let now = now_ms();
+        let id = new_id(now - 5);
+        let pin = ev(
+            now,
+            EventBody::Pin {
+                id,
+                pinned: true,
+                snapshot: Some(Snapshot {
+                    from_sender: true,
+                    ts: now - 5,
+                    body: "remember this".into(),
+                    reply_to: None,
+                }),
+            },
+        );
+        apply_remote(&s, &ME_PEER, &pin).unwrap();
+        let m = s.message(&id).unwrap().unwrap();
+        assert!(!m.from_me && m.pinned);
+    }
+
+    #[test]
+    fn future_timestamps_from_peer_are_clamped() {
+        let s = store();
+        let far = i64::MAX - 1;
+        for i in 0..10 {
+            let id = new_id(i);
+            let e = Event {
+                id,
+                ts: far - i,
+                body: EventBody::Msg {
+                    id,
+                    body: format!("spam {i}"),
+                    reply_to: None,
+                },
+            };
+            apply_remote(&s, &ME_PEER, &e).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let mine = local_send(&s, &ME_PEER, "newest", None).unwrap();
+        // Mine sorts last, and nothing the peer sent is dated in the future.
+        let newest = s.messages(&ME_PEER, 11, None).unwrap();
+        assert_eq!(newest.last().unwrap().id, mine.id);
+        assert!(newest.iter().all(|m| m.ts <= now_ms()));
+    }
+
+    #[test]
+    fn deleting_an_unsent_message_never_sends_it() {
+        let s = store();
+        let m = local_send(&s, &ME_PEER, "secret", None).unwrap();
+        local_react(&s, &m.id, "👍", true).unwrap();
+        local_delete(&s, &m.id).unwrap();
+        // Only the delete goes out, in case the message was already in flight.
+        let pending = s.pending(&ME_PEER).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(matches!(pending[0].body, EventBody::Delete { .. }));
+    }
+
+    #[test]
+    fn editing_an_unsent_message_sends_only_the_new_text() {
+        let s = store();
+        let m = local_send(&s, &ME_PEER, "draft", None).unwrap();
+        local_edit(&s, &m.id, "final").unwrap();
+        // The queued message carries the new text; the old text never leaves.
+        let pending = s.pending(&ME_PEER).unwrap();
+        match &pending[0].body {
+            EventBody::Msg { body, .. } => assert_eq!(body, "final"),
+            other => panic!("expected the message itself, got {other:?}"),
+        }
+        let json = serde_json::to_string(&pending).unwrap();
+        assert!(!json.contains("draft"));
+    }
+
+    #[test]
+    fn my_reactions_dont_use_up_the_peers_cap() {
+        let s = store();
+        let msg = remote_msg(10, "hi");
+        apply_remote(&s, &ME_PEER, &msg).unwrap();
+        for i in 0..MAX_REACTIONS as u32 {
+            let emoji = char::from_u32(0x1F600 + i).unwrap().to_string();
+            local_react(&s, &msg.id, &emoji, true).unwrap();
+        }
+        let theirs = ev(
+            99,
+            EventBody::React {
+                id: msg.id,
+                emoji: "🎉".into(),
+                on: true,
+            },
+        );
+        let out = apply_remote(&s, &ME_PEER, &theirs).unwrap();
+        assert_eq!(out.changed, vec![msg.id]);
+    }
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-viewing"
+description = "Enables the set_viewing command without any pre-configured scope."
+commands.allow = ["set_viewing"]
+
+[[permission]]
+identifier = "deny-set-viewing"
+description = "Denies the set_viewing command without any pre-configured scope."
+commands.deny = ["set_viewing"]

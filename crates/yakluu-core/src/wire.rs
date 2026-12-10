@@ -1,0 +1,132 @@
+//! Frames on the chat stream: a big-endian u32 length, then that many bytes of JSON.
+
+use iroh::endpoint::{RecvStream, SendStream};
+use serde::{Deserialize, Serialize};
+
+use crate::model::Event;
+
+pub const PROTOCOL_VERSION: u32 = 1;
+/// Largest frame we accept. A 300 KB avatar is about 400 KB as base64.
+pub const MAX_FRAME: usize = 1 << 20;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum Frame {
+    Hello { version: u32 },
+    Event(Event),
+    Ack { id: [u8; 16] },
+    Done,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum WireError {
+    #[error("frame too large")]
+    TooLarge,
+    #[error("malformed frame")]
+    Malformed,
+    #[error("connection closed")]
+    Closed,
+    /// An event this version doesn't understand. It is acked and skipped.
+    #[error("unknown event")]
+    UnknownEvent([u8; 16]),
+    /// A frame type this version doesn't understand. It is skipped.
+    #[error("unknown frame")]
+    UnknownFrame,
+}
+
+/// Just enough of an event to ack it.
+#[derive(Deserialize)]
+struct EventId {
+    id: [u8; 16],
+}
+
+#[derive(Deserialize)]
+enum AnyFrame {
+    Event(EventId),
+}
+
+pub fn encode(frame: &Frame) -> Result<Vec<u8>, WireError> {
+    let json = serde_json::to_vec(frame).map_err(|_| WireError::Malformed)?;
+    if json.len() > MAX_FRAME {
+        return Err(WireError::TooLarge);
+    }
+    let mut out = Vec::with_capacity(4 + json.len());
+    out.extend_from_slice(&(json.len() as u32).to_be_bytes());
+    out.extend_from_slice(&json);
+    Ok(out)
+}
+
+pub async fn write_frame(send: &mut SendStream, frame: &Frame) -> Result<(), WireError> {
+    let bytes = encode(frame)?;
+    send.write_all(&bytes).await.map_err(|_| WireError::Closed)
+}
+
+/// Reads one frame. A length over `MAX_FRAME` fails before any of the body is read.
+pub async fn read_frame(recv: &mut RecvStream) -> Result<Frame, WireError> {
+    let mut len = [0u8; 4];
+    recv.read_exact(&mut len)
+        .await
+        .map_err(|_| WireError::Closed)?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(WireError::TooLarge);
+    }
+    let mut buf = vec![0u8; len];
+    recv.read_exact(&mut buf)
+        .await
+        .map_err(|_| WireError::Closed)?;
+    decode(&buf)
+}
+
+/// Parses a frame body. Valid JSON from a newer version is reported as
+/// unknown, so it can be skipped instead of dropping the connection.
+pub fn decode(buf: &[u8]) -> Result<Frame, WireError> {
+    if let Ok(f) = serde_json::from_slice::<Frame>(buf) {
+        return Ok(f);
+    }
+    if let Ok(AnyFrame::Event(e)) = serde_json::from_slice::<AnyFrame>(buf) {
+        return Err(WireError::UnknownEvent(e.id));
+    }
+    match serde_json::from_slice::<serde_json::Value>(buf) {
+        Ok(serde_json::Value::Object(o)) if o.len() == 1 => Err(WireError::UnknownFrame),
+        _ => Err(WireError::Malformed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::EventBody;
+
+    #[test]
+    fn max_avatar_profile_fits_in_a_frame() {
+        let ev = Event {
+            id: [1; 16],
+            ts: 0,
+            body: EventBody::Profile {
+                name: "x".repeat(32),
+                avatar: Some(vec![0xff; 300 * 1024]),
+            },
+        };
+        assert!(encode(&Frame::Event(ev)).is_ok());
+    }
+
+    #[test]
+    fn decode_tells_unknown_from_broken() {
+        let ev =
+            br#"{"Event":{"id":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"ts":0,"body":{"Sticker":{}}}}"#;
+        assert_eq!(decode(ev), Err(WireError::UnknownEvent([1; 16])));
+        assert_eq!(
+            decode(br#"{"Typing":{"on":true}}"#),
+            Err(WireError::UnknownFrame)
+        );
+        assert_eq!(decode(b"{not json"), Err(WireError::Malformed));
+        assert_eq!(decode(b"[1,2]"), Err(WireError::Malformed));
+    }
+
+    #[test]
+    fn hello_round_trips() {
+        let bytes = encode(&Frame::Hello { version: 1 }).unwrap();
+        let f: Frame = serde_json::from_slice(&bytes[4..]).unwrap();
+        assert_eq!(f, Frame::Hello { version: 1 });
+    }
+}

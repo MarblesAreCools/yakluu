@@ -1,0 +1,479 @@
+//! Keeps a chat session open with every contact and reports changes to the UI.
+//!
+//! For each contact, the side with the bytewise-lower key dials and retries with
+//! backoff; the other side only accepts. A newer connection replaces an older one.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use iroh::endpoint::Connection;
+use iroh::EndpointAddr;
+use serde::Serialize;
+use tokio::sync::{mpsc, Notify};
+use tokio::task::AbortHandle;
+use yakluu_net::{path_of, Node, PathKind, CHAT_ALPN};
+
+use crate::apply::trim;
+use crate::model::{now_ms, Contact, Key, Message, MsgId};
+use crate::store::Store;
+use crate::sync::run_sync;
+
+const BACKOFF_MIN: Duration = Duration::from_secs(2);
+const BACKOFF_MAX: Duration = Duration::from_secs(15);
+/// A session shorter than this counts as a failure, so reconnects back off.
+const HEALTHY: Duration = Duration::from_secs(10);
+/// How often the accepting side may try one dial of its own.
+const POKE_COOLDOWN: Duration = Duration::from_secs(10);
+const PATH_POLL: Duration = Duration::from_secs(2);
+const DAILY: Duration = Duration::from_secs(24 * 3600);
+const CLOSE_CODE: u32 = 0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiEvent {
+    Message(Message),
+    /// Sent right after `Message` when a message arrived for the first time.
+    Arrived {
+        contact: Key,
+        id: MsgId,
+    },
+    MessageRemoved {
+        contact: Key,
+        id: MsgId,
+    },
+    Contact(Contact),
+    Connection {
+        contact: Key,
+        state: ConnState,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnState {
+    Offline,
+    Connecting,
+    Direct,
+    Relay,
+}
+
+pub type UiTx = mpsc::UnboundedSender<UiEvent>;
+
+struct Session {
+    gen: u64,
+    started: Instant,
+    conn: Connection,
+    task: AbortHandle,
+}
+
+/// Closes a session's connection and reports its end when the task finishes,
+/// panics or is aborted.
+struct SessionEnd {
+    shared: Arc<Shared>,
+    conn: Connection,
+    contact: Key,
+    gen: u64,
+}
+
+impl Drop for SessionEnd {
+    fn drop(&mut self) {
+        self.conn.close(CLOSE_CODE.into(), b"session ended");
+        self.shared.session_ended(self.contact, self.gen);
+    }
+}
+
+struct ContactRt {
+    outbox: Arc<Notify>,
+    wake: Arc<Notify>,
+    hint: Option<EndpointAddr>,
+    session: Option<Session>,
+    state: ConnState,
+    last_poke: Option<Instant>,
+}
+
+impl ContactRt {
+    fn new() -> Self {
+        ContactRt {
+            outbox: Arc::new(Notify::new()),
+            wake: Arc::new(Notify::new()),
+            hint: None,
+            session: None,
+            state: ConnState::Offline,
+            last_poke: None,
+        }
+    }
+
+    fn live_conn(&self) -> Option<Connection> {
+        self.session
+            .as_ref()
+            .filter(|s| s.conn.close_reason().is_none())
+            .map(|s| s.conn.clone())
+    }
+}
+
+struct Shared {
+    node: Node,
+    store: Arc<Store>,
+    ui: UiTx,
+    contacts: Mutex<HashMap<Key, ContactRt>>,
+    tasks: Mutex<Vec<AbortHandle>>,
+    next_gen: AtomicU64,
+    /// Lets callers on threads without a runtime (the app's UI thread) start tasks.
+    rt: tokio::runtime::Handle,
+}
+
+/// Runs in the background until dropped.
+pub struct Messenger {
+    shared: Arc<Shared>,
+}
+
+fn state_of(conn: &Connection) -> ConnState {
+    match path_of(conn) {
+        PathKind::Relay => ConnState::Relay,
+        _ => ConnState::Direct,
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Key, ContactRt>> {
+        self.contacts.lock().expect("contacts lock")
+    }
+
+    fn spawn<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let h = self.rt.spawn(fut);
+        let mut tasks = self.tasks.lock().expect("tasks lock");
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(h.abort_handle());
+    }
+
+    fn is_known(&self, key: &Key) -> bool {
+        self.lock().contains_key(key)
+    }
+
+    fn set_state(&self, contact: Key, state: ConnState) {
+        let mut contacts = self.lock();
+        if let Some(rt) = contacts.get_mut(&contact) {
+            self.set_state_locked(rt, contact, state);
+        }
+    }
+
+    fn set_state_locked(&self, rt: &mut ContactRt, contact: Key, state: ConnState) {
+        if rt.state != state {
+            rt.state = state;
+            let _ = self.ui.send(UiEvent::Connection { contact, state });
+        }
+    }
+
+    /// Starts a session on `conn`, replacing any older one with `contact`.
+    fn install(self: &Arc<Self>, contact: Key, conn: Connection, dialer: bool) {
+        let gen = self.next_gen.fetch_add(1, Ordering::Relaxed);
+        let state = state_of(&conn);
+        {
+            let mut contacts = self.lock();
+            let Some(rt) = contacts.get_mut(&contact) else {
+                conn.close(CLOSE_CODE.into(), b"removed");
+                return;
+            };
+            // Both sides dialed at once: the usual dialer keeps its own fresh
+            // session. An older one may be dead (the peer restarted), so it is replaced.
+            let i_dial = self.node.public_key() < contact;
+            let fresh = rt
+                .session
+                .as_ref()
+                .is_some_and(|s| s.conn.close_reason().is_none() && s.started.elapsed() < HEALTHY);
+            if i_dial && !dialer && fresh {
+                conn.close(CLOSE_CODE.into(), b"duplicate");
+                return;
+            }
+            // Spawned while holding the lock, so the task can't report its end
+            // before its session is recorded.
+            let me = self.clone();
+            let c = conn.clone();
+            let outbox = rt.outbox.clone();
+            let task = self.rt.spawn(async move {
+                // Ends the session even if sync panics or the task is aborted.
+                let _end = SessionEnd {
+                    shared: me.clone(),
+                    conn: c.clone(),
+                    contact,
+                    gen,
+                };
+                let _ = run_sync(
+                    c.clone(),
+                    dialer,
+                    me.store.clone(),
+                    contact,
+                    me.ui.clone(),
+                    outbox,
+                )
+                .await;
+            });
+            let new = Session {
+                gen,
+                started: Instant::now(),
+                conn,
+                task: task.abort_handle(),
+            };
+            if let Some(old) = rt.session.replace(new) {
+                old.task.abort();
+                old.conn.close(CLOSE_CODE.into(), b"replaced");
+            }
+            // Set under the lock, so a session that already ended can't be shown as online.
+            self.set_state_locked(rt, contact, state);
+        }
+    }
+
+    fn session_ended(&self, contact: Key, gen: u64) {
+        {
+            let mut contacts = self.lock();
+            let Some(rt) = contacts.get_mut(&contact) else {
+                return;
+            };
+            if rt.session.as_ref().is_none_or(|s| s.gen != gen) {
+                return;
+            }
+            rt.session = None;
+            rt.wake.notify_one();
+            self.set_state_locked(rt, contact, ConnState::Offline);
+        }
+    }
+
+    fn add(self: &Arc<Self>, key: Key) {
+        {
+            let mut contacts = self.lock();
+            if contacts.contains_key(&key) {
+                return;
+            }
+            contacts.insert(key, ContactRt::new());
+        }
+        if self.node.public_key() < key {
+            let me = self.clone();
+            self.spawn(async move { me.dial_loop(key).await });
+        }
+    }
+
+    /// The accepting side normally waits to be dialed. When it has messages
+    /// waiting and no session, it tries one dial of its own, at most every 10 s.
+    fn poke(self: &Arc<Self>, peer: Key) {
+        if self.node.public_key() < peer {
+            return; // The dial loop already handles this contact.
+        }
+        let hint = {
+            let mut contacts = self.lock();
+            let Some(rt) = contacts.get_mut(&peer) else {
+                return;
+            };
+            if rt.live_conn().is_some() || rt.last_poke.is_some_and(|t| t.elapsed() < POKE_COOLDOWN)
+            {
+                return;
+            }
+            rt.last_poke = Some(Instant::now());
+            rt.hint.clone()
+        };
+        let me = self.clone();
+        self.spawn(async move {
+            if let Ok(conn) = me.node.connect_alpn(peer, hint, CHAT_ALPN).await {
+                let idle = me
+                    .lock()
+                    .get(&peer)
+                    .is_some_and(|rt| rt.live_conn().is_none());
+                if idle {
+                    me.install(peer, conn, true);
+                } else {
+                    conn.close(CLOSE_CODE.into(), b"duplicate");
+                }
+            }
+        });
+    }
+
+    async fn dial_loop(self: Arc<Self>, peer: Key) {
+        let mut backoff = BACKOFF_MIN;
+        let mut connected_at: Option<Instant> = None;
+        loop {
+            let (live, hint, wake) = {
+                let contacts = self.lock();
+                let Some(rt) = contacts.get(&peer) else {
+                    return;
+                };
+                (rt.live_conn(), rt.hint.clone(), rt.wake.clone())
+            };
+            if let Some(conn) = live {
+                conn.closed().await;
+                // A session that died quickly is a failure: wait before redialing.
+                if connected_at.take().is_some_and(|t| t.elapsed() < HEALTHY) {
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                } else {
+                    backoff = BACKOFF_MIN;
+                }
+                continue;
+            }
+            if self
+                .lock()
+                .get(&peer)
+                .is_some_and(|rt| rt.state == ConnState::Offline)
+            {
+                self.set_state(peer, ConnState::Connecting);
+            }
+            match self.node.connect_alpn(peer, hint, CHAT_ALPN).await {
+                Ok(conn) => {
+                    connected_at = Some(Instant::now());
+                    self.install(peer, conn, true);
+                }
+                Err(_) => {
+                    self.set_state(peer, ConnState::Offline);
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
+                        _ = wake.notified() => {}
+                    }
+                    backoff = (backoff * 2).min(BACKOFF_MAX);
+                }
+            }
+        }
+    }
+
+    async fn accept_loop(self: Arc<Self>) {
+        loop {
+            let me = self.clone();
+            match self.node.accept_known(move |k| me.is_known(k)).await {
+                Ok((peer, conn)) => self.install(peer, conn, false),
+                Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
+        }
+    }
+
+    async fn path_loop(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(PATH_POLL);
+        loop {
+            tick.tick().await;
+            let mut contacts = self.lock();
+            for (k, rt) in contacts.iter_mut() {
+                let state = match rt.live_conn() {
+                    Some(conn) => state_of(&conn),
+                    None if matches!(rt.state, ConnState::Direct | ConnState::Relay) => {
+                        ConnState::Offline
+                    }
+                    None => continue,
+                };
+                self.set_state_locked(rt, *k, state);
+            }
+        }
+    }
+
+    async fn trim_loop(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(DAILY);
+        loop {
+            tick.tick().await;
+            let keys: Vec<Key> = self.lock().keys().copied().collect();
+            for k in keys {
+                if let Ok(removed) = trim(&self.store, &k, now_ms(), true) {
+                    for id in removed {
+                        let _ = self.ui.send(UiEvent::MessageRemoved { contact: k, id });
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Messenger {
+    /// Starts sessions with every stored contact. `node` must speak `CHAT_ALPN`.
+    pub async fn start(
+        node: Node,
+        store: Arc<Store>,
+    ) -> (Messenger, mpsc::UnboundedReceiver<UiEvent>) {
+        let (ui, rx) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            node,
+            store: store.clone(),
+            ui,
+            contacts: Mutex::new(HashMap::new()),
+            tasks: Mutex::new(Vec::new()),
+            next_gen: AtomicU64::new(0),
+            rt: tokio::runtime::Handle::current(),
+        });
+        for c in store.contacts().unwrap_or_default() {
+            shared.add(c.key);
+            if store.pending(&c.key).is_ok_and(|p| !p.is_empty()) {
+                shared.poke(c.key);
+            }
+        }
+        shared.spawn(shared.clone().accept_loop());
+        shared.spawn(shared.clone().path_loop());
+        shared.spawn(shared.clone().trim_loop());
+        (Messenger { shared }, rx)
+    }
+
+    /// Sends newly queued events to `contact` now, connecting if needed.
+    pub fn notify_outbox(&self, contact: &Key) {
+        if let Some(rt) = self.shared.lock().get(contact) {
+            rt.outbox.notify_waiters();
+            rt.wake.notify_one();
+        }
+        self.shared.poke(*contact);
+    }
+
+    /// Starts talking to a contact added while running.
+    pub fn add_contact_runtime(&self, key: Key) {
+        self.shared.add(key);
+    }
+
+    /// The current connection state with `contact`.
+    pub fn state(&self, contact: &Key) -> ConnState {
+        self.shared
+            .lock()
+            .get(contact)
+            .map_or(ConnState::Offline, |rt| rt.state)
+    }
+
+    pub fn set_addr_hint_for_tests(&self, key: Key, addr: EndpointAddr) {
+        if let Some(rt) = self.shared.lock().get_mut(&key) {
+            rt.hint = Some(addr);
+            rt.wake.notify_one();
+        }
+    }
+}
+
+impl Messenger {
+    /// Stops every task and closes each session, telling peers we're leaving.
+    fn stop(&self) {
+        let tasks: Vec<_> = self
+            .shared
+            .tasks
+            .lock()
+            .expect("tasks lock")
+            .drain(..)
+            .collect();
+        for h in tasks {
+            h.abort();
+        }
+        // Take the sessions out first: aborting runs SessionEnd, which takes the lock.
+        let sessions: Vec<Session> = self
+            .shared
+            .lock()
+            .values_mut()
+            .filter_map(|rt| rt.session.take())
+            .collect();
+        for s in sessions {
+            s.task.abort();
+            s.conn.close(CLOSE_CODE.into(), b"shutdown");
+        }
+    }
+
+    /// Stops everything and closes the network endpoint, waiting at most 2 s
+    /// for peers to hear about it. For quitting the app.
+    pub async fn shutdown(&self) {
+        self.stop();
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.shared.node.close()).await;
+    }
+}
+
+impl Drop for Messenger {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "yakluu",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "svelte-check --fail-on-warnings && vite build",
+    "preview": "vite preview --port 4173 --strictPort",
+    "test:ui": "playwright test --trace off",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@sveltejs/vite-plugin-svelte": "^7",
+    "@tauri-apps/cli": "^2",
+    "pngjs": "^7",
+    "@types/pngjs": "^6",
+    "svelte": "^5",
+    "svelte-check": "^4",
+    "typescript": "^5",
+    "vite": "^8"
+  }
+}

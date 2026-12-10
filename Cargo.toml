@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["crates/yakluu-net", "crates/yakluu-core", "apps/conntest/src-tauri", "apps/yakluu/src-tauri"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"

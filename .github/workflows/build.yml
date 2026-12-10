@@ -1,0 +1,94 @@
+name: build
+
+on:
+  push:
+    branches: [main, "stage*"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build connection test frontend (Tauri needs dist/ to compile)
+        working-directory: apps/conntest
+        run: npm ci && npm run build
+      - name: Build YaKluu frontend
+        working-directory: apps/yakluu
+        run: npm ci && npm run build
+      - run: cargo test --workspace
+      - name: UI tests (Playwright)
+        working-directory: apps/yakluu
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test --trace off
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: apps/yakluu/test-results/*.png
+          if-no-files-found: ignore
+
+  bundle:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            app: apps/yakluu
+            name: yakluu-macos
+            args: --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: windows-latest
+            app: apps/yakluu
+            name: yakluu-windows
+            args: ""
+            rust_targets: ""
+          - os: macos-15-intel
+            app: apps/conntest
+            name: yakluu-conntest-macos
+            args: --target universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: windows-latest
+            app: apps/conntest
+            name: yakluu-conntest-windows
+            args: ""
+            rust_targets: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install frontend packages
+        working-directory: ${{ matrix.app }}
+        run: npm ci
+      - name: Build app (unsigned)
+        uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: ${{ matrix.app }}
+          args: ${{ matrix.args }}
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

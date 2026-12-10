@@ -1,0 +1,41 @@
+:root {
+  --bg: #14161b; --panel: #1b1e25; --panel2: #22262f; --line: #2c313c;
+  --text: #e7e9ee; --muted: #9aa1ae; --dim: #6b7280;
+  --accent: #7c9cff; --accent2: #5b7cf0; --ok: #3fcf8e; --warn: #f2b84b; --bad: #ef6461;
+  --bubble: #262b36;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+input, textarea { font: inherit; color: var(--text); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 14px;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease; }
+.btn:hover { background: #2a2f3a; }
+.btn:active { transform: scale(0.97); }
+.btn.go { background: var(--ok); border-color: var(--ok); color: #06281a; font-weight: 700; }
+.btn.go:hover { background: #4fdc9c; }
+.btn.primary { background: var(--accent2); border-color: var(--accent2); color: #fff; font-weight: 600; }
+.btn.ghost { background: transparent; }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.field { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 12px; }
+.field input { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font-size: 14px; }
+.field input:focus { border-color: var(--accent); outline: none; }
+.error { color: var(--bad); font-size: 13px; }
+.code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--panel2); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px; word-break: break-all; color: var(--muted); user-select: all; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}

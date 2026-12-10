@@ -1,0 +1,221 @@
+//! The YaKluu node: an iroh endpoint that only talks to paired peers.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iroh::endpoint::{presets, Connection};
+use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, SecretKey, TransportAddr};
+use serde::Serialize;
+
+use crate::contact::ContactCode;
+
+pub const CONNTEST_ALPN: &[u8] = b"yakluu/conntest/1";
+pub const CHAT_ALPN: &[u8] = b"yakluu/chat/1";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const ACCEPT_TIMEOUT: Duration = Duration::from_secs(120);
+const NOT_PAIRED_CODE: u32 = 1;
+const NOT_PAIRED_REASON: &[u8] = b"not paired";
+
+/// How the node reaches the outside world.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetMode {
+    /// n0 DNS discovery + mainline DHT discovery + n0 relays as fallback.
+    Internet,
+    /// Localhost only: no discovery, no relays. For tests.
+    LocalOnlyForTests,
+}
+
+/// How a connection to a peer is currently carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathKind {
+    Direct,
+    Relay,
+    Mixed,
+    Unknown,
+}
+
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+pub enum NetError {
+    #[error("Couldn't reach your partner. Make sure their app is open.")]
+    Timeout,
+    #[error("Couldn't reach your partner. Make sure their app is open.")]
+    Unreachable,
+    #[error("Your connection is too slow to finish the speed test.")]
+    TooSlow,
+    #[error("The connection was refused.")]
+    Rejected,
+    #[error("{0}")]
+    Io(String),
+}
+
+struct Inner {
+    endpoint: Endpoint,
+    conns: Mutex<HashMap<[u8; 32], Connection>>,
+}
+
+/// A running YaKluu node. Cheap to clone.
+#[derive(Clone)]
+pub struct Node {
+    inner: Arc<Inner>,
+}
+
+impl Node {
+    pub async fn start(secret: [u8; 32], mode: NetMode) -> Result<Node, NetError> {
+        Self::start_with(secret, mode, vec![CONNTEST_ALPN.to_vec()]).await
+    }
+
+    /// Starts a node that speaks the given application protocols.
+    pub async fn start_with(
+        secret: [u8; 32],
+        mode: NetMode,
+        alpns: Vec<Vec<u8>>,
+    ) -> Result<Node, NetError> {
+        let secret = SecretKey::from_bytes(&secret);
+        let builder = match mode {
+            NetMode::Internet => Endpoint::builder(presets::N0)
+                .address_lookup(iroh_mainline_address_lookup::DhtAddressLookup::builder()),
+            NetMode::LocalOnlyForTests => Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .clear_address_lookup()
+                .bind_addr("127.0.0.1:0")
+                .map_err(|e| NetError::Io(e.to_string()))?,
+        };
+        let endpoint = builder
+            .secret_key(secret)
+            .alpns(alpns)
+            .bind()
+            .await
+            .map_err(|e| NetError::Io(e.to_string()))?;
+        Ok(Node {
+            inner: Arc::new(Inner {
+                endpoint,
+                conns: Mutex::new(HashMap::new()),
+            }),
+        })
+    }
+
+    pub fn public_key(&self) -> [u8; 32] {
+        *self.inner.endpoint.id().as_bytes()
+    }
+
+    pub fn my_code(&self) -> ContactCode {
+        ContactCode {
+            key: self.public_key(),
+        }
+    }
+
+    /// This node's address with its bound localhost sockets, for tests that skip discovery.
+    pub async fn local_addr_for_tests(&self) -> EndpointAddr {
+        let ep = &self.inner.endpoint;
+        EndpointAddr::from_parts(
+            ep.id(),
+            ep.bound_sockets().into_iter().map(TransportAddr::Ip),
+        )
+    }
+
+    /// Connects to a paired peer. Never uses 0-RTT.
+    pub async fn connect(
+        &self,
+        peer: [u8; 32],
+        addr_hint: Option<EndpointAddr>,
+    ) -> Result<Connection, NetError> {
+        self.connect_alpn(peer, addr_hint, CONNTEST_ALPN).await
+    }
+
+    /// Connects to a paired peer over `alpn`. Never uses 0-RTT.
+    pub async fn connect_alpn(
+        &self,
+        peer: [u8; 32],
+        addr_hint: Option<EndpointAddr>,
+        alpn: &[u8],
+    ) -> Result<Connection, NetError> {
+        let id = PublicKey::from_bytes(&peer).map_err(|_| NetError::Unreachable)?;
+        let addr = addr_hint.unwrap_or_else(|| EndpointAddr::new(id));
+        let conn = tokio::time::timeout(CONNECT_TIMEOUT, self.inner.endpoint.connect(addr, alpn))
+            .await
+            .map_err(|_| NetError::Timeout)?
+            .map_err(|_| NetError::Unreachable)?;
+        self.remember(peer, &conn);
+        Ok(conn)
+    }
+
+    /// Waits up to 120 s for `peer` to connect. Connections from anyone else are
+    /// closed right after the handshake with reason "not paired".
+    pub async fn accept_from(&self, peer: [u8; 32]) -> Result<Connection, NetError> {
+        tokio::time::timeout(ACCEPT_TIMEOUT, self.accept_paired(peer))
+            .await
+            .map_err(|_| NetError::Timeout)?
+    }
+
+    /// Like `accept_from`, but waits indefinitely. For long-running accept loops.
+    pub async fn accept_paired(&self, peer: [u8; 32]) -> Result<Connection, NetError> {
+        self.accept_known(move |k| *k == peer)
+            .await
+            .map(|(_, conn)| conn)
+    }
+
+    /// Waits for any peer that `is_known` accepts. Others are closed right after
+    /// the handshake with reason "not paired".
+    pub async fn accept_known(
+        &self,
+        is_known: impl Fn(&[u8; 32]) -> bool,
+    ) -> Result<([u8; 32], Connection), NetError> {
+        loop {
+            let incoming = self
+                .inner
+                .endpoint
+                .accept()
+                .await
+                .ok_or_else(|| NetError::Io("Node is shutting down.".into()))?;
+            let Ok(accepting) = incoming.accept() else {
+                continue;
+            };
+            let Ok(conn) = accepting.await else {
+                continue;
+            };
+            let peer = *conn.remote_id().as_bytes();
+            if !is_known(&peer) {
+                conn.close(NOT_PAIRED_CODE.into(), NOT_PAIRED_REASON);
+                continue;
+            }
+            self.remember(peer, &conn);
+            return Ok((peer, conn));
+        }
+    }
+
+    /// Closes every connection and the endpoint, so peers learn right away.
+    pub async fn close(&self) {
+        self.inner.endpoint.close().await;
+    }
+
+    /// The current path of the most recent connection with `peer`.
+    pub fn path(&self, peer: [u8; 32]) -> PathKind {
+        let conns = self.inner.conns.lock().expect("conns lock");
+        conns.get(&peer).map_or(PathKind::Unknown, path_of)
+    }
+
+    fn remember(&self, peer: [u8; 32], conn: &Connection) {
+        self.inner
+            .conns
+            .lock()
+            .expect("conns lock")
+            .insert(peer, conn.clone());
+    }
+}
+
+/// How `conn` is currently carried, from its selected path.
+pub fn path_of(conn: &Connection) -> PathKind {
+    if conn.close_reason().is_some() {
+        return PathKind::Unknown;
+    }
+    let paths = conn.paths();
+    match paths.iter().find(|p| p.is_selected()) {
+        Some(p) if p.is_ip() => PathKind::Direct,
+        Some(p) if p.is_relay() => PathKind::Relay,
+        _ if !paths.is_empty() => PathKind::Mixed,
+        _ => PathKind::Unknown,
+    }
+}

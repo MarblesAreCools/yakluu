@@ -1,0 +1,157 @@
+// A fake Tauri backend for UI tests. Injected with page.addInitScript before the
+// app loads; configure it by setting window.__MOCK_CONFIG__ first.
+(() => {
+  const cfg = window.__MOCK_CONFIG__ || {};
+  const me = { code: "yakluu:mycode-0000-0000", name: "Marco", avatar_b64: null, ...(cfg.me || {}) };
+  const state = {
+    me,
+    contacts: cfg.contacts || [],
+    first_run: cfg.first_run ?? true,
+    warning: cfg.warning ?? null,
+    startup_error: cfg.startup_error ?? null,
+  };
+  const messages = {}; // contact key -> MessageView[]
+  for (const [k, list] of Object.entries(cfg.messages || {})) messages[k] = list;
+  const callbacks = {};
+  const listeners = {}; // event -> [callback id]
+  let nextCb = 1;
+  let nextId = 1;
+  const calls = [];
+  let autostart = cfg.autostart ?? true;
+
+  const hexId = () => (nextId++).toString(16).padStart(32, "0");
+  const emit = (event, payload) => {
+    for (const id of listeners[event] || []) callbacks[id]?.({ event, id, payload });
+  };
+  const find = (id) => {
+    for (const list of Object.values(messages)) {
+      const m = list.find((x) => x.id === id);
+      if (m) return m;
+    }
+    throw "That message no longer exists.";
+  };
+
+  const handlers = {
+    "plugin:event|listen": ({ event, handler }) => {
+      (listeners[event] ||= []).push(handler);
+      return handler;
+    },
+    "plugin:event|unlisten": () => null,
+    get_state: () => structuredClone(state),
+    get_autostart: () => autostart,
+    set_autostart: ({ on }) => {
+      autostart = on;
+      return on;
+    },
+    set_viewing: () => null,
+    dismiss_first_run: () => {
+      state.first_run = false;
+      return null;
+    },
+    add_contact: ({ code, nickname }) => {
+      if (code.trim() === me.code) throw "That's your own code. Paste your partner's code.";
+      if (!code.trim().startsWith("yakluu:")) throw "This isn't a YaKluu code";
+      const contact = {
+        key: "bb".repeat(32),
+        code: code.trim(),
+        name: nickname || "yakluu:ab12cd",
+        avatar_b64: null,
+        state: "connecting",
+        safety_number: "48213 90127 55309 11846",
+        kept: 0,
+      };
+      state.contacts.push(contact);
+      return { safety_number: contact.safety_number, contact };
+    },
+    messages: ({ contact, before }) => {
+      const list = messages[contact] || [];
+      const end = before ? list.findIndex((m) => m.id === before) : list.length;
+      return structuredClone(list.slice(Math.max(0, end - 50), end));
+    },
+    send: ({ contact, body, replyTo }) => {
+      if (!body.trim()) throw "Message is empty.";
+      const m = {
+        id: hexId(), contact, from_me: true, ts: Date.now(), body: body.trim(),
+        reply_to: replyTo ?? null, edited: false, pinned: false, status: "waiting", reactions: [],
+      };
+      (messages[contact] ||= []).push(m);
+      return structuredClone(m);
+    },
+    edit: ({ id, body }) => Object.assign(find(id), { body, edited: true }),
+    delete: ({ id }) => {
+      for (const k of Object.keys(messages)) messages[k] = messages[k].filter((m) => m.id !== id);
+      return null;
+    },
+    react: ({ id, emoji, on }) => {
+      const m = find(id);
+      m.reactions = m.reactions.filter((r) => !(r.emoji === emoji && r.mine));
+      if (on) m.reactions.push({ emoji, mine: true });
+      return structuredClone(m);
+    },
+    pin: ({ id, pinned }) => structuredClone(Object.assign(find(id), { pinned })),
+    set_profile: ({ name, avatarB64 }) => {
+      me.name = name.trim();
+      me.avatar_b64 = avatarB64 ?? null;
+      return structuredClone(me);
+    },
+  };
+
+  window.__TAURI_INTERNALS__ = {
+    transformCallback(cb, once) {
+      const id = nextCb++;
+      callbacks[id] = (p) => {
+        if (once) delete callbacks[id];
+        cb(p);
+      };
+      return id;
+    },
+    unregisterCallback(id) {
+      delete callbacks[id];
+    },
+    async invoke(cmd, args = {}) {
+      calls.push({ cmd, args });
+      const h = handlers[cmd];
+      if (!h) throw `mock: unknown command ${cmd}`;
+      const wait = window.__mock.delay[cmd];
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      return h(args);
+    },
+    convertFileSrc: (p) => p,
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+
+  window.__mock = {
+    calls,
+    emit,
+    /** Milliseconds to stall each command, to expose races: { send: 300 }. */
+    delay: cfg.delay || {},
+    /** Changes a stored message and emits the update, as a peer's edit or reaction would. */
+    update(id, patch) {
+      const m = Object.assign(find(id), patch);
+      emit("ui-event", { type: "message", message: structuredClone(m) });
+    },
+    /** Marks every sent message delivered, as the real backend does on ack. */
+    deliverAll() {
+      for (const list of Object.values(messages))
+        for (const m of list)
+          if (m.from_me && m.status !== "delivered") {
+            m.status = "delivered";
+            emit("ui-event", { type: "message", message: structuredClone(m) });
+          }
+    },
+    receive(contact, body) {
+      const m = {
+        id: hexId(), contact, from_me: false, ts: Date.now(), body, reply_to: null,
+        edited: false, pinned: false, status: "received", reactions: [],
+      };
+      (messages[contact] ||= []).push(m);
+      emit("ui-event", { type: "message", message: structuredClone(m) });
+      emit("ui-event", { type: "arrived", contact, id: m.id });
+      return m.id;
+    },
+    connection(contact, state) {
+      emit("ui-event", { type: "connection", contact, state });
+    },
+  };
+})();

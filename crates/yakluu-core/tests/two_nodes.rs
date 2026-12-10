@@ -1,0 +1,524 @@
+//! Two real nodes on localhost talking through the Messenger.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::mpsc::UnboundedReceiver;
+use yakluu_core::apply::{
+    local_delete, local_edit, local_pin, local_react, local_send, set_my_profile_and_broadcast,
+};
+use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
+use yakluu_core::{Contact, Key, MessageStatus, Profile, Store};
+use yakluu_net::{NetMode, Node, CHAT_ALPN};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+async fn node(secret: [u8; 32]) -> Node {
+    Node::start_with(secret, NetMode::LocalOnlyForTests, vec![CHAT_ALPN.to_vec()])
+        .await
+        .unwrap()
+}
+
+fn mem_store() -> Arc<Store> {
+    Arc::new(Store::open_in_memory(&[7; 32]).unwrap())
+}
+
+fn add(store: &Store, key: Key) {
+    store
+        .add_contact(&Contact {
+            key,
+            nickname: None,
+            name: None,
+            avatar: None,
+            added_at: 0,
+        })
+        .unwrap();
+}
+
+struct Peer {
+    node: Node,
+    store: Arc<Store>,
+    m: Messenger,
+    rx: UnboundedReceiver<UiEvent>,
+}
+
+impl Peer {
+    fn key(&self) -> Key {
+        self.node.public_key()
+    }
+}
+
+async fn start(secret: [u8; 32], store: Arc<Store>) -> Peer {
+    let node = node(secret).await;
+    let (m, rx) = Messenger::start(node.clone(), store.clone()).await;
+    Peer { node, store, m, rx }
+}
+
+async fn introduce(a: &Peer, b: &Peer) {
+    a.m.set_addr_hint_for_tests(b.key(), b.node.local_addr_for_tests().await);
+    b.m.set_addr_hint_for_tests(a.key(), a.node.local_addr_for_tests().await);
+}
+
+/// Two peers that know each other, both online.
+async fn pair() -> (Peer, Peer) {
+    let (sa, sb): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let (na, nb) = (node(sa).await, node(sb).await);
+    let (ka, kb) = (na.public_key(), nb.public_key());
+    drop((na, nb));
+    let (store_a, store_b) = (mem_store(), mem_store());
+    add(&store_a, kb);
+    add(&store_b, ka);
+    let a = start(sa, store_a).await;
+    let b = start(sb, store_b).await;
+    introduce(&a, &b).await;
+    (a, b)
+}
+
+/// Waits until an event matches `f`, returning what `f` returned.
+async fn wait_for<T>(
+    rx: &mut UnboundedReceiver<UiEvent>,
+    mut f: impl FnMut(&UiEvent) -> Option<T>,
+) -> T {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let ev = rx.recv().await.expect("ui channel closed");
+            if let Some(t) = f(&ev) {
+                return t;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for a UI event")
+}
+
+async fn wait_until(mut cond: impl FnMut() -> bool) {
+    tokio::time::timeout(WAIT, async {
+        while !cond() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for condition");
+}
+
+fn send(p: &Peer, to: Key, body: &str) -> [u8; 16] {
+    let m = local_send(&p.store, &to, body, None).unwrap();
+    p.m.notify_outbox(&to);
+    m.id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn message_delivered_and_status_updates() {
+    let (mut a, mut b) = pair().await;
+    let id = send(&a, b.key(), "hola");
+    let got = wait_for(&mut b.rx, |e| match e {
+        UiEvent::Message(m) if m.id == id => Some(m.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(got.body, "hola");
+    assert!(!got.from_me);
+    assert_eq!(got.status, MessageStatus::Received);
+    wait_for(&mut a.rx, |e| match e {
+        UiEvent::Message(m) if m.id == id && m.status == MessageStatus::Delivered => Some(()),
+        _ => None,
+    })
+    .await;
+    assert!(a.store.pending(&b.key()).unwrap().is_empty());
+    let state = wait_for(&mut a.rx, |e| match e {
+        UiEvent::Connection { state, .. } if *state != ConnState::Connecting => Some(*state),
+        _ => None,
+    });
+    // Already connected, so a Direct state was emitted earlier or will be soon.
+    let _ = tokio::time::timeout(Duration::from_secs(5), state).await;
+    assert_eq!(a.m.state(&b.key()), ConnState::Direct);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outbox_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.db");
+    let (sa, sb): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let kb = node(sb).await.public_key();
+    let ka = node(sa).await.public_key();
+
+    let store_a = Arc::new(Store::open(&db, &[9; 32]).unwrap());
+    add(&store_a, kb);
+    let a = start(sa, store_a).await;
+    let ids: Vec<_> = (0..3).map(|i| send(&a, kb, &format!("m{i}"))).collect();
+    drop(a);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let store_a = Arc::new(Store::open(&db, &[9; 32]).unwrap());
+    assert_eq!(store_a.pending(&kb).unwrap().len(), 3);
+    let a = start(sa, store_a).await;
+    let store_b = mem_store();
+    add(&store_b, ka);
+    let mut b = start(sb, store_b).await;
+    introduce(&a, &b).await;
+
+    let mut got = Vec::new();
+    while got.len() < 3 {
+        let id = wait_for(&mut b.rx, |e| match e {
+            UiEvent::Message(m) if !m.from_me => Some(m.id),
+            _ => None,
+        })
+        .await;
+        if !got.contains(&id) {
+            got.push(id);
+        }
+    }
+    assert_eq!(got, ids);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn simultaneous_dial_converges() {
+    let (a, b) = pair().await;
+    for i in 0..20 {
+        send(&a, b.key(), &format!("a{i}"));
+        send(&b, a.key(), &format!("b{i}"));
+    }
+    let (ka, kb) = (a.key(), b.key());
+    wait_until(|| {
+        a.store.messages(&kb, 1000, None).unwrap().len() == 40
+            && b.store.messages(&ka, 1000, None).unwrap().len() == 40
+    })
+    .await;
+    wait_until(|| {
+        a.store.pending(&kb).unwrap().is_empty() && b.store.pending(&ka).unwrap().is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(a.store.messages(&kb, 1000, None).unwrap().len(), 40);
+    assert_eq!(b.store.messages(&ka, 1000, None).unwrap().len(), 40);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_delete_react_pin_sync() {
+    let (mut a, mut b) = pair().await;
+    let (ka, kb) = (a.key(), b.key());
+    let id = send(&a, kb, "first");
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::Message(m) if m.id == id).then_some(())
+    })
+    .await;
+
+    local_edit(&a.store, &id, "edited").unwrap();
+    a.m.notify_outbox(&kb);
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::Message(m) if m.id == id && m.body == "edited" && m.edited)
+            .then_some(())
+    })
+    .await;
+
+    local_react(&b.store, &id, "👍", true).unwrap();
+    b.m.notify_outbox(&ka);
+    wait_for(&mut a.rx, |e| {
+        matches!(e, UiEvent::Message(m) if m.id == id
+            && m.reactions.contains(&("👍".to_string(), false)))
+        .then_some(())
+    })
+    .await;
+
+    local_pin(&a.store, &id, true).unwrap();
+    a.m.notify_outbox(&kb);
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::Message(m) if m.id == id && m.pinned).then_some(())
+    })
+    .await;
+
+    local_delete(&a.store, &id).unwrap();
+    a.m.notify_outbox(&kb);
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::MessageRemoved { contact, id: rid } if *contact == ka && *rid == id)
+            .then_some(())
+    })
+    .await;
+    assert!(b.store.message(&id).unwrap().is_none());
+}
+
+/// A 256×256 noisy PNG, close to the 300 KB limit.
+fn test_avatar() -> Vec<u8> {
+    let mut img = image::RgbImage::new(256, 256);
+    for p in img.pixels_mut() {
+        *p = image::Rgb(rand::random());
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_and_avatar_sync() {
+    let (a, mut b) = pair().await;
+    let avatar = test_avatar();
+    assert!(
+        avatar.len() > 150 * 1024,
+        "avatar should be big: {}",
+        avatar.len()
+    );
+    set_my_profile_and_broadcast(
+        &a.store,
+        &Profile {
+            name: "Alice".into(),
+            avatar: Some(avatar.clone()),
+        },
+    )
+    .unwrap();
+    a.m.notify_outbox(&b.key());
+    let c = wait_for(&mut b.rx, |e| match e {
+        UiEvent::Contact(c) if c.name.as_deref() == Some("Alice") => Some(c.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(c.avatar, Some(avatar));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_frame_is_rejected() {
+    let (sa, sb): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let raw = node(sa).await;
+    let ka = raw.public_key();
+    let store_b = mem_store();
+    add(&store_b, ka);
+    let mut b = start(sb, store_b).await;
+
+    let conn = raw
+        .connect_alpn(
+            b.key(),
+            Some(b.node.local_addr_for_tests().await),
+            CHAT_ALPN,
+        )
+        .await
+        .unwrap();
+    let (mut send_s, _recv) = conn.open_bi().await.unwrap();
+    send_s
+        .write_all(&(50u32 << 20).to_be_bytes())
+        .await
+        .unwrap();
+    send_s.write_all(&[b'x'; 1024]).await.unwrap();
+    tokio::time::timeout(WAIT, conn.closed())
+        .await
+        .expect("receiver should drop the connection");
+    drop(raw);
+
+    // The Messenger keeps working: a real peer can still deliver.
+    let store_a = mem_store();
+    add(&store_a, b.key());
+    let a = start(sa, store_a).await;
+    introduce(&a, &b).await;
+    let id = send(&a, b.key(), "still here");
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::Message(m) if m.id == id).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_peer_rejected() {
+    let (_a, mut b) = pair().await;
+    let stranger = node(rand::random()).await;
+    let conn = stranger
+        .connect_alpn(
+            b.key(),
+            Some(b.node.local_addr_for_tests().await),
+            CHAT_ALPN,
+        )
+        .await
+        .unwrap();
+    let reason = tokio::time::timeout(WAIT, conn.closed()).await.unwrap();
+    assert!(format!("{reason:?}").contains("not paired"), "{reason:?}");
+    // Nothing about the stranger reaches the UI.
+    let sk = stranger.public_key();
+    let leaked = tokio::time::timeout(Duration::from_millis(500), async {
+        loop {
+            match b.rx.recv().await {
+                Some(UiEvent::Connection { contact, .. }) if contact == sk => return true,
+                Some(UiEvent::Contact(c)) if c.key == sk => return true,
+                Some(_) => continue,
+                None => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(!leaked);
+    assert!(b.store.contact(&sk).unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_closes_sessions_promptly() {
+    let (mut a, mut b) = pair().await;
+    let id = send(&a, b.key(), "bye");
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::Message(m) if m.id == id).then_some(())
+    })
+    .await;
+    let ka = a.key();
+    a.m.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match b.rx.recv().await {
+                Some(UiEvent::Connection {
+                    contact,
+                    state: ConnState::Offline,
+                }) if contact == ka => return,
+                Some(_) => continue,
+                None => panic!("channel closed"),
+            }
+        }
+    })
+    .await
+    .expect("peer should see us go offline within 5 s");
+    let _ = &mut a.rx;
+}
+
+fn pubkey(secret: &[u8; 32]) -> Key {
+    *iroh::SecretKey::from_bytes(secret).public().as_bytes()
+}
+
+/// Two secrets where the first one's public key sorts lower (so it dials).
+fn ordered_secrets() -> ([u8; 32], [u8; 32]) {
+    let (a, b): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    if pubkey(&a) < pubkey(&b) {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_event_is_acked_and_queue_continues() {
+    use yakluu_core::wire::{encode, read_frame, Frame};
+    use yakluu_core::{Event, EventBody};
+    let (sr, sb): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let raw = node(sr).await;
+    let store_b = mem_store();
+    add(&store_b, raw.public_key());
+    let mut b = start(sb, store_b).await;
+
+    let conn = raw
+        .connect_alpn(
+            b.key(),
+            Some(b.node.local_addr_for_tests().await),
+            CHAT_ALPN,
+        )
+        .await
+        .unwrap();
+    let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+    tx.write_all(&encode(&Frame::Hello { version: 2 }).unwrap())
+        .await
+        .unwrap();
+    // An event from a future version this build doesn't understand.
+    let future = br#"{"Event":{"id":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"ts":1,"body":{"Sticker":{"pack":"cats"}}}}"#;
+    tx.write_all(&(future.len() as u32).to_be_bytes())
+        .await
+        .unwrap();
+    tx.write_all(future).await.unwrap();
+    let ok_id = [7u8; 16];
+    let ev = Event {
+        id: ok_id,
+        ts: 2,
+        body: EventBody::Msg {
+            id: ok_id,
+            body: "after".into(),
+            reply_to: None,
+        },
+    };
+    tx.write_all(&encode(&Frame::Event(ev)).unwrap())
+        .await
+        .unwrap();
+
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::Message(m) if m.id == ok_id).then_some(())
+    })
+    .await;
+    let mut acked = Vec::new();
+    tokio::time::timeout(WAIT, async {
+        while acked.len() < 2 {
+            if let Frame::Ack { id } = read_frame(&mut rx).await.unwrap() {
+                acked.push(id);
+            }
+        }
+    })
+    .await
+    .expect("both events should be acked");
+    assert_eq!(acked, vec![[9u8; 16], ok_id]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_session_backs_off() {
+    let (sa, sr) = ordered_secrets();
+    let raw = node(sr).await;
+    let store_a = mem_store();
+    add(&store_a, raw.public_key());
+    let a = start(sa, store_a).await;
+    a.m.set_addr_hint_for_tests(raw.public_key(), raw.local_addr_for_tests().await);
+
+    // A peer that drops every session at once.
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c = count.clone();
+    let ka = a.key();
+    let r = raw.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((_, conn)) = r.accept_known(|k| *k == ka).await {
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            conn.close(0u32.into(), b"go away");
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    task.abort();
+    let n = count.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        (1..=4).contains(&n),
+        "expected backoff, got {n} connections in 5 s"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_side_dials_when_it_has_mail() {
+    let (sa, sb) = ordered_secrets(); // a dials normally; b only accepts
+    let (store_a, store_b) = (mem_store(), mem_store());
+    add(&store_a, pubkey(&sb));
+    add(&store_b, pubkey(&sa));
+    let mut a = start(sa, store_a).await;
+    let b = start(sb, store_b).await;
+    // a can't find b (no hint), but b knows where a is and has a message waiting.
+    b.m.set_addr_hint_for_tests(a.key(), a.node.local_addr_for_tests().await);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let id = send(&b, a.key(), "I'm back");
+    let got = tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for(&mut a.rx, |e| {
+            matches!(e, UiEvent::Message(m) if m.id == id).then_some(())
+        }),
+    )
+    .await;
+    assert!(got.is_ok(), "message should arrive within 5 s");
+}
+
+/// The desktop app calls these from its UI thread, which has no Tokio runtime.
+#[tokio::test(flavor = "multi_thread")]
+async fn contact_added_and_message_sent_from_a_plain_thread() {
+    let (sa, sb) = (rand::random::<[u8; 32]>(), rand::random::<[u8; 32]>());
+    let a = start(sa, mem_store()).await;
+    let mut b = start(sb, mem_store()).await;
+    let (ka, kb) = (a.key(), b.key());
+    add(&a.store, kb);
+    add(&b.store, ka);
+    let id = std::thread::scope(|s| {
+        s.spawn(|| {
+            a.m.add_contact_runtime(kb);
+            b.m.add_contact_runtime(ka);
+            send(&a, kb, "from the ui thread")
+        })
+        .join()
+        .expect("plain thread panicked")
+    });
+    introduce(&a, &b).await;
+    wait_for(&mut b.rx, |ev| match ev {
+        UiEvent::Arrived { id: got, .. } if *got == id => Some(()),
+        _ => None,
+    })
+    .await;
+}

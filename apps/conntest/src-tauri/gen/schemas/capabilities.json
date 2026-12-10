@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Only what the connection test needs.","local":true,"windows":["main"],"permissions":["core:default","core:event:default","allow-get-my-code","allow-pair","allow-run-test"]}}

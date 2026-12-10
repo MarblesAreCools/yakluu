@@ -1,0 +1,653 @@
+//! Tauri commands. The logic lives in `*_impl` functions that take `&AppCore`,
+//! so it can be tested without a window.
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use serde::Serialize;
+use tauri::State;
+use yakluu_core::apply::{
+    local_delete, local_edit, local_pin, local_react, local_send, set_my_profile_and_broadcast,
+    MAX_NAME,
+};
+use yakluu_core::avatar::{validate_avatar, AvatarError};
+use yakluu_core::{new_id, now_ms, Contact, Event, EventBody, MsgId, Profile};
+use yakluu_net::{safety_number, ContactCode};
+
+use crate::core::{message_view, AppCore, ContactView, MeView, MessageView};
+
+#[derive(Serialize, Clone, Debug)]
+pub struct InitialState {
+    pub me: Option<MeView>,
+    pub contacts: Vec<ContactView>,
+    pub first_run: bool,
+    pub warning: Option<String>,
+    pub startup_error: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Added {
+    pub safety_number: String,
+    pub contact: ContactView,
+}
+
+pub const PAGE: usize = 50;
+
+fn key_from_hex(s: &str) -> Result<[u8; 32], String> {
+    hex::decode(s)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| "Unknown contact.".to_string())
+}
+
+fn id_from_hex(s: &str) -> Result<MsgId, String> {
+    hex::decode(s)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| "That message no longer exists.".to_string())
+}
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+pub fn get_state_impl(core: &AppCore) -> InitialState {
+    let (me, contacts) = match core.running() {
+        Ok(r) => (
+            r.me().ok(),
+            r.store
+                .contacts()
+                .unwrap_or_default()
+                .iter()
+                .map(|c| r.contact_view(c))
+                .collect(),
+        ),
+        Err(_) => (None, Vec::new()),
+    };
+    InitialState {
+        me,
+        contacts,
+        first_run: core.first_run(),
+        warning: core.warning.clone(),
+        startup_error: core.startup_error.clone(),
+    }
+}
+
+pub fn add_contact_impl(
+    core: &AppCore,
+    code: &str,
+    nickname: Option<String>,
+) -> Result<Added, String> {
+    let r = core.running()?;
+    let parsed = ContactCode::parse(code).map_err(err)?;
+    let key = parsed.key;
+    if key == r.node.public_key() {
+        return Err("That's your own code. Paste your partner's code.".into());
+    }
+    if r.store.contact(&key).map_err(err)?.is_some() {
+        return Err("You've already added this contact.".into());
+    }
+    let nickname = nickname
+        .map(|n| n.trim().chars().take(MAX_NAME).collect::<String>())
+        .filter(|n| !n.is_empty());
+    let contact = Contact {
+        key,
+        nickname,
+        name: None,
+        avatar: None,
+        added_at: now_ms(),
+    };
+    r.store.add_contact(&contact).map_err(err)?;
+    // Introduce ourselves: they learn our name and picture once connected.
+    let me = r.store.my_profile().map_err(err)?;
+    if !me.name.trim().is_empty() {
+        let now = now_ms();
+        r.store
+            .enqueue(
+                &key,
+                &Event {
+                    id: new_id(now),
+                    ts: now,
+                    body: EventBody::Profile {
+                        name: me.name.clone(),
+                        avatar: me.avatar.clone(),
+                    },
+                },
+            )
+            .map_err(err)?;
+    }
+    r.messenger.add_contact_runtime(key);
+    r.messenger.notify_outbox(&key);
+    Ok(Added {
+        safety_number: safety_number(&r.node.public_key(), &key),
+        contact: r.contact_view(&contact),
+    })
+}
+
+pub fn messages_impl(
+    core: &AppCore,
+    contact: &str,
+    before: Option<String>,
+) -> Result<Vec<MessageView>, String> {
+    let r = core.running()?;
+    let key = key_from_hex(contact)?;
+    let before = match before {
+        Some(id) => {
+            let id = id_from_hex(&id)?;
+            let m = r
+                .store
+                .message(&id)
+                .map_err(err)?
+                .ok_or("That message no longer exists.")?;
+            Some((m.ts, id))
+        }
+        None => None,
+    };
+    let list = r.store.messages(&key, PAGE, before).map_err(err)?;
+    Ok(list.iter().map(message_view).collect())
+}
+
+pub fn send_impl(
+    core: &AppCore,
+    contact: &str,
+    body: &str,
+    reply_to: Option<String>,
+) -> Result<MessageView, String> {
+    let r = core.running()?;
+    let key = key_from_hex(contact)?;
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("Message is empty.".into());
+    }
+    if r.store.contact(&key).map_err(err)?.is_none() {
+        return Err("Unknown contact.".into());
+    }
+    let reply_to = reply_to.map(|s| id_from_hex(&s)).transpose()?;
+    let m = local_send(&r.store, &key, body, reply_to).map_err(err)?;
+    r.messenger.notify_outbox(&key);
+    Ok(message_view(&m))
+}
+
+pub fn edit_impl(core: &AppCore, id: &str, body: &str) -> Result<MessageView, String> {
+    let r = core.running()?;
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("Message is empty.".into());
+    }
+    let m = local_edit(&r.store, &id_from_hex(id)?, body).map_err(err)?;
+    r.messenger.notify_outbox(&m.contact);
+    Ok(message_view(&m))
+}
+
+pub fn delete_impl(core: &AppCore, id: &str) -> Result<(), String> {
+    let r = core.running()?;
+    let contact = local_delete(&r.store, &id_from_hex(id)?).map_err(err)?;
+    r.messenger.notify_outbox(&contact);
+    Ok(())
+}
+
+pub fn react_impl(core: &AppCore, id: &str, emoji: &str, on: bool) -> Result<MessageView, String> {
+    let r = core.running()?;
+    let m = local_react(&r.store, &id_from_hex(id)?, emoji, on).map_err(err)?;
+    r.messenger.notify_outbox(&m.contact);
+    Ok(message_view(&m))
+}
+
+pub fn pin_impl(core: &AppCore, id: &str, pinned: bool) -> Result<MessageView, String> {
+    let r = core.running()?;
+    let m = local_pin(&r.store, &id_from_hex(id)?, pinned).map_err(err)?;
+    r.messenger.notify_outbox(&m.contact);
+    Ok(message_view(&m))
+}
+
+pub fn set_profile_impl(
+    core: &AppCore,
+    name: &str,
+    avatar_b64: Option<String>,
+) -> Result<MeView, String> {
+    let r = core.running()?;
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_NAME {
+        return Err("Your name must be 1 to 32 characters.".into());
+    }
+    let avatar = match avatar_b64 {
+        Some(s) => {
+            let bytes = B64
+                .decode(s.as_bytes())
+                .map_err(|_| AvatarError.to_string())?;
+            validate_avatar(&bytes).map_err(err)?;
+            Some(bytes)
+        }
+        None => None,
+    };
+    let profile = Profile {
+        name: name.to_string(),
+        avatar,
+    };
+    set_my_profile_and_broadcast(&r.store, &profile).map_err(err)?;
+    for c in r.store.contacts().map_err(err)? {
+        r.messenger.notify_outbox(&c.key);
+    }
+    r.me()
+}
+
+// ---- Tauri wrappers ------------------------------------------------------
+
+#[tauri::command]
+pub fn get_state(core: State<'_, AppCore>) -> InitialState {
+    get_state_impl(&core)
+}
+
+#[tauri::command]
+pub fn add_contact(
+    core: State<'_, AppCore>,
+    code: String,
+    nickname: Option<String>,
+) -> Result<Added, String> {
+    add_contact_impl(&core, &code, nickname)
+}
+
+#[tauri::command]
+pub fn messages(
+    core: State<'_, AppCore>,
+    contact: String,
+    before: Option<String>,
+) -> Result<Vec<MessageView>, String> {
+    messages_impl(&core, &contact, before)
+}
+
+#[tauri::command]
+pub fn send(
+    core: State<'_, AppCore>,
+    contact: String,
+    body: String,
+    reply_to: Option<String>,
+) -> Result<MessageView, String> {
+    send_impl(&core, &contact, &body, reply_to)
+}
+
+#[tauri::command]
+pub fn edit(core: State<'_, AppCore>, id: String, body: String) -> Result<MessageView, String> {
+    edit_impl(&core, &id, &body)
+}
+
+#[tauri::command]
+pub fn delete(core: State<'_, AppCore>, id: String) -> Result<(), String> {
+    delete_impl(&core, &id)
+}
+
+#[tauri::command]
+pub fn react(
+    core: State<'_, AppCore>,
+    id: String,
+    emoji: String,
+    on: bool,
+) -> Result<MessageView, String> {
+    react_impl(&core, &id, &emoji, on)
+}
+
+#[tauri::command]
+pub fn pin(core: State<'_, AppCore>, id: String, pinned: bool) -> Result<MessageView, String> {
+    pin_impl(&core, &id, pinned)
+}
+
+#[tauri::command]
+pub fn set_profile(
+    core: State<'_, AppCore>,
+    name: String,
+    avatar_b64: Option<String>,
+) -> Result<MeView, String> {
+    set_profile_impl(&core, &name, avatar_b64)
+}
+
+/// Which chat is on screen (none while a dialog covers it), for notifications.
+pub fn set_viewing_impl(core: &AppCore, contact: Option<String>) -> Result<(), String> {
+    let key = contact.as_deref().map(key_from_hex).transpose()?;
+    core.set_viewing(key);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_viewing(core: State<'_, AppCore>, contact: Option<String>) -> Result<(), String> {
+    set_viewing_impl(&core, contact)
+}
+
+#[tauri::command]
+pub fn dismiss_first_run(core: State<'_, AppCore>) -> Result<(), String> {
+    core.dismiss_first_run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yakluu_net::{identity::FailingStore, ContactCode, MemoryStore, NetMode};
+
+    async fn core_in(dir: &std::path::Path) -> AppCore {
+        let (core, _rx) = AppCore::start(
+            dir,
+            &MemoryStore::default(),
+            &MemoryStore::default(),
+            NetMode::LocalOnlyForTests,
+        )
+        .await;
+        assert_eq!(core.startup_error, None);
+        core
+    }
+
+    /// A real contact code: a node's public key.
+    async fn other_code() -> String {
+        let node = yakluu_net::Node::start(rand::random(), NetMode::LocalOnlyForTests)
+            .await
+            .unwrap();
+        ContactCode {
+            key: node.public_key(),
+        }
+        .encode()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn add_own_code_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let mine = get_state_impl(&core).me.unwrap().code;
+        let err = add_contact_impl(&core, &mine, None).unwrap_err();
+        assert_eq!(err, "That's your own code. Paste your partner's code.");
+    }
+
+    /// Tauri runs sync commands on the UI thread, which has no Tokio runtime.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn commands_work_from_the_ui_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let code = other_code().await;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let added = add_contact_impl(&core, &code, Some("Lucía".into())).unwrap();
+                let m = send_impl(&core, &added.contact.key, "hola", None).unwrap();
+                react_impl(&core, &m.id, "👍", true).unwrap();
+                pin_impl(&core, &m.id, true).unwrap();
+                edit_impl(&core, &m.id, "hola!").unwrap();
+                delete_impl(&core, &m.id).unwrap();
+                set_profile_impl(&core, "Marco", None).unwrap();
+                core.dismiss_first_run().unwrap();
+            })
+            .join()
+            .expect("a command panicked off the runtime");
+        });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn add_duplicate_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let code = other_code().await;
+        let added = add_contact_impl(&core, &code, Some("Lucía".into())).unwrap();
+        assert_eq!(added.safety_number.len(), 23);
+        assert_eq!(added.contact.name, "Lucía");
+        let err = add_contact_impl(&core, &code, None).unwrap_err();
+        assert_eq!(err, "You've already added this contact.");
+        assert_eq!(get_state_impl(&core).contacts.len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bad_code_uses_contact_error_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        assert!(add_contact_impl(&core, "hello", None).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_empty_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let c = add_contact_impl(&core, &other_code().await, None)
+            .unwrap()
+            .contact;
+        assert_eq!(
+            send_impl(&core, &c.key, "   \n ", None).unwrap_err(),
+            "Message is empty."
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn name_length_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let msg = "Your name must be 1 to 32 characters.";
+        assert_eq!(set_profile_impl(&core, "  ", None).unwrap_err(), msg);
+        assert_eq!(
+            set_profile_impl(&core, &"a".repeat(33), None).unwrap_err(),
+            msg
+        );
+        let me = set_profile_impl(&core, &"ñ".repeat(32), None).unwrap();
+        assert_eq!(me.name, "ñ".repeat(32));
+        assert_eq!(get_state_impl(&core).me.unwrap().name, "ñ".repeat(32));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bad_avatar_rejected_with_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let err = set_profile_impl(&core, "Me", Some("aGVsbG8=".into())).unwrap_err();
+        assert_eq!(err, "Profile pictures must be an image under 300 KB.");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn missing_identity_is_not_called_a_missing_database_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_keys = MemoryStore::default();
+        drop(core_in_with(dir.path(), &db_keys, &MemoryStore::default()).await);
+        // The database key survives; the identity entry is gone.
+        let (core, _) = AppCore::start(
+            dir.path(),
+            &db_keys,
+            &MemoryStore::default(),
+            NetMode::LocalOnlyForTests,
+        )
+        .await;
+        let err = core.startup_error.unwrap();
+        assert!(err.contains("identity"), "{err}");
+        assert!(!err.contains("database"), "{err}");
+    }
+
+    async fn core_in_with(dir: &std::path::Path, db: &MemoryStore, id: &MemoryStore) -> AppCore {
+        let (core, _rx) = AppCore::start(dir, db, id, NetMode::LocalOnlyForTests).await;
+        assert_eq!(core.startup_error, None);
+        core.shutdown().await;
+        core
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn viewing_is_remembered_for_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let code = other_code().await;
+        let added = add_contact_impl(&core, &code, None).unwrap();
+        set_viewing_impl(&core, Some(added.contact.key.clone())).unwrap();
+        assert!(core.viewing().is_some());
+        set_viewing_impl(&core, None).unwrap();
+        assert!(core.viewing().is_none());
+        assert!(set_viewing_impl(&core, Some("zz".into())).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn startup_error_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(crate::core::DB_FILE);
+        std::fs::write(&db, b"existing encrypted data").unwrap();
+        let (core, rx) = AppCore::start(
+            dir.path(),
+            &FailingStore,
+            &MemoryStore::default(),
+            NetMode::LocalOnlyForTests,
+        )
+        .await;
+        assert!(rx.is_none());
+        assert!(core.startup_error.as_deref().unwrap().contains("keychain"));
+        assert_eq!(std::fs::read(&db).unwrap(), b"existing encrypted data");
+        let state = get_state_impl(&core);
+        assert!(state.startup_error.is_some());
+        assert!(send_impl(&core, &"00".repeat(32), "hi", None).is_err());
+
+        // A key that's simply missing for an existing database is also an error, not a reset.
+        let (core, _) = AppCore::start(
+            dir.path(),
+            &MemoryStore::default(),
+            &MemoryStore::default(),
+            NetMode::LocalOnlyForTests,
+        )
+        .await;
+        assert!(core.startup_error.is_some());
+        assert_eq!(std::fs::read(&db).unwrap(), b"existing encrypted data");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_then_messages_lists_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let c = add_contact_impl(&core, &other_code().await, None)
+            .unwrap()
+            .contact;
+        let sent = send_impl(&core, &c.key, "  hola <b>x</b>  ", None).unwrap();
+        assert_eq!(sent.body, "hola <b>x</b>");
+        assert!(sent.from_me);
+        let list = messages_impl(&core, &c.key, None).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, sent.id);
+        assert_eq!(get_state_impl(&core).contacts[0].kept, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn messages_pages_by_fifty() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let c = add_contact_impl(&core, &other_code().await, None)
+            .unwrap()
+            .contact;
+        for i in 0..60 {
+            send_impl(&core, &c.key, &format!("m{i}"), None).unwrap();
+        }
+        let page = messages_impl(&core, &c.key, None).unwrap();
+        assert_eq!(page.len(), PAGE);
+        assert_eq!(page.last().unwrap().body, "m59");
+        let older = messages_impl(&core, &c.key, Some(page[0].id.clone())).unwrap();
+        assert_eq!(older.len(), 10);
+        assert_eq!(older[0].body, "m0");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_run_flag_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        assert!(get_state_impl(&core).first_run);
+        core.dismiss_first_run().unwrap();
+        assert!(!get_state_impl(&core).first_run);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cold_start_then_restart_keeps_identity_and_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db_keys, id_keys) = (MemoryStore::default(), MemoryStore::default());
+        let start = || AppCore::start(dir.path(), &db_keys, &id_keys, NetMode::LocalOnlyForTests);
+
+        // Cold start: nothing on disk yet.
+        assert!(!dir.path().join(crate::core::DB_FILE).exists());
+        let (core, rx) = start().await;
+        assert!(rx.is_some() && core.startup_error.is_none());
+        let first = get_state_impl(&core);
+        assert!(first.first_run);
+        let c = add_contact_impl(&core, &other_code().await, Some("Lucía".into()))
+            .unwrap()
+            .contact;
+        set_profile_impl(&core, "Marco", None).unwrap();
+        let sent = send_impl(&core, &c.key, "te quiero", None).unwrap();
+        core.dismiss_first_run().unwrap();
+        core.shutdown().await;
+        drop(core);
+
+        // Restart: same code, contact, name and message; How it works stays dismissed.
+        let (core, _rx) = start().await;
+        assert_eq!(core.startup_error, None);
+        let again = get_state_impl(&core);
+        assert_eq!(
+            again.me.as_ref().unwrap().code,
+            first.me.as_ref().unwrap().code
+        );
+        assert_eq!(again.me.unwrap().name, "Marco");
+        assert!(!again.first_run);
+        assert_eq!(again.contacts.len(), 1);
+        assert_eq!(again.contacts[0].name, "Lucía");
+        let list = messages_impl(&core, &c.key, None).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, sent.id);
+        assert_eq!(list[0].status, yakluu_core::MessageStatus::Waiting);
+        core.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ui_json_matches_frontend_types() {
+        use crate::core::UiEventView;
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let c = add_contact_impl(&core, &other_code().await, None)
+            .unwrap()
+            .contact;
+        let m = send_impl(&core, &c.key, "hi", None).unwrap();
+        let keys = |v: serde_json::Value| {
+            let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+            k.sort();
+            k
+        };
+        // These key lists mirror src/lib/types.ts and tests/mock-backend.js.
+        assert_eq!(
+            keys(serde_json::to_value(&m).unwrap()),
+            [
+                "body",
+                "contact",
+                "edited",
+                "from_me",
+                "id",
+                "pinned",
+                "reactions",
+                "reply_to",
+                "status",
+                "ts"
+            ]
+        );
+        assert_eq!(
+            keys(serde_json::to_value(&c).unwrap()),
+            [
+                "avatar_b64",
+                "code",
+                "kept",
+                "key",
+                "name",
+                "safety_number",
+                "state"
+            ]
+        );
+        assert_eq!(
+            keys(serde_json::to_value(get_state_impl(&core)).unwrap()),
+            ["contacts", "first_run", "me", "startup_error", "warning"]
+        );
+        let ev = serde_json::to_value(UiEventView::MessageRemoved {
+            contact: "a".into(),
+            id: "b".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            ev,
+            serde_json::json!({"type": "message_removed", "contact": "a", "id": "b"})
+        );
+        let ev = serde_json::to_value(UiEventView::Connection {
+            contact: "a".into(),
+            state: yakluu_core::messenger::ConnState::Relay,
+        })
+        .unwrap();
+        assert_eq!(
+            ev,
+            serde_json::json!({"type": "connection", "contact": "a", "state": "relay"})
+        );
+        let ev = serde_json::to_value(UiEventView::Message { message: m }).unwrap();
+        assert_eq!(ev["type"], "message");
+        assert_eq!(ev["message"]["status"], "waiting");
+    }
+}

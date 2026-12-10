@@ -1,0 +1,145 @@
+# YaKluu
+
+A private chat and calling app for Mac and Windows. Messages go straight from one
+computer to the other, encrypted end to end, with no server in between.
+
+This repo has two apps:
+
+- **YaKluu** (stage 1): encrypted direct messages with names, profile pictures,
+  replies, reactions, pins, and edits. Calls, screen share, and photos come in later stages.
+- **YaKluu Connection Test** (stage 0): a tiny app that checks whether your two
+  computers can connect directly.
+
+Design: [`docs/superpowers/specs/2026-12-08-private-chat-design.md`](docs/superpowers/specs/2026-12-08-private-chat-design.md).
+
+## YaKluu app
+
+### Install
+
+On GitHub, open **Actions**, click the latest successful **build** run, and download
+the file for your computer under **Artifacts**:
+
+- Mac: `yakluu-macos` (contains a `.dmg`)
+- Windows: `yakluu-windows` (contains a `.msi` and a `-setup.exe`; either works)
+
+The first launch shows the same one-time security warning as the connection test.
+See [First launch](#first-launch) below. On a Mac, YaKluu also asks once for
+keychain access: choose **Always Allow**. That's where it keeps the key that
+unlocks your messages.
+
+### Add each other
+
+1. Open YaKluu. Read **How YaKluu works** and press **Got it**. You can open it
+   again any time from ⚙ Settings.
+2. In ⚙ Settings, set your name and, if you want, a profile picture.
+3. Press **＋** next to "Direct messages". Press **Copy my code** and send the code
+   to each other any way you like (the codes aren't secret).
+4. Paste their code, give them a nickname if you want, and press **Add**.
+5. Compare the four groups of safety numbers out loud, for example on a phone call.
+   If they match on both screens, press **They match**.
+
+### What you'll see
+
+- **DIRECT** (green): your computers are talking straight to each other.
+- **RELAY** (amber): you're connected through the free backup relay. It's slower, and
+  later calls are limited to 720p, but messages are still end-to-end encrypted. A
+  green "Direct connection restored" note pops up when the direct path comes back.
+- **OFFLINE**: the other computer is off. Messages show **⏳ waiting** and are sent
+  as soon as you're both online, even if you restart the app in between. They
+  change to **✓✓ delivered** when they arrive.
+- **N / 1000 messages kept**: each chat keeps its latest 1000 messages, and older
+  ones are deleted from both computers. 📌 Pinned messages are always kept and don't count.
+
+Closing the window keeps YaKluu running in the tray (menu bar on Mac), so messages
+keep arriving. To quit for real, use **Quit YaKluu** in the tray menu. YaKluu
+starts when you log in; you can turn that off in your system's login items.
+
+## Connection test
+
+### What the test does
+
+You each open the app and swap codes. The app connects your two computers and
+measures three things: whether the connection is **direct** or has to go through
+the backup **relay**, the delay between you, and your upload and download speed.
+It takes under a minute.
+
+### Download
+
+On GitHub, open **Actions**, click the latest successful **build** run, and
+download the file for your computer under **Artifacts**:
+
+- Mac: `yakluu-conntest-macos` (contains a `.dmg`)
+- Windows: `yakluu-conntest-windows` (contains a `.msi` and a `-setup.exe`; either works)
+
+### First launch
+
+The app isn't signed by Apple or Microsoft (that costs money), so each computer
+warns you once.
+
+**Mac:** open the `.dmg` and drag the app into Applications. Try to open it; macOS
+will block it. Go to **System Settings → Privacy & Security**, scroll down, and click
+**Open Anyway**.
+
+**Windows:** run the installer. If a blue "Windows protected your PC" box appears,
+click **More info → Run anyway**.
+
+### Running the test
+
+1. Both of you open **YaKluu Connection Test**.
+2. Copy your code and send it to each other. Any messenger is fine, because the
+   codes aren't secret.
+3. Paste your partner's code and press **Pair**.
+4. Read the four groups of numbers out loud to each other (on a call, for example).
+   They should match. If they don't, re-copy the codes.
+5. One of you presses **Start test**. The other just leaves the app open.
+6. Screenshot the result and share it.
+
+### What the results mean
+
+- **Direct connection ✓ Calls and screen share can run at full 1080p60.**
+  Your computers can talk straight to each other.
+- **Connected through the backup relay. Messages will work, but calls are limited to 720p.**
+  Your internet providers block direct connections, so traffic goes through a free
+  relay. The relay can't read anything; it's just slower.
+- **Partly direct. Run the test again in a minute.**
+  The connection was still upgrading. Try again.
+
+If it says it couldn't reach your partner, make sure both apps are open and paired
+with each other's codes.
+
+## For developers
+
+```bash
+cargo test --workspace                            # Rust tests
+cd apps/yakluu && npm ci && npm run tauri dev     # run YaKluu
+cd apps/yakluu && npm run build && npx playwright test   # UI tests (screenshots in test-results/)
+cd apps/conntest && npm ci && npm run tauri dev   # run the connection test
+```
+
+Linux needs `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev` to build.
+
+## Code signing policy
+
+Windows releases will be signed for free by [SignPath.io](https://about.signpath.io),
+with a certificate from the [SignPath Foundation](https://signpath.org).
+
+- Every signed file is built by GitHub Actions from this repository's source code.
+  Nothing built on a personal computer is ever signed.
+- Committers and reviewers: [MarblesAreCools](https://github.com/MarblesAreCools)
+- Approvers: [MarblesAreCools](https://github.com/MarblesAreCools)
+- Each release is approved by hand before it's signed.
+- All team members use two-factor authentication on GitHub and SignPath.
+
+## Privacy
+
+YaKluu doesn't collect, send or store any data about you, except what you choose
+to send to your own contacts. There are no accounts, no analytics and no YaKluu
+servers. Messages go straight from your computer to your contact's computer,
+end-to-end encrypted. If a direct connection isn't possible, they pass through a
+free public relay run by [n0](https://n0.computer), which can see that two
+computers are connected but can't read anything. Your messages are stored only on
+your own computer, encrypted, with the key kept in your system keychain.
+
+## License
+
+[MIT](LICENSE)
