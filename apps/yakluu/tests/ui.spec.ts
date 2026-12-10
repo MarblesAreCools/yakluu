@@ -547,6 +547,10 @@ test("menu_closes_when_message_removed", async ({ page }) => {
   await page.evaluate(([contact, id]) => (window as any).__mock.emit("ui-event", { type: "message_removed", contact, id }), [SOFIA_KEY, id]);
   await expect(page.getByRole("menu")).toBeHidden();
   expect(errors).toEqual([]);
+  // Typing anywhere still works afterwards.
+  await page.locator(".head").click();
+  await page.keyboard.type("hi");
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("hi");
 });
 
 test("no_browser_menu_outside_text", async ({ page }) => {
@@ -598,4 +602,28 @@ test("confirm_keeps_focus_after_menu", async ({ page }) => {
   await expect(dialog).toBeHidden();
   await expect(m).toHaveCount(1);
   await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("half typed");
+});
+
+test("space_still_presses_buttons", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Settings" }).focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
+});
+
+test("menu_survives_incoming_message", async ({ page }) => {
+  await withSofia(page);
+  for (let i = 0; i < 30; i++) await page.evaluate(([k, i]) => (window as any).__mock.receive(k, "line " + i), [SOFIA_KEY, i]);
+  await page.locator(".msg", { hasText: "line 29" }).click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.evaluate((k) => (window as any).__mock.receive(k, "new one"), SOFIA_KEY);
+  await expect(page.locator(".msg", { hasText: "new one" })).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("menu")).toBeVisible();
+  // A real scroll by the user still closes it.
+  await page.locator(".msgs").hover();
+  await page.mouse.wheel(0, -400);
+  await expect(page.getByRole("menu")).toBeHidden();
 });

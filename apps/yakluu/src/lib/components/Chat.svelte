@@ -41,6 +41,11 @@
   // The menu always shows the message as it is now, and closes if it's gone.
   const menuMsg = $derived(menu ? byId.get(menu.id) ?? null : null);
   const confirmMsg = $derived(confirming ? byId.get(confirming.id) ?? null : null);
+  // If the message goes away (deleted by them, or trimmed), forget the menu or confirm too.
+  $effect(() => {
+    if (menu && !menuMsg) menu = null;
+    if (confirming && !confirmMsg) confirming = null;
+  });
   const showRelay = $derived(contact.state === "relay" && !app.relayDismissed[contact.key]);
   const length = $derived([...text].length);
 
@@ -98,7 +103,6 @@
   });
 
   async function onscroll() {
-    menu = null;
     atBottom = nearBottom();
     if (atBottom) pill = false;
     // Near the top: quietly load older messages and keep the view where it was.
@@ -153,6 +157,8 @@
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
     if (app.modal || menu || confirming || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    // Space presses whatever button has focus; it never starts a message.
+    if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
     if (t?.closest("input, textarea, select, [contenteditable]")) return;
     // Focus moves before the browser inserts the character, so it lands in the box.
@@ -277,7 +283,7 @@
   {/if}
 
   <div class="msgwrap">
-    <div class="msgs" bind:this={list} {onscroll} role="list">
+    <div class="msgs" bind:this={list} {onscroll} onwheel={() => (menu = null)} role="list">
       {#if msgs.length === 0}
         <div class="empty" in:fly={{ y: 8, duration: d(220) }}>
           <Avatar name={contact.name} src={contact.avatar_b64} size={64} />
