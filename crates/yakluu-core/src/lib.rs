@@ -2,6 +2,7 @@
 
 pub mod apply;
 pub mod avatar;
+pub mod media;
 pub mod messenger;
 pub mod model;
 pub mod store;
