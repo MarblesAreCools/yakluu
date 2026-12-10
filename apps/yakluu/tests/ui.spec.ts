@@ -184,10 +184,10 @@ test("react_pin_reply_flow", async ({ page }) => {
   const theirs = page.locator(".msg", { hasText: "flight lands" });
   await theirs.hover();
   await theirs.getByTitle("Add reaction").click();
-  await theirs.getByTitle("React ❤️").click();
+  await page.getByRole("menu").getByTitle("React ❤️").click();
   await expect(theirs.locator(".react")).toHaveText("❤️ 1");
-  await theirs.hover();
-  await theirs.getByTitle("Pin").click();
+  await theirs.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Pin message" }).click();
   await expect(theirs).toContainText("📌 pinned");
   await expect(page.locator(".pinbar")).toContainText("flight lands 7:40am");
   await theirs.hover();
@@ -375,8 +375,14 @@ test("delete_own_message_asks_then_removes", async ({ page }) => {
   await sendText(page, "delete me");
   const m = page.locator(".msg", { hasText: "delete me" });
   await m.hover();
-  await m.getByTitle("Delete").click();
-  await m.getByRole("button", { name: "Delete?" }).click();
+  await m.getByTitle("More").click();
+  await page.getByRole("menuitem", { name: "Delete message" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this message?" });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(m).toHaveCount(1);
+  await m.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete message" }).click();
+  await confirm.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(m).toHaveCount(0);
   await expect(page.getByText("412 / 1000 messages kept")).toBeVisible();
 });
@@ -475,4 +481,82 @@ test("type_anywhere_skips_dialogs", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(dlg).toBeHidden();
   await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
+});
+
+test("right_click_menu_actions", async ({ page }) => {
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.receive(k, "dinner at 8?"), SOFIA_KEY);
+  const theirs = page.locator(".msg", { hasText: "dinner at 8?" });
+  await theirs.click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  for (const name of ["Reply", "Pin message", "Copy text"])
+    await expect(menu.getByRole("menuitem", { name })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Edit message" })).toHaveCount(0);
+  await expect(menu.getByRole("menuitem", { name: "Delete message" })).toHaveCount(0);
+  await shot(page, "message_menu");
+  await menu.getByTitle("React ❤️").click();
+  await expect(menu).toBeHidden();
+  await expect(theirs.locator(".react")).toHaveText("❤️ 1");
+
+  await sendText(page, "yes!");
+  const mine = page.locator(".msg", { hasText: "yes!" });
+  await mine.click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Edit message" })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Delete message" }).click();
+  await page.getByRole("dialog", { name: "Delete this message?" }).getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(mine).toHaveCount(0);
+  expect(await calls(page, "delete")).toHaveLength(1);
+});
+
+test("menu_keyboard_and_escape", async ({ page }) => {
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.receive(k, "keyboard user"), SOFIA_KEY);
+  const m = page.locator(".msg", { hasText: "keyboard user" });
+  await m.hover();
+  const more = m.getByTitle("More");
+  await more.click();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: "Reply" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toBeHidden();
+  await expect(more).toBeFocused();
+});
+
+test("menu_stays_inside_window", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 520 });
+  await withSofia(page);
+  await sendText(page, "edge case");
+  const m = page.locator(".msg", { hasText: "edge case" });
+  const b = (await m.locator(".bub").boundingBox())!;
+  await page.mouse.click(b.x + b.width - 2, b.y + b.height - 2, { button: "right" });
+  const r = (await page.getByRole("menu").boundingBox())!;
+  expect(r.x).toBeGreaterThanOrEqual(0);
+  expect(r.y).toBeGreaterThanOrEqual(0);
+  expect(r.x + r.width).toBeLessThanOrEqual(760);
+  expect(r.y + r.height).toBeLessThanOrEqual(520);
+});
+
+test("menu_closes_when_message_removed", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await withSofia(page);
+  const id = await page.evaluate((k) => (window as any).__mock.receive(k, "soon gone"), SOFIA_KEY);
+  await page.locator(".msg", { hasText: "soon gone" }).click({ button: "right" });
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.evaluate(([contact, id]) => (window as any).__mock.emit("ui-event", { type: "message_removed", contact, id }), [SOFIA_KEY, id]);
+  await expect(page.getByRole("menu")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test("no_browser_menu_outside_text", async ({ page }) => {
+  await withSofia(page);
+  const prevented = (sel: string) =>
+    page.locator(sel).first().evaluate((el) => {
+      const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+  expect(await prevented(".side")).toBe(true);
+  expect(await prevented("textarea")).toBe(false);
 });

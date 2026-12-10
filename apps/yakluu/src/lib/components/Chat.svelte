@@ -7,7 +7,9 @@
   import type { ContactView, MessageView } from "../types";
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
+  import ConfirmDelete from "./ConfirmDelete.svelte";
   import Message from "./Message.svelte";
+  import MessageMenu from "./MessageMenu.svelte";
 
   let { contact }: { contact: ContactView } = $props();
 
@@ -28,12 +30,17 @@
   let list: HTMLDivElement | undefined = $state();
   let box: HTMLTextAreaElement | undefined = $state();
   let pill = $state(false);
+  let menu = $state<{ id: string; x: number; y: number } | null>(null);
+  let confirming = $state<MessageView | null>(null);
   let loadingOlder = false;
   let atBottom = true;
 
   const msgs = $derived(app.messages[contact.key] ?? []);
   const pinned = $derived(msgs.filter((m) => m.pinned));
   const byId = $derived(new Map(msgs.map((m) => [m.id, m])));
+  // The menu always shows the message as it is now, and closes if it's gone.
+  const menuMsg = $derived(menu ? byId.get(menu.id) ?? null : null);
+  const confirmMsg = $derived(confirming ? byId.get(confirming.id) ?? null : null);
   const showRelay = $derived(contact.state === "relay" && !app.relayDismissed[contact.key]);
   const length = $derived([...text].length);
 
@@ -91,6 +98,7 @@
   });
 
   async function onscroll() {
+    menu = null;
     atBottom = nearBottom();
     if (atBottom) pill = false;
     // Near the top: quietly load older messages and keep the view where it was.
@@ -144,7 +152,7 @@
 
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || menu || confirming || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest("input, textarea, select, [contenteditable]")) return;
     // Focus moves before the browser inserts the character, so it lands in the box.
@@ -193,6 +201,21 @@
     });
   }
 
+  function reply(m: MessageView) {
+    replyTo = m;
+    editing = null;
+    box?.focus();
+  }
+
+  async function copy(m: MessageView) {
+    try {
+      await navigator.clipboard.writeText(m.body);
+      app.showToast("Copied");
+    } catch {
+      error = "Couldn't copy. Select the text and copy it yourself.";
+    }
+  }
+
   async function remove(m: MessageView) {
     await act(async () => {
       await api.delete(m.id);
@@ -206,6 +229,21 @@
 </script>
 
 <svelte:window onkeydown={typeAnywhere} />
+
+{#if menu && menuMsg}
+  {@const m = menuMsg}
+  {#key menu}
+  <MessageMenu {m} x={menu.x} y={menu.y} onclose={() => (menu = null)}
+    onreply={() => reply(m)} onedit={() => startEdit(m)} onpin={() => act(() => api.pin(m.id, !m.pinned))}
+    oncopy={() => copy(m)} ondelete={() => (confirming = m)}
+    onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))} />
+  {/key}
+{/if}
+{#if confirming && confirmMsg}
+  {@const m = confirmMsg}
+  <ConfirmDelete body={m.body} oncancel={() => (confirming = null)}
+    onconfirm={() => { remove(m); confirming = null; }} />
+{/if}
 
 <section class="main">
   <header class="head">
@@ -256,11 +294,9 @@
           name={contact.name}
           avatar={contact.avatar_b64}
           replyText={snippet(m.reply_to)}
-          onreply={() => { replyTo = m; editing = null; box?.focus(); }}
-          onedit={() => startEdit(m)}
-          ondelete={() => remove(m)}
+          onreply={() => reply(m)}
           onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
-          onpin={() => act(() => api.pin(m.id, !m.pinned))}
+          onmenu={(x, y) => (menu = { id: m.id, x, y })}
         />
       {/each}
     </div>

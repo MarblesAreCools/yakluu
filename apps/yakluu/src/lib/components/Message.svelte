@@ -5,16 +5,13 @@
   import Avatar from "./Avatar.svelte";
 
   let {
-    m, name, avatar, replyText, onreply, onedit, ondelete, onreact, onpin,
+    m, name, avatar, replyText, onreply, onreact, onmenu,
   }: {
     m: MessageView; name: string; avatar: string | null; replyText: string | null;
-    onreply: () => void; onedit: () => void; ondelete: () => void;
-    onreact: (emoji: string, on: boolean) => void; onpin: () => void;
+    onreply: () => void; onreact: (emoji: string, on: boolean) => void;
+    /** Opens the message menu at a point on screen. */
+    onmenu: (x: number, y: number) => void;
   } = $props();
-
-  const QUICK = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
-  let confirmDelete = $state(false);
-  let picking = $state(false);
 
   const groups = $derived.by(() => {
     const map = new Map<string, { emoji: string; count: number; mine: boolean }>();
@@ -28,16 +25,21 @@
   });
   const time = $derived(new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
   const full = $derived(new Date(m.ts).toLocaleString());
-  const mineReacted = (e: string) => m.reactions.some((r) => r.emoji === e && r.mine);
 
-  function reset() {
-    confirmDelete = false;
-    picking = false;
+  function contextmenu(e: MouseEvent) {
+    e.preventDefault();
+    onmenu(e.clientX, e.clientY);
+  }
+
+  /** Opens the menu just under a toolbar button. */
+  function fromButton(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    onmenu(r.left, r.bottom + 4);
   }
 </script>
 
 <div class="msg" class:mine={m.from_me} in:fly={{ y: 12, duration: d(180) }} out:slide={{ duration: d(180) }}
-  onmouseleave={reset} role="listitem">
+  oncontextmenu={contextmenu} role="listitem">
   {#if !m.from_me}<Avatar {name} src={avatar} size={30} />{/if}
   <div class="col">
     <div class="bub" class:pinned={m.pinned}>
@@ -69,29 +71,14 @@
   </div>
   <!-- Sits beside the bubble in space the message reserves, so it never covers another message. -->
   <div class="actions">
-    {#if picking}
-      {#each QUICK as e, i}
-        <button title="React {e}" class:on={mineReacted(e)} in:scale={{ start: 0.5, duration: d(120), delay: d(i * 20) }}
-          onclick={() => { onreact(e, !mineReacted(e)); picking = false; }}>{e}</button>
-      {/each}
-    {:else}
-      <button title="Add reaction" onclick={() => (picking = true)}>😊</button>
-      <button title="Reply" onclick={onreply}>↪</button>
-      <button title={m.pinned ? "Unpin" : "Pin"} onclick={onpin}>📌</button>
-      {#if m.from_me}
-        <button title="Edit" onclick={onedit}>✎</button>
-        {#if confirmDelete}
-          <button class="danger" in:scale={{ start: 0.8, duration: d(120) }} onclick={ondelete}>Delete?</button>
-        {:else}
-          <button title="Delete" onclick={() => (confirmDelete = true)}>🗑</button>
-        {/if}
-      {/if}
-    {/if}
+    <button title="Add reaction" aria-label="Add reaction" onclick={fromButton}>😊</button>
+    <button title="Reply" aria-label="Reply" onclick={onreply}>↪</button>
+    <button title="More" aria-label="More" aria-haspopup="menu" onclick={fromButton}>⋯</button>
   </div>
 </div>
 
 <style>
-  .msg { --bar: 190px; display: flex; gap: 10px; max-width: min(75%, calc(100% - var(--bar))); position: relative;
+  .msg { --bar: 120px; display: flex; gap: 10px; max-width: min(75%, calc(100% - var(--bar))); position: relative;
     padding: 2px 4px; border-radius: 10px; transition: background-color 120ms ease; align-self: flex-start; flex: none; }
   .msg:hover { background: rgba(255, 255, 255, 0.025); }
   .msg.mine { align-self: flex-end; flex-direction: row-reverse; }
@@ -119,8 +106,7 @@
   .msg:not(.mine) .actions { left: calc(100% + 6px); }
   .mine .actions { right: calc(100% + 6px); }
   .msg:hover .actions, .msg:focus-within .actions { opacity: 1; pointer-events: auto; transform: none; }
-  .actions button { background: none; border: 0; border-radius: 6px; padding: 2px 6px; font-size: 13px; transition: background-color 120ms ease, transform 120ms ease; }
-  .actions button:hover, .actions button.on { background: var(--panel2); }
+  .actions button { background: none; border: 0; border-radius: 6px; padding: 4px 8px; font-size: 15px; min-width: 30px; transition: background-color 120ms ease, transform 120ms ease; }
+  .actions button:hover { background: var(--panel2); }
   .actions button:active { transform: scale(0.9); }
-  .actions .danger { color: var(--bad); font-weight: 600; }
 </style>

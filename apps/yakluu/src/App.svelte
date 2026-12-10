@@ -17,12 +17,17 @@
     api.setViewing(on).catch(() => {});
   });
 
+  // No Reload/Inspect menu on right-click; text fields keep copy and paste.
+  function noBrowserMenu(e: MouseEvent) {
+    if (!(e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable]")) e.preventDefault();
+  }
+
   onMount(() => {
     app.init();
   });
 </script>
 
-<svelte:window onfocus={() => app.setFocused(true)} onblur={() => app.setFocused(false)} />
+<svelte:window onfocus={() => app.setFocused(true)} onblur={() => app.setFocused(false)} oncontextmenu={noBrowserMenu} />
 
 {#if !app.loaded}
   <div class="boot"></div>
