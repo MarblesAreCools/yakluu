@@ -627,3 +627,62 @@ test("menu_survives_incoming_message", async ({ page }) => {
   await page.mouse.wheel(0, -400);
   await expect(page.getByRole("menu")).toBeHidden();
 });
+
+/** 120 messages from Sofía where #3 (far back, not loaded) and #110 are pinned, #3 pinned last. */
+async function withOldPins(page: Page) {
+  const msgs = history(SOFIA_KEY, 120);
+  Object.assign(msgs[3], { pinned: true, pin_ts: 2, body: "the old pin" });
+  Object.assign(msgs[110], { pinned: true, pin_ts: 1, body: "the recent pin" });
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: msgs } });
+  return msgs;
+}
+
+test("pins_panel_lists_old_pins", async ({ page }) => {
+  await withOldPins(page);
+  await expect(page.locator(".msg", { hasText: "the old pin" })).toHaveCount(0); // not loaded
+  const button = page.getByRole("button", { name: /Pinned messages/ });
+  await expect(button).toContainText("2");
+  await expect(page.locator(".pinbar")).toContainText("the old pin");
+  await button.click();
+  const panel = page.getByRole("dialog", { name: "Pinned messages" });
+  await expect(panel.locator(".pin")).toHaveText([/the old pin/, /the recent pin/]);
+  await shot(page, "pins_panel");
+  await panel.locator(".pin", { hasText: "the recent pin" }).getByRole("button", { name: "Unpin" }).click();
+  await expect(panel.locator(".pin")).toHaveCount(1);
+  await expect(button).toContainText("1");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(button).toBeFocused();
+});
+
+test("pin_jump_loads_history", async ({ page }) => {
+  await withOldPins(page);
+  await page.locator(".pinbar").click();
+  const panel = page.getByRole("dialog", { name: "Pinned messages" });
+  await panel.locator(".pin", { hasText: "the old pin" }).click();
+  await expect(panel).toBeHidden();
+  const target = page.locator(".msg", { hasText: "the old pin" });
+  await expect(target).toBeInViewport();
+  await expect(target).toHaveClass(/flash/);
+});
+
+test("pins_update_live", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()] });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const id = await page.evaluate((k) => (window as any).__mock.receive(k, "pin me later"), SOFIA_KEY);
+  const button = page.getByRole("button", { name: /Pinned messages/ });
+  await button.click();
+  const panel = page.getByRole("dialog", { name: "Pinned messages" });
+  await expect(panel).toContainText("No pinned messages yet");
+  // She pins it while the panel is open.
+  await page.evaluate((id) => (window as any).__mock.update(id, { pinned: true, pin_ts: 5 }), id);
+  await expect(panel.locator(".pin")).toHaveText([/pin me later/]);
+  // She deletes it.
+  await page.evaluate(([contact, id]) => (window as any).__mock.emit("ui-event", { type: "message_removed", contact, id }), [SOFIA_KEY, id]);
+  await expect(panel.locator(".pin")).toHaveCount(0);
+  // Pablo's chat has its own (empty) pins.
+  await page.evaluate((id) => (window as any).__mock.update(id, { pinned: true }), id);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await expect(page.getByRole("button", { name: /Pinned messages/ })).not.toContainText(/\d/);
+});

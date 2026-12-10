@@ -89,7 +89,9 @@
       if (on) m.reactions.push({ emoji, mine: true });
       return structuredClone(m);
     },
-    pin: ({ id, pinned }) => structuredClone(Object.assign(find(id), { pinned })),
+    pin: ({ id, pinned }) => structuredClone(Object.assign(find(id), { pinned, pin_ts: Date.now() })),
+    pinned: ({ contact }) =>
+      structuredClone((messages[contact] || []).filter((m) => m.pinned).sort((a, b) => (b.pin_ts ?? 0) - (a.pin_ts ?? 0))),
     set_profile: ({ name, avatarB64 }) => {
       me.name = name.trim();
       me.avatar_b64 = avatarB64 ?? null;

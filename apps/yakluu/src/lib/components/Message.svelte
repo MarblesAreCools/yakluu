@@ -5,9 +5,11 @@
   import Avatar from "./Avatar.svelte";
 
   let {
-    m, name, avatar, replyText, onreply, onreact, onmenu,
+    m, name, avatar, replyText, onreply, onreact, onmenu, flash = false,
   }: {
     m: MessageView; name: string; avatar: string | null; replyText: string | null;
+    /** Briefly highlights the message, after jumping to it from the pins panel. */
+    flash?: boolean;
     onreply: () => void; onreact: (emoji: string, on: boolean) => void;
     /** Opens the message menu at a point on screen. */
     onmenu: (x: number, y: number) => void;
@@ -38,7 +40,7 @@
   }
 </script>
 
-<div class="msg" class:mine={m.from_me} in:fly={{ y: 12, duration: d(180) }} out:slide={{ duration: d(180) }}
+<div class="msg" class:mine={m.from_me} class:flash data-id={m.id} in:fly={{ y: 12, duration: d(180) }} out:slide={{ duration: d(180) }}
   oncontextmenu={contextmenu} role="listitem">
   {#if !m.from_me}<Avatar {name} src={avatar} size={30} />{/if}
   <div class="col">
@@ -78,6 +80,8 @@
 </div>
 
 <style>
+  .msg.flash .bub { animation: flash 1.6s ease-out; }
+  @keyframes flash { 0%, 30% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
   .msg { --bar: 120px; display: flex; gap: 10px; max-width: min(75%, calc(100% - var(--bar))); position: relative;
     padding: 2px 4px; border-radius: 10px; transition: background-color 120ms ease; align-self: flex-start; flex: none; }
   .msg:hover { background: rgba(255, 255, 255, 0.025); }

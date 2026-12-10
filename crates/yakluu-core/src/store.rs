@@ -204,7 +204,7 @@ impl Store {
         let mut out: Vec<Message> = rows
             .map(|j| serde_json::from_str(&j.map_err(io)?).map_err(io))
             .collect::<Result<_, _>>()?;
-        out.sort_by(|a, b| (b.pin_ts, b.ts, b.id).cmp(&(a.pin_ts, a.ts, a.id)));
+        out.sort_by_key(|m| std::cmp::Reverse((m.pin_ts, m.ts, m.id)));
         Ok(out)
     }
 

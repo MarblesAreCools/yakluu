@@ -17,6 +17,8 @@ class AppState {
   selected = $state<string | null>(null);
   messages = $state<Record<string, MessageView[]>>({});
   hasOlder = $state<Record<string, boolean>>({});
+  /** Every pinned message per chat, most recently pinned first (loaded on opening the chat). */
+  pins = $state<Record<string, MessageView[]>>({});
   unread = $state<Record<string, number>>({});
   /** Bumped when a message arrives in the open chat, so it can offer a "new message" jump. */
   arrivals = $state(0);
@@ -84,7 +86,38 @@ class AppState {
   async select(key: string) {
     this.selected = key;
     this.unread[key] = 0;
+    this.loadPins(key);
     await this.loadHistory(key);
+  }
+
+  loadPins(key: string) {
+    api.pinned(key).then(
+      (list) => (this.pins[key] = list),
+      () => {},
+    );
+  }
+
+  /** Keeps the pin list in step with a changed message. */
+  private trackPin(m: MessageView) {
+    const list = this.pins[m.contact];
+    if (!list) return;
+    const i = list.findIndex((x) => x.id === m.id);
+    if (m.pinned) {
+      if (i >= 0) list[i] = m;
+      else list.unshift(m);
+    } else if (i >= 0) {
+      list.splice(i, 1);
+    }
+  }
+
+  /** Pages back through history until message `id` is loaded. False if it isn't there. */
+  async jumpTo(key: string, id: string): Promise<boolean> {
+    for (let i = 0; i < 100; i++) {
+      if (this.messages[key]?.some((m) => m.id === id)) return true;
+      if (!this.hasOlder[key]) return false;
+      await this.loadOlder(key);
+    }
+    return false;
   }
 
   async loadOlder(key: string) {
@@ -104,6 +137,7 @@ class AppState {
 
   /** Adds or replaces a message. New, unpinned messages count toward the 1000 kept. */
   upsert(m: MessageView) {
+    this.trackPin(m);
     const list = (this.messages[m.contact] ??= []);
     const i = list.findIndex((x) => x.id === m.id);
     if (i >= 0) {
@@ -120,6 +154,8 @@ class AppState {
   }
 
   remove(contact: string, id: string) {
+    const pins = this.pins[contact];
+    if (pins) this.pins[contact] = pins.filter((m) => m.id !== id);
     const list = this.messages[contact];
     if (!list) return;
     const gone = list.find((m) => m.id === id);

@@ -10,6 +10,7 @@
   import ConfirmDelete from "./ConfirmDelete.svelte";
   import Message from "./Message.svelte";
   import MessageMenu from "./MessageMenu.svelte";
+  import PinsPanel from "./PinsPanel.svelte";
 
   let { contact }: { contact: ContactView } = $props();
 
@@ -36,7 +37,24 @@
   let atBottom = true;
 
   const msgs = $derived(app.messages[contact.key] ?? []);
-  const pinned = $derived(msgs.filter((m) => m.pinned));
+  // Every pin in this chat, however old, most recently pinned first.
+  const pinned = $derived(app.pins[contact.key] ?? []);
+  let pinsOpen = $state(false);
+  let flash = $state<string | null>(null);
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async function jump(m: MessageView) {
+    pinsOpen = false;
+    if (!(await app.jumpTo(contact.key, m.id))) {
+      error = "Couldn't find that message in this chat's history.";
+      return;
+    }
+    await tick();
+    list?.querySelector(`[data-id="${m.id}"]`)?.scrollIntoView({ block: "center" });
+    flash = m.id;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => (flash = null), 1600);
+  }
   const byId = $derived(new Map(msgs.map((m) => [m.id, m])));
   // The menu always shows the message as it is now, and closes if it's gone.
   const menuMsg = $derived(menu ? byId.get(menu.id) ?? null : null);
@@ -156,7 +174,7 @@
 
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || menu || confirming || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || menu || confirming || pinsOpen || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     // Space presses whatever button has focus; it never starts a message.
     if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
@@ -261,8 +279,18 @@
         <span class="conn {contact.state}">{CONN[contact.state]}</span>
       </div>
     </div>
+    <button class="pinbtn" class:on={pinsOpen} aria-label="Pinned messages" title="Pinned messages"
+      aria-expanded={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)}>
+      📌{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
+    </button>
     <Badge state={contact.state} />
   </header>
+  {#if pinsOpen}
+    <PinsPanel pins={pinned} name={contact.name} avatar={contact.avatar_b64}
+      myName={app.me?.name ?? "You"} myAvatar={app.me?.avatar_b64 ?? null}
+      onclose={() => (pinsOpen = false)} onjump={jump}
+      onunpin={(m) => act(() => api.pin(m.id, false))} />
+  {/if}
 
   {#if showRelay}
     <div class="banner warn" transition:slide={{ duration: d(200) }}>
@@ -276,10 +304,10 @@
   {/if}
 
   {#if pinned.length}
-    <div class="pinbar" transition:slide={{ duration: d(160) }}>
-      📌 <b>Pinned:</b> <span class="ptext">“{pinned.at(-1)!.body}”</span>
+    <button class="pinbar" transition:slide={{ duration: d(160) }} onclick={() => (pinsOpen = true)}>
+      📌 <b>Pinned:</b> <span class="ptext">“{pinned[0].body}”</span>
       {#if pinned.length > 1}<span class="more">and {pinned.length - 1} more</span>{/if}
-    </div>
+    </button>
   {/if}
 
   <div class="msgwrap">
@@ -303,6 +331,7 @@
           onreply={() => reply(m)}
           onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
           onmenu={(x, y) => (menu = { id: m.id, x, y })}
+          flash={flash === m.id}
         />
       {/each}
     </div>
@@ -338,7 +367,7 @@
 </section>
 
 <style>
-  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .main { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .head { height: 58px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; padding: 0 18px; flex: none; }
   .who { flex: 1; min-width: 0; }
   .who .n { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -351,6 +380,12 @@
   .copy { flex: 1; min-width: 0; }
   .x { margin-left: auto; background: none; border: 0; opacity: 0.7; border-radius: 6px; transition: opacity 120ms ease; flex: none; }
   .x:hover { opacity: 1; }
+  .pinbtn { position: relative; background: none; border: 1px solid transparent; border-radius: 8px; padding: 5px 9px;
+    font-size: 15px; color: var(--text); display: flex; align-items: center; gap: 4px; transition: background-color 120ms ease; }
+  .pinbtn:hover, .pinbtn.on { background: var(--panel2); border-color: var(--line); }
+  .count { font-size: 11px; font-weight: 700; color: var(--muted); }
+  .pinbar { width: 100%; background: none; border-left: 0; border-right: 0; border-top: 0; text-align: left; cursor: pointer; }
+  .pinbar:hover { background: var(--panel2); }
   .pinbar { padding: 8px 18px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; flex: none; min-width: 0; }
   .pinbar b { color: var(--text); flex: none; }
   .ptext { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
