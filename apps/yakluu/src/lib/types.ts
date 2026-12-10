@@ -52,3 +52,25 @@ export type UiEvent =
   | { type: "connection"; contact: string; state: ConnState }
   | { type: "unread"; contact: string; count: number }
   | { type: "devices" };
+
+/** A pairing offer for a phone: the code in the QR, valid until `expires_at` (Unix ms). */
+export interface PairOffer {
+  code: string;
+  qr_svg: string;
+  expires_at: number;
+}
+
+/** A paired phone. */
+export interface DeviceView {
+  key: string;
+  name: string;
+  added_at: number;
+  online: boolean;
+}
+
+/** The phone's link to its computer. */
+export type RemoteState =
+  | { state: "connecting" }
+  | { state: "online" }
+  | { state: "offline"; since_ms: number }
+  | { state: "refused"; reason: string };

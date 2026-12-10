@@ -1,7 +1,8 @@
 // Typed wrappers around the Rust commands. Errors arrive as plain strings.
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import type { ContactView, InitialState, Me, MessageView, UiEvent } from "./types";
+import { isWeb, transport } from "./transport";
+import type { ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, UiEvent } from "./types";
+
+const invoke = <T>(cmd: string, args?: Record<string, unknown>) => transport.invoke<T>(cmd, args);
 
 export const api = {
   getState: () => invoke<InitialState>("get_state"),
@@ -18,15 +19,32 @@ export const api = {
   pin: (id: string, pinned: boolean) => invoke<MessageView>("pin", { id, pinned }),
   setProfile: (name: string, avatarB64: string | null) =>
     invoke<Me>("set_profile", { name, avatarB64 }),
-  dismissFirstRun: () => invoke<null>("dismiss_first_run"),
+  dismissFirstRun: () => (isWeb ? Promise.resolve(null) : invoke<null>("dismiss_first_run")),
   pinned: (contact: string) => invoke<MessageView[]>("pinned", { contact }),
   markRead: (contact: string) => invoke<null>("mark_read", { contact }),
   setViewing: (contact: string | null) => invoke<null>("set_viewing", { contact }),
-  setBadge: (count: number) => invoke<null>("set_badge", { count }),
+  setBadge: (count: number) => (isWeb ? webBadge(count) : invoke<null>("set_badge", { count })),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<boolean>("set_autostart", { on }),
-  onUiEvent: (cb: (ev: UiEvent) => void) => listen<UiEvent>("ui-event", (e) => cb(e.payload)),
+  onUiEvent: (cb: (ev: UiEvent) => void) => transport.listen(cb),
+  // Phones (desktop only).
+  pairStart: () => invoke<PairOffer>("pair_start"),
+  pairCancel: () => invoke<null>("pair_cancel"),
+  devices: () => invoke<DeviceView[]>("devices"),
+  removeDevice: (key: string) => invoke<null>("remove_device", { key }),
+  getKeepAwake: () => invoke<boolean>("get_keep_awake"),
+  setKeepAwake: (on: boolean) => invoke<boolean>("set_keep_awake", { on }),
+  // Phone only: where this computer sends notifications (null stops them).
+  pushSubscribe: (subscription: unknown) => invoke<null>("push_subscribe", { subscription }),
 };
+
+/** The home-screen icon's badge (Badging API), where the browser has it. */
+async function webBadge(count: number): Promise<null> {
+  const nav = navigator as Navigator & { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+  if (count > 0) await nav.setAppBadge?.(count);
+  else await nav.clearAppBadge?.();
+  return null;
+}
 
 export const PAGE = 50;
 export const RETAIN = 1000;

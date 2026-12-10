@@ -100,3 +100,12 @@ impl WebClient {
         })
     }
 }
+
+/// The computer a pairing code points at, as shown on the computer's Settings →
+/// Phones ("ABCD 1234"), so the person can check before pairing.
+#[wasm_bindgen]
+pub fn computer_of(code: String) -> Result<String, JsValue> {
+    let code = yakluu_remote::PairingCode::parse(&code)
+        .map_err(|_| js_err("That isn't a YaKluu pairing code.".into()))?;
+    Ok(crate::computer_id(&code.computer))
+}

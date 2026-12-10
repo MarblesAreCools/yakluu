@@ -5,20 +5,24 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "svelte-check --fail-on-warnings && vite build",
+    "build": "svelte-check --fail-on-warnings && vite build && vite build --config vite.web.config.ts",
     "preview": "vite preview --port 4173 --strictPort",
     "test:ui": "playwright test --trace off",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:web": "vite build --config vite.web.config.ts",
+    "dev:web": "vite --config vite.web.config.ts",
+    "preview:web": "vite preview --config vite.web.config.ts"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2"
+    "@tauri-apps/api": "^2",
+    "jsqr": "^1.4.0"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",
     "@sveltejs/vite-plugin-svelte": "^7",
     "@tauri-apps/cli": "^2",
-    "pngjs": "^7",
     "@types/pngjs": "^6",
+    "pngjs": "^7",
     "svelte": "^5",
     "svelte-check": "^4",
     "typescript": "^5",

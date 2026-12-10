@@ -1,0 +1,161 @@
+// The phone web app (iPhone screen, touch), with a fake link to the computer.
+import { test, expect, type Page } from "@playwright/test";
+import { fileURLToPath } from "node:url";
+
+const MOCK = fileURLToPath(new URL("./mock-backend.js", import.meta.url));
+const FAKE = fileURLToPath(new URL("./fake-client.js", import.meta.url));
+const SOFIA_KEY = "aa".repeat(32);
+const PABLO_KEY = "cc".repeat(32);
+const CODE = "yakluu-pair:" + "A".repeat(60);
+
+const contact = (key: string, name: string) => ({
+  key, code: `yakluu:${name}`, name, avatar_b64: null, state: "direct",
+  safety_number: "48213 90127 55309 11846", kept: 2,
+});
+
+function history(contact: string, n: number) {
+  const start = Date.now() - n * 60_000;
+  return Array.from({ length: n }, (_, i) => ({
+    id: (i + 1).toString(16).padStart(32, "0").replace(/^0/, contact[0]),
+    contact, from_me: i % 2 === 0, ts: start + i * 60_000, body: `message ${i}`,
+    reply_to: null, edited: false, pinned: false, status: "delivered", reactions: [],
+  }));
+}
+
+async function open(page: Page, { paired = true, cfg = {} }: { paired?: boolean; cfg?: Record<string, unknown> } = {}) {
+  page.on("dialog", (d) => {
+    throw new Error(`unexpected dialog: ${d.message()}`);
+  });
+  await page.addInitScript(
+    ({ c, paired }) => {
+      (window as any).__MOCK_CONFIG__ = c;
+      if (paired) localStorage.setItem("yakluu.pairing", JSON.stringify({ secret: "11".repeat(32), computer: "22".repeat(32), vapid_public: "" }));
+      else localStorage.clear();
+    },
+    { c: { first_run: false, ...cfg }, paired },
+  );
+  await page.addInitScript({ path: MOCK });
+  await page.addInitScript({ path: FAKE });
+  await page.goto("/");
+}
+
+const two = {
+  contacts: [contact(SOFIA_KEY, "Sofía"), contact(PABLO_KEY, "Pablo")],
+  messages: { [SOFIA_KEY]: history(SOFIA_KEY, 3), [PABLO_KEY]: history(PABLO_KEY, 2) },
+};
+
+test("phone_list_then_chat_and_back", async ({ page }) => {
+  await open(page, { cfg: two });
+  const list = page.getByRole("navigation");
+  await expect(list.getByRole("button", { name: /Sofía/ })).toBeVisible();
+  // Desktop-only: no adding contacts from the phone.
+  await expect(page.getByRole("button", { name: "Add contact" })).toHaveCount(0);
+
+  await list.getByRole("button", { name: /Sofía/ }).tap();
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  await expect(list).toBeHidden();
+  const box = page.getByPlaceholder("Message Sofía…").boundingBox();
+  expect((await box)!.width).toBeGreaterThan(250);
+
+  await page.getByRole("button", { name: "Back to chats" }).tap();
+  await expect(list.getByRole("button", { name: /Pablo/ })).toBeVisible();
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeHidden();
+});
+
+test("long_press_opens_menu", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 3) } } });
+  const msg = page.locator(".msg").filter({ hasText: "message 1" });
+  await expect(msg).toBeVisible();
+  const r = (await msg.locator(".bub").boundingBox())!;
+  const at = { clientX: r.x + 10, clientY: r.y + 10, pointerType: "touch", isPrimary: true, bubbles: true };
+  const menu = page.getByRole("menu", { name: "Message actions" });
+
+  // A quick tap does nothing.
+  await msg.locator(".bub").dispatchEvent("pointerdown", at);
+  await page.waitForTimeout(150);
+  await msg.locator(".bub").dispatchEvent("pointerup", at);
+  await page.waitForTimeout(500);
+  await expect(menu).toHaveCount(0);
+
+  // Holding, then sliding (scrolling) cancels.
+  await msg.locator(".bub").dispatchEvent("pointerdown", at);
+  await msg.locator(".bub").dispatchEvent("pointermove", { ...at, clientY: at.clientY + 30 });
+  await page.waitForTimeout(600);
+  await expect(menu).toHaveCount(0);
+
+  // Holding still opens the menu.
+  await msg.locator(".bub").dispatchEvent("pointerdown", at);
+  await expect(menu).toBeVisible({ timeout: 2000 });
+  await expect(menu.getByRole("menuitem", { name: /Copy text/ })).toBeVisible();
+});
+
+test("pair_screen_accepts_pasted_code", async ({ page }) => {
+  await open(page, { paired: false, cfg: two });
+  await expect(page.getByRole("heading", { name: "Pair with your computer" })).toBeVisible();
+  const box = page.getByLabel("Or paste the code");
+
+  await box.fill("hello there");
+  await expect(page.getByRole("alert")).toContainText("isn't a YaKluu pairing code");
+  await expect(page.getByRole("button", { name: "Pair", exact: true })).toHaveCount(0);
+
+  await box.fill(CODE);
+  await expect(page.getByText("2222 2222")).toBeVisible();
+  await page.getByLabel("Name for this phone").fill("Test phone");
+  await page.getByRole("button", { name: "Pair", exact: true }).tap();
+
+  await expect(page.getByRole("navigation").getByRole("button", { name: /Sofía/ })).toBeVisible();
+  const paired = await page.evaluate(() => (window as any).__fake.paired);
+  expect(paired).toHaveLength(1);
+  expect(paired[0].code).toBe(CODE);
+  expect(paired[0].name).toBe("Test phone");
+  expect(paired[0].secret).toMatch(/^[0-9a-f]{64}$/);
+  expect(await page.evaluate(() => localStorage.getItem("yakluu.pairing"))).toContain("computer");
+});
+
+test("offline_banner_pauses_sending", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 2) } } });
+  const box = page.getByPlaceholder("Message Sofía…");
+  await box.fill("hello");
+  await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+
+  const since = new Date(2026, 11, 10, 9, 5).getTime();
+  await page.evaluate((s) => (window as any).__fake.setState({ state: "offline", since_ms: s }), since);
+  const banner = page.getByRole("status").filter({ hasText: "Your computer is offline since" });
+  await expect(banner).toContainText("You can read what's loaded; sending is paused.");
+  await expect(banner).toContainText("09:05");
+  await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+  // What's loaded stays readable.
+  await expect(page.getByRole("list").getByText("message 1")).toBeVisible();
+  await page.keyboard.press("Enter");
+  expect(await page.evaluate(() => (window as any).__mock.calls.filter((c: any) => c.cmd === "send").length)).toBe(0);
+
+  // Back online: the banner goes, everything reloads, sending works.
+  const before = await page.evaluate(() => (window as any).__mock.calls.filter((c: any) => c.cmd === "get_state").length);
+  await page.evaluate(() => (window as any).__fake.setState({ state: "online" }));
+  await expect(banner).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__mock.calls.filter((c: any) => c.cmd === "get_state").length)).toBe(before + 1);
+  await page.getByRole("button", { name: "Send" }).tap();
+  await expect(page.locator(".msg").filter({ hasText: "hello" })).toBeVisible();
+});
+
+test("unread_shared_between_desktop_and_phone", async ({ page }) => {
+  await open(page, { cfg: two });
+  const pablo = page.getByRole("navigation").getByRole("button", { name: /Pablo/ });
+  await expect(pablo).toBeVisible();
+
+  // A message arrives while the phone shows the list: counted by the computer.
+  await page.evaluate((k) => (window as any).__mock.receive(k, "hola"), PABLO_KEY);
+  await expect(pablo.getByLabel("1 unread")).toBeVisible();
+
+  // Read on the computer (its window marks it read): the phone's count clears.
+  await page.evaluate((k) => (window as any).__TAURI_INTERNALS__.invoke("mark_read", { contact: k }), PABLO_KEY);
+  await expect(pablo.getByLabel(/unread/)).toHaveCount(0);
+
+  // Opening the chat on the phone reads it on the computer too.
+  await page.evaluate((k) => (window as any).__mock.receive(k, "otra"), PABLO_KEY);
+  await expect(pablo.getByLabel("1 unread")).toBeVisible();
+  await pablo.tap();
+  await expect.poll(() =>
+    page.evaluate((k) => (window as any).__mock.calls.some((c: any) => c.cmd === "mark_read" && c.args.contact === k), PABLO_KEY),
+  ).toBe(true);
+});

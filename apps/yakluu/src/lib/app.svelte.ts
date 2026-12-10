@@ -1,6 +1,7 @@
 // App-wide state, kept in sync with the backend through `ui-event`.
 import { api, errText, PAGE, RETAIN } from "./api";
-import type { ContactView, Me, MessageView, UiEvent } from "./types";
+import { isWeb } from "./transport";
+import type { ContactView, Me, MessageView, RemoteState, UiEvent } from "./types";
 
 const TOAST_MS = 4000;
 
@@ -29,6 +30,10 @@ class AppState {
   toast = $state<string | null>(null);
   autostart = $state<boolean | null>(null);
   focused = $state(true);
+  /** Phone only: the link to the computer. */
+  remote = $state<RemoteState | null>(null);
+  /** Phone only: set while notifications can be turned on (needs a tap on iOS). */
+  notify = $state<{ enable: () => Promise<void> } | null>(null);
   private history: Record<string, Promise<void> | undefined> = {};
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -52,13 +57,16 @@ class AppState {
       // Unread counts are kept by the computer, shared with paired phones.
       this.unread = Object.fromEntries(s.contacts.map((c) => [c.key, c.unread]));
       this.firstRun = s.first_run;
-      if (s.first_run && !s.startup_error) this.modal = "how";
+      if (s.first_run && !s.startup_error && !isWeb) this.modal = "how";
       if (!s.startup_error) {
         await api.onUiEvent((ev) => this.onEvent(ev));
         // A few contacts at most: load each chat's latest page for previews and order.
         await Promise.all(s.contacts.map((c) => this.loadHistory(c.key)));
-        if (s.contacts.length === 1) await this.select(s.contacts[0].key);
-        api.getAutostart().then((on) => (this.autostart = on)).catch(() => {});
+        // Tapping a phone notification opens its chat.
+        const linked = isWeb ? new URLSearchParams(location.search).get("chat") : null;
+        if (linked && this.contact(linked)) await this.select(linked);
+        else if (s.contacts.length === 1) await this.select(s.contacts[0].key);
+        if (!isWeb) api.getAutostart().then((on) => (this.autostart = on)).catch(() => {});
       }
     } catch (e) {
       this.startupError = errText(e);
@@ -66,11 +74,12 @@ class AppState {
     this.loaded = true;
   }
 
-  /** Loads a chat's newest page once, merging anything that arrived meanwhile. */
-  loadHistory(key: string): Promise<void> {
+  /** Loads a chat's newest page once, merging anything that arrived meanwhile.
+   *  `fresh` replaces what's loaded (after the phone was offline and missed updates). */
+  loadHistory(key: string, fresh = false): Promise<void> {
     this.history[key] ??= api.messages(key).then(
       (page) => {
-        const live = this.messages[key] ?? [];
+        const live = fresh ? [] : (this.messages[key] ?? []);
         const ids = new Set(page.map((m) => m.id));
         const older = page.length === PAGE;
         // Updates to messages before this page arrive when paging back, fresh.
@@ -92,6 +101,27 @@ class AppState {
     api.markRead(key).catch(() => {});
     this.loadPins(key);
     await this.loadHistory(key);
+  }
+
+  /** Phone: back from a chat to the chat list. */
+  back() {
+    this.selected = null;
+  }
+
+  /** Phone: the computer is back after a gap; load everything again. */
+  async reload() {
+    const s = await api.getState();
+    this.me = s.me;
+    this.contacts = s.contacts;
+    this.unread = Object.fromEntries(s.contacts.map((c) => [c.key, c.unread]));
+    this.history = {};
+    await Promise.all(s.contacts.map((c) => this.loadHistory(c.key, true)));
+    if (this.selected) this.loadPins(this.selected);
+  }
+
+  /** Phone: sending waits until the computer is reachable. */
+  get sendingPaused() {
+    return this.remote !== null && this.remote.state !== "online";
   }
 
   loadPins(key: string) {

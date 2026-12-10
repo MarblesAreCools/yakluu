@@ -28,6 +28,35 @@
   const time = $derived(new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
   const full = $derived(new Date(m.ts).toLocaleString());
 
+  // Phones: press and hold a message for its menu.
+  const LONG_PRESS_MS = 450;
+  const SLOP_PX = 10;
+  let press: { x: number; y: number; timer: ReturnType<typeof setTimeout> } | null = null;
+
+  function pressStart(e: PointerEvent) {
+    if (e.pointerType === "mouse" || !e.isPrimary) return;
+    pressEnd();
+    const x = e.clientX;
+    const y = e.clientY;
+    press = {
+      x,
+      y,
+      timer: setTimeout(() => {
+        press = null;
+        onmenu(x, y);
+      }, LONG_PRESS_MS),
+    };
+  }
+
+  function pressMove(e: PointerEvent) {
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > SLOP_PX) pressEnd();
+  }
+
+  function pressEnd() {
+    if (press) clearTimeout(press.timer);
+    press = null;
+  }
+
   function contextmenu(e: MouseEvent) {
     e.preventDefault();
     onmenu(e.clientX, e.clientY);
@@ -41,7 +70,8 @@
 </script>
 
 <div class="msg" class:mine={m.from_me} class:flash data-id={m.id} in:fly={{ y: 12, duration: d(180) }} out:slide={{ duration: d(180) }}
-  oncontextmenu={contextmenu} role="listitem">
+  oncontextmenu={contextmenu} onpointerdown={pressStart} onpointermove={pressMove} onpointerup={pressEnd}
+  onpointercancel={pressEnd} role="listitem">
   {#if !m.from_me}<Avatar {name} src={avatar} size={30} />{/if}
   <div class="col">
     <div class="bub" class:pinned={m.pinned}>
@@ -82,6 +112,10 @@
 <style>
   .msg.flash .bub { animation: flash 1.6s ease-out; }
   @keyframes flash { 0%, 30% { box-shadow: 0 0 0 3px var(--accent); } 100% { box-shadow: 0 0 0 0 transparent; } }
+  /* Touch screens: holding a message opens its menu (with Copy), not the system's. */
+  @media (pointer: coarse) {
+    .msg { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  }
   .msg { --bar: 120px; display: flex; gap: 10px; max-width: min(75%, calc(100% - var(--bar))); position: relative;
     padding: 2px 4px; border-radius: 10px; transition: background-color 120ms ease; align-self: flex-start; flex: none; }
   .msg:hover { background: rgba(255, 255, 255, 0.025); }

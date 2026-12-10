@@ -422,3 +422,9 @@ async fn session(
         None => Ended::Lost { was_online: true },
     }
 }
+
+/// A short name for a computer's key that people can compare by eye ("ABCD 1234").
+pub fn computer_id(key: &[u8; 32]) -> String {
+    let h = hex::encode_upper(&key[..4]);
+    format!("{} {}", &h[..4], &h[4..])
+}

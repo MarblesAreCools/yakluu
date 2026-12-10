@@ -1,19 +1,27 @@
-import { defineConfig } from "@playwright/test";
+import { defineConfig, devices } from "@playwright/test";
 
+// Run `npm run build` first: these test the built desktop and phone apps.
 export default defineConfig({
   testDir: "tests",
   outputDir: "test-results/artifacts",
   fullyParallel: true,
   reporter: [["list"]],
-  use: {
-    baseURL: "http://localhost:4173",
-    viewport: { width: 1080, height: 720 },
-    trace: "off",
-  },
-  webServer: {
-    command: "npm run preview",
-    url: "http://localhost:4173",
-    reuseExistingServer: false,
-    timeout: 60_000,
-  },
+  use: { trace: "off" },
+  projects: [
+    {
+      name: "desktop",
+      testMatch: "ui.spec.ts",
+      use: { baseURL: "http://localhost:4173", viewport: { width: 1080, height: 720 } },
+    },
+    {
+      // iPhone screen and touch, in Chromium (the browser installed here and in CI).
+      name: "phone",
+      testMatch: "phone.spec.ts",
+      use: { ...devices["iPhone 15"], browserName: "chromium", baseURL: "http://localhost:4174" },
+    },
+  ],
+  webServer: [
+    { command: "npm run preview", url: "http://localhost:4173", reuseExistingServer: false, timeout: 60_000 },
+    { command: "npm run preview:web", url: "http://localhost:4174", reuseExistingServer: false, timeout: 60_000 },
+  ],
 });

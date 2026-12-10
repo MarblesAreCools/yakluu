@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { fade, slide } from "svelte/transition";
   import { api } from "./lib/api";
+  import { isWeb } from "./lib/transport";
   import { app } from "./lib/app.svelte";
   import { d } from "./lib/motion.svelte";
   import AddContact from "./lib/components/AddContact.svelte";
@@ -34,6 +35,8 @@
 </script>
 
 <svelte:window onfocus={() => app.setFocused(true)} onblur={() => app.setFocused(false)} oncontextmenu={noBrowserMenu} />
+<!-- A phone app in the background isn't reading anything. -->
+<svelte:document onvisibilitychange={() => app.setFocused(document.visibilityState === "visible")} />
 
 {#if !app.loaded}
   <div class="boot"></div>
@@ -44,7 +47,7 @@
     {#if app.warning}
       <div class="warning" role="alert" transition:slide={{ duration: d(200) }}>⚠ {app.warning}</div>
     {/if}
-    <div class="shell">
+    <div class="shell" class:chatting={!!app.current}>
       <Sidebar />
       {#if app.current}
         {#key app.current.key}
@@ -54,7 +57,10 @@
         <div class="welcome" in:fade={{ duration: d(200) }}>
           <div class="card">
             <div class="big">👋</div>
-            {#if app.contacts.length === 0}
+            {#if app.contacts.length === 0 && isWeb}
+              <h2>No chats yet</h2>
+              <p>Add your partner in YaKluu on your computer; the chat shows up here too.</p>
+            {:else if app.contacts.length === 0}
               <h2>Add your partner to start chatting</h2>
               <p>Swap contact codes, compare safety numbers, and you're connected directly.</p>
               <button class="btn primary" onclick={() => (app.modal = "add")}>Add contact</button>
@@ -77,6 +83,11 @@
   .page { display: flex; flex-direction: column; height: 100%; }
   .shell { display: flex; flex: 1; min-height: 0; }
   .pane { flex: 1; display: flex; min-width: 0; }
+  /* Phones: one screen at a time, the chat list or a chat. */
+  @media (max-width: 600px) {
+    .shell.chatting > :global(.side), .shell:not(.chatting) > .welcome { display: none; }
+    .pane { padding-bottom: env(safe-area-inset-bottom); padding-top: env(safe-area-inset-top); }
+  }
   .welcome { flex: 1; display: grid; place-items: center; padding: 20px; }
   .card { text-align: center; max-width: 380px; }
   .big { font-size: 40px; animation: wave 1.8s ease-in-out 1; transform-origin: 70% 70%; }

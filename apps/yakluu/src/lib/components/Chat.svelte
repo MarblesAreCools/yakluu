@@ -148,7 +148,7 @@
   let sending = false;
   async function submit() {
     const body = text.trim();
-    if (!body || sending) return;
+    if (!body || sending || app.sendingPaused) return;
     sending = true;
     error = null;
     const draft = text;
@@ -273,6 +273,7 @@
 
 <section class="main">
   <header class="head">
+    <button class="back" aria-label="Back to chats" title="Back to chats" onclick={() => app.back()}>‹</button>
     <Avatar name={contact.name} src={contact.avatar_b64} presence={contact.state} />
     <div class="who">
       <div class="n" title={contact.name}>{contact.name}</div>
@@ -361,15 +362,22 @@
         onkeydown={keydown}
         rows="1"
         maxlength={MAX_BODY}
-        placeholder="Message {contact.name}…"
+        placeholder={app.sendingPaused ? "Sending is paused until your computer is back" : `Message ${contact.name}…`}
       ></textarea>
-      <button class="send" aria-label={editing ? "Save edit" : "Send"} disabled={!text.trim()} onclick={submit}>{editing ? "✓" : "➤"}</button>
+      <button class="send" aria-label={editing ? "Save edit" : "Send"} disabled={!text.trim() || app.sendingPaused} onclick={submit}>{editing ? "✓" : "➤"}</button>
     </div>
   </div>
 </section>
 
 <style>
   .main { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .back { display: none; background: none; border: 0; color: var(--text); font-size: 30px; line-height: 1; width: 32px; height: 40px;
+    margin-left: -8px; border-radius: 8px; flex: none; }
+  .back:active { background: var(--panel2); }
+  @media (max-width: 600px) {
+    .back { display: grid; place-items: center; }
+    .head { padding: 0 10px; gap: 8px; }
+  }
   .head { height: 58px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; padding: 0 18px; flex: none; }
   .who { flex: 1; min-width: 0; }
   .who .n { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -3,4 +3,4 @@ node_modules/
 dist/
 .superpowers/
 apps/yakluu/src/web/pkg/
-dist-web/
+apps/yakluu/dist-web/

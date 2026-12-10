@@ -6,6 +6,18 @@
   import type { ContactView } from "../types";
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
+  import { errText } from "../api";
+  import { isWeb } from "../transport";
+
+  let notifyError = $state<string | null>(null);
+  async function enableNotifications() {
+    notifyError = null;
+    try {
+      await app.notify?.enable();
+    } catch (e) {
+      notifyError = errText(e);
+    }
+  }
 
   const IDLE: Record<string, string> = {
     direct: "Online",
@@ -27,8 +39,16 @@
   <div class="brand"><div class="lock">🔒</div>YaKluu</div>
   <div class="sect">
     <span>Direct messages</span>
-    <button class="plus" aria-label="Add contact" title="Add contact" onclick={() => (app.modal = "add")}>＋</button>
+    {#if !isWeb}
+      <button class="plus" aria-label="Add contact" title="Add contact" onclick={() => (app.modal = "add")}>＋</button>
+    {/if}
   </div>
+  {#if app.notify}
+    <div class="notify">
+      <button class="btn primary" onclick={enableNotifications}>🔔 Turn on notifications</button>
+      {#if notifyError}<p class="err" role="alert">{notifyError}</p>{/if}
+    </div>
+  {/if}
   <nav class="list">
     {#each app.sorted as c (c.key)}
       {@const unread = app.unread[c.key] ?? 0}
@@ -53,7 +73,11 @@
     <Avatar name={app.me?.name || "You"} src={app.me?.avatar_b64 ?? null} presence="me" />
     <div class="t">
       <div class="n">{app.me?.name || "Set your name"}</div>
-      <div class="sub" title="Closing the window keeps YaKluu running in the tray">Online</div>
+      {#if isWeb}
+        <div class="sub">On your phone</div>
+      {:else}
+        <div class="sub" title="Closing the window keeps YaKluu running in the tray">Online</div>
+      {/if}
     </div>
     <button class="iconbtn" aria-label="Settings" title="Settings" onclick={() => (app.modal = "settings")}>⚙</button>
   </div>
@@ -78,6 +102,13 @@
   .bold .sub { color: var(--text); }
   .unread { flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--bad); color: #fff;
     font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+  .notify { padding: 4px 12px 8px; }
+  .notify .btn { width: 100%; }
+  .err { color: var(--bad); font-size: 12px; margin: 6px 2px 0; }
+  @media (max-width: 600px) {
+    .side { width: 100%; border-right: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+    .dm { padding: 12px 10px; }
+  }
   .none { color: var(--dim); padding: 4px 16px; font-size: 13px; }
   .me { border-top: 1px solid var(--line); padding: 12px; display: flex; align-items: center; gap: 10px; }
   .me .t .n { display: block; }
