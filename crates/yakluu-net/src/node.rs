@@ -51,9 +51,16 @@ pub enum NetError {
     Io(String),
 }
 
+/// Where connections for one extra protocol go, and who may open them.
+struct SideRoute {
+    allow: Box<dyn Fn(&[u8; 32]) -> bool + Send + Sync>,
+    tx: tokio::sync::mpsc::UnboundedSender<([u8; 32], Connection)>,
+}
+
 struct Inner {
     endpoint: Endpoint,
     conns: Mutex<HashMap<[u8; 32], Connection>>,
+    routes: Mutex<HashMap<Vec<u8>, SideRoute>>,
 }
 
 /// A running YaKluu node. Cheap to clone.
@@ -93,6 +100,7 @@ impl Node {
             inner: Arc::new(Inner {
                 endpoint,
                 conns: Mutex::new(HashMap::new()),
+                routes: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -177,6 +185,21 @@ impl Node {
                 continue;
             };
             let peer = *conn.remote_id().as_bytes();
+            // Another protocol (paired phones): hand it over, never mix it with chat.
+            if let Some(route) = self
+                .inner
+                .routes
+                .lock()
+                .expect("routes lock")
+                .get(conn.alpn())
+            {
+                if (route.allow)(&peer) {
+                    let _ = route.tx.send((peer, conn));
+                } else {
+                    conn.close(NOT_PAIRED_CODE.into(), NOT_PAIRED_REASON);
+                }
+                continue;
+            }
             if !is_known(&peer) {
                 conn.close(NOT_PAIRED_CODE.into(), NOT_PAIRED_REASON);
                 continue;
@@ -195,6 +218,35 @@ impl Node {
     pub fn path(&self, peer: [u8; 32]) -> PathKind {
         let conns = self.inner.conns.lock().expect("conns lock");
         conns.get(&peer).map_or(PathKind::Unknown, path_of)
+    }
+
+    /// Sends incoming connections for `alpn` to the returned channel instead of the
+    /// main accept loop, if `allow` accepts the peer; others are closed as "not paired".
+    /// The node must have been started with `alpn`, and a main accept loop must be running.
+    pub fn route(
+        &self,
+        alpn: &[u8],
+        allow: impl Fn(&[u8; 32]) -> bool + Send + Sync + 'static,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<([u8; 32], Connection)> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.inner.routes.lock().expect("routes lock").insert(
+            alpn.to_vec(),
+            SideRoute {
+                allow: Box::new(allow),
+                tx,
+            },
+        );
+        rx
+    }
+
+    /// The remembered chat connection to `peer`, if any.
+    pub fn connection_for_tests(&self, peer: [u8; 32]) -> Option<Connection> {
+        self.inner
+            .conns
+            .lock()
+            .expect("conns lock")
+            .get(&peer)
+            .cloned()
     }
 
     fn remember(&self, peer: [u8; 32], conn: &Connection) {

@@ -210,3 +210,54 @@ async fn accept_known_admits_listed_and_rejects_others() {
     let (who, _conn) = acc.await.unwrap().unwrap();
     assert_eq!(who, ak);
 }
+
+const SIDE: &[u8] = b"yakluu/test-side/1";
+
+#[tokio::test]
+async fn side_route_gets_its_protocol_and_refuses_others() {
+    use yakluu_net::CONNTEST_ALPN;
+    let alpns = || vec![CONNTEST_ALPN.to_vec(), SIDE.to_vec()];
+    let host = Node::start_with([1; 32], NetMode::LocalOnlyForTests, alpns())
+        .await
+        .unwrap();
+    let phone = Node::start_with([2; 32], NetMode::LocalOnlyForTests, alpns())
+        .await
+        .unwrap();
+    let stranger = Node::start_with([3; 32], NetMode::LocalOnlyForTests, alpns())
+        .await
+        .unwrap();
+    let pk = phone.public_key();
+    let mut side = host.route(SIDE, move |k| *k == pk);
+    // The main accept loop keeps running for its own peers, as the messenger's does.
+    let main = tokio::spawn({
+        let host = host.clone();
+        async move { tokio::time::timeout(Duration::from_secs(5), host.accept_from([9; 32])).await }
+    });
+    let addr = host.local_addr_for_tests().await;
+
+    let conn = phone
+        .connect_alpn(host.public_key(), Some(addr.clone()), SIDE)
+        .await
+        .unwrap();
+    let (peer, got) = tokio::time::timeout(Duration::from_secs(5), side.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(peer, pk);
+    assert_eq!(got.alpn(), SIDE);
+    // Side connections don't replace chat connections in the node's own table.
+    assert!(host.connection_for_tests(pk).is_none());
+
+    let bad = stranger
+        .connect_alpn(host.public_key(), Some(addr), SIDE)
+        .await
+        .unwrap();
+    let closed = bad.closed().await;
+    assert!(format!("{closed:?}").contains("not paired"), "{closed:?}");
+    assert!(side.try_recv().is_err());
+    assert!(
+        main.await.unwrap().is_err(),
+        "main loop must not have accepted anyone"
+    );
+    drop(conn);
+}
