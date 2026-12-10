@@ -2,7 +2,8 @@
 // search, skin tones, recently used, and which ones this device can draw.
 import data from "unicode-emoji-json/data-by-group.json";
 
-export type Emoji = { e: string; n: string; tone: boolean; v: number };
+/** `v`: emoji version of the plain emoji; `tv`: of its toned forms (sometimes later). */
+export type Emoji = { e: string; n: string; tone: boolean; v: number; tv: number };
 export type Group = { name: string; icon: string; emojis: Emoji[] };
 
 /** Core refuses reactions longer than this many bytes (MAX_EMOJI), and so does the partner's app. */
@@ -17,12 +18,21 @@ const VS16 = "️";
 /** Handshake takes a tone alone, but not as the link in "people holding hands". */
 const HANDSHAKE = "\u{1F91D}";
 
-type Raw = { name: string; emojis: { emoji: string; name: string; skin_tone_support: boolean; emoji_version: string }[] };
+type Raw = {
+  name: string;
+  emojis: { emoji: string; name: string; skin_tone_support: boolean; emoji_version: string; skin_tone_support_unicode_version?: string | null }[];
+};
 
 const all: Group[] = (data as Raw[]).map((g, i) => ({
   name: g.name,
   icon: ICONS[i] ?? g.emojis[0]!.emoji,
-  emojis: g.emojis.map((x) => ({ e: x.emoji, n: x.name, tone: x.skin_tone_support, v: parseFloat(x.emoji_version) })),
+  emojis: g.emojis.map((x) => ({
+    e: x.emoji,
+    n: x.name,
+    tone: x.skin_tone_support,
+    v: parseFloat(x.emoji_version),
+    tv: parseFloat(x.skin_tone_support_unicode_version ?? x.emoji_version),
+  })),
 }));
 
 /** Code points that take a skin tone right after them. */
@@ -130,13 +140,22 @@ export function fitsReaction(e: string): boolean {
 
 // ---- Remembered choices ----
 
+/** `x` as shown in skin tone `tone`: plain where this device can't draw its toned form. */
+export function shown(x: Emoji, tone: number): string {
+  return x.tone && x.tv <= maxVersion() ? withTone(x.e, tone) : x.e;
+}
+
 /** Recently used, newest first, as base emoji (the tone is applied when shown). */
 export function recent(): Emoji[] {
   try {
     const list = JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as unknown;
     if (!Array.isArray(list)) return [];
     const top = maxVersion();
-    return list.map((e) => byEmoji.get(String(e))).filter((x): x is Emoji => !!x && x.v <= top);
+    // Stored data may be damaged: unique, known, drawable, at most RECENT_MAX.
+    return [...new Set(list.map(String))]
+      .map((e) => byEmoji.get(e))
+      .filter((x): x is Emoji => !!x && x.v <= top)
+      .slice(0, RECENT_MAX);
   } catch {
     return [];
   }

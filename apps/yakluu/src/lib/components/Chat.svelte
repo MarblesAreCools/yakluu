@@ -34,7 +34,28 @@
   let menu = $state<{ id: string; x: number; y: number } | null>(null);
   /** The emoji picker: for the message box, or (with `react`) to react to that message. */
   let picker = $state<{ x: number; y: number; react: string | null } | null>(null);
-  const loadPicker = () => import("./EmojiPicker.svelte");
+  let EmojiPicker = $state<typeof import("./EmojiPicker.svelte").default | null>(null);
+
+  /** Loads the picker on first use; false (with a message) if it can't. */
+  async function pickerReady(): Promise<boolean> {
+    if (EmojiPicker) return true;
+    try {
+      EmojiPicker = (await import("./EmojiPicker.svelte")).default;
+      return true;
+    } catch {
+      error = "Couldn't open the emoji picker. Reload and try again.";
+      return false;
+    }
+  }
+
+  /** Opens the picker (or closes it, if it's open for the same thing). */
+  async function showPicker(x: number, y: number, react: string | null) {
+    if (picker && picker.react === react) {
+      closePicker();
+      return;
+    }
+    if (await pickerReady()) picker = { x, y, react };
+  }
   let confirming = $state<MessageView | null>(null);
   let loadingOlder = false;
   let atBottom = true;
@@ -207,7 +228,7 @@
 
   function openPicker(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    picker = picker && !picker.react ? null : { x: r.left, y: r.top - 6, react: null };
+    showPicker(r.left, r.top - 6, null);
   }
 
   /** Puts `e` where the cursor is in the message box, and the cursor after it. */
@@ -288,15 +309,16 @@
     onreply={() => reply(m)} onedit={() => startEdit(m)} onpin={() => act(() => api.pin(m.id, !m.pinned))}
     oncopy={() => copy(m)} ondelete={() => (confirming = m)}
     onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
-    onmore={(x, y) => (picker = { x, y, react: m.id })} />
+    onmore={(x, y) => showPicker(x, y, m.id)} />
   {/key}
 {/if}
-{#if picker}
-  {#await loadPicker() then { default: EmojiPicker }}
-    {@const target = picker.react}
+{#if picker && EmojiPicker}
+  {@const target = picker.react}
+  <!-- A fresh picker for each opening (it places itself once). -->
+  {#key picker}
     <EmojiPicker x={picker.x} y={picker.y} forReaction={!!target} onclose={closePicker}
       onpick={(e) => (target ? act(() => api.react(target, e, true)) : insertEmoji(e))} />
-  {/await}
+  {/key}
 {/if}
 {#if confirming && confirmMsg}
   {@const m = confirmMsg}
@@ -367,7 +389,7 @@
           onreply={() => reply(m)}
           onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
           onmenu={(x, y) => (menu = { id: m.id, x, y })}
-          onpicker={(x, y) => (picker = { x, y, react: m.id })}
+          onpicker={(x, y) => showPicker(x, y, m.id)}
           flash={flash === m.id}
         />
       {/each}
@@ -390,7 +412,7 @@
       </div>
     {/if}
     <div class="row">
-      <button class="emoji" aria-label="Emoji" title="Emoji" aria-expanded={!!picker && !picker.react} onclick={openPicker}>😊</button>
+      <button class="emoji" aria-label="Emoji" title="Emoji" aria-expanded={!!picker && !picker.react} aria-haspopup="dialog" data-emoji-opener onclick={openPicker}>😊</button>
       <textarea
         bind:this={box}
         bind:value={text}

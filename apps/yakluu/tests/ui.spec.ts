@@ -900,10 +900,55 @@ test("react_with_any_emoji", async ({ page }) => {
   await picker.getByPlaceholder("Search emoji").fill("taco");
   await picker.getByRole("button", { name: "taco", exact: true }).click();
   await expect(theirs.locator(".react")).toHaveText(["🍕 1", "🌮 1"]);
-  // Reactions too long for the partner's app aren't offered (a kiss with two skin tones).
+  // A reaction too long for the partner's app in its toned form (a kiss with two
+  // skin tones) is offered plain instead.
   await theirs.hover();
   await theirs.getByTitle("Add reaction").click();
   await picker.getByRole("button", { name: "Skin tone 5" }).click();
   await picker.getByPlaceholder("Search emoji").fill("kiss woman man");
-  await expect(picker).toContainText("No emoji found");
+  await expect(picker.getByRole("button", { name: "kiss woman, man", exact: true })).toHaveText("👩‍❤️‍💋‍👨");
+});
+
+test("tone_only_where_drawable", async ({ page }) => {
+  // 👯 is old, its toned form is Emoji 17.0: a device without it gets the plain one.
+  await page.addInitScript(() => ((window as any).__EMOJI_MAX_VERSION__ = 16));
+  await withSofia(page);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await picker.getByRole("button", { name: "Skin tone 3" }).click();
+  await picker.getByPlaceholder("Search emoji").fill("people with bunny ears");
+  await expect(picker.getByRole("button", { name: "people with bunny ears", exact: true })).toHaveText("👯");
+  await page.evaluate(() => ((window as any).__EMOJI_MAX_VERSION__ = 99));
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  await picker.getByPlaceholder("Search emoji").fill("people with bunny ears");
+  await expect(picker.getByRole("button", { name: "people with bunny ears", exact: true })).toHaveText("👯🏽");
+});
+
+test("emoji_button_toggles_picker", async ({ page }) => {
+  await withSofia(page);
+  const btn = page.getByRole("button", { name: "Emoji", exact: true });
+  await btn.click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await expect(picker).toBeVisible();
+  await btn.click();
+  await expect(picker).toBeHidden();
+});
+
+test("picker_survives_bad_recents", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("yakluu.emoji.recent", JSON.stringify(["😀", "😀", 5, null, "nope"])));
+  await withSofia(page);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const recent = page.getByRole("dialog", { name: "Emoji" }).getByRole("group", { name: "Recently used" });
+  await expect(recent.getByRole("button")).toHaveCount(1);
+});
+
+test("picker_that_cant_load_says_so", async ({ page }) => {
+  await page.route(/EmojiPicker-.*\.js$/, (r) => r.abort());
+  await withSofia(page);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Couldn't open the emoji picker");
+  // Nothing is left half-open: typing still goes to the message box.
+  await page.locator("body").press("h");
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("h");
 });

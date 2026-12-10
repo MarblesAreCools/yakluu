@@ -23,7 +23,11 @@
 
   const groups = emoji.groups();
   const recent = emoji.recent();
-  const shown = (x: Emoji) => (x.tone ? emoji.withTone(x.e, tone) : x.e);
+  // A reaction too long in its toned form falls back to the plain one (which always fits).
+  const shown = (x: Emoji) => {
+    const s = emoji.shown(x, tone);
+    return forReaction && !emoji.fitsReaction(s) ? x.e : s;
+  };
   const keep = (x: Emoji) => !forReaction || emoji.fitsReaction(shown(x));
   const results = $derived(query.trim() ? emoji.search(query).filter(keep) : null);
 
@@ -64,7 +68,9 @@
     if (matchMedia("(pointer: coarse)").matches) el?.focus();
     else searchBox?.focus();
     const away = (e: PointerEvent) => {
-      if (el && !el.contains(e.target as Node)) onclose();
+      // The button that opened it toggles it itself.
+      const t = e.target as Element | null;
+      if (el && !el.contains(t) && !t?.closest("[data-emoji-opener]")) onclose();
     };
     addEventListener("pointerdown", away, true);
     addEventListener("resize", onclose);

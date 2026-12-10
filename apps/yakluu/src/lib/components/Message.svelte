@@ -105,7 +105,7 @@
   </div>
   <!-- Sits beside the bubble in space the message reserves, so it never covers another message. -->
   <div class="actions">
-    <button title="Add reaction" aria-label="Add reaction" onclick={(e) => {
+    <button title="Add reaction" aria-label="Add reaction" aria-haspopup="dialog" data-emoji-opener onclick={(e) => {
       const r = e.currentTarget.getBoundingClientRect();
       onpicker(r.left, r.top - 4);
     }}>😊</button>
