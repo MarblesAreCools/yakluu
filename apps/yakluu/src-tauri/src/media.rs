@@ -598,6 +598,39 @@ pub fn respond(
     if !present(media, store, &a) {
         return not_found();
     }
+    serve(media, &a, headers, range)
+}
+
+/// Serves `/staged/<id>`: a file waiting in the composer, so the window can
+/// preview it and grab a video's poster frame. Gone once sent or removed.
+pub fn respond_staged(staging: &Staging, path: &str, range: Option<&str>) -> Reply {
+    let Some(id) = path
+        .trim_matches('/')
+        .strip_prefix("staged/")
+        .and_then(|h| hex::decode(h).ok())
+        .and_then(|b| AttId::try_from(b).ok())
+    else {
+        return not_found();
+    };
+    let Some(a) = staging.items.lock().unwrap().get(&id).cloned() else {
+        return not_found();
+    };
+    let headers = vec![
+        ("X-Content-Type-Options", "nosniff".to_string()),
+        ("Cache-Control", "no-store".to_string()),
+    ];
+    serve(&staging.files, &a, headers, range)
+}
+
+/// A whole file (200) or the asked-for part of it (206), typed only if it is
+/// safe to show inline.
+fn serve(
+    files: &MediaStore,
+    a: &Attachment,
+    mut headers: Vec<(&'static str, String)>,
+    range: Option<&str>,
+) -> Reply {
+    let media = files;
     let mime = if kind(&a.mime) == "file" {
         OCTET.to_string()
     } else {
@@ -839,6 +872,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (core, contact) = core_with_contact(dir.path()).await;
         let r = core.running().unwrap();
+        // A staged file is served for previews until it's sent.
+        let pic = dir.path().join("p.png");
+        std::fs::write(&pic, png(8, 8)).unwrap();
+        let sp0 = r.staging.stage_path(&pic).unwrap();
+        let staged_path = format!("/staged/{}", sp0.id);
+        let (st, h, body) = respond_staged(&r.staging, &staged_path, None);
+        assert_eq!((st, body), (200, png(8, 8)));
+        assert!(h.contains(&("Content-Type", "image/png".to_string())));
+        assert_eq!(respond_staged(&r.staging, "/staged/zz", None).0, 404);
+        send_impl(&core, &contact, "", None, vec![sp0.id.clone()]).unwrap();
+        assert_eq!(respond_staged(&r.staging, &staged_path, None).0, 404);
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 249) as u8).collect();
         let mut wrap = b"\x00\x00\x00\x18ftypmp42".to_vec();
         wrap.extend_from_slice(&data);

@@ -151,7 +151,12 @@ fn media_response(app: &AppHandle, request: &http::Request<Vec<u8>>) -> http::Re
                 .get(http::header::RANGE)
                 .and_then(|v| v.to_str().ok());
             let thumb = request.uri().query() == Some("thumb");
-            media::respond(&r.media, &r.store, request.uri().path(), thumb, range)
+            let path = request.uri().path();
+            if path.starts_with("/staged/") {
+                media::respond_staged(&r.staging, path, range)
+            } else {
+                media::respond(&r.media, &r.store, path, thumb, range)
+            }
         }
         Err(_) => (503, Vec::new(), Vec::new()),
     };

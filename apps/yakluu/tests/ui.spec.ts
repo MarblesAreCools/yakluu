@@ -952,3 +952,172 @@ test("picker_that_cant_load_says_so", async ({ page }) => {
   await page.locator("body").press("h");
   await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("h");
 });
+
+// ---- Attachments --------------------------------------------------------------
+
+function pngBytes(w = 4, h = 3): Buffer {
+  const p = new PNG({ width: w, height: h });
+  p.data.fill(200);
+  return PNG.sync.write(p);
+}
+
+const att = (id: string, kind: "image" | "video" | "file", extra: Record<string, unknown> = {}) => ({
+  id,
+  name: kind === "image" ? `p${id}.jpg` : kind === "video" ? "clip.mp4" : "report.pdf",
+  mime: kind === "image" ? "image/jpeg" : kind === "video" ? "video/mp4" : "application/pdf",
+  size: 1234,
+  kind,
+  state: "done",
+  has_thumb: kind !== "file",
+  width: 4,
+  height: 3,
+  duration_ms: null,
+  ...extra,
+});
+
+let mediaTs = Date.now() - 60_000;
+const mediaMsg = (id: string, attachments: unknown[], body = "") => ({
+  id, contact: SOFIA_KEY, from_me: false, ts: mediaTs++, body, reply_to: null, edited: false,
+  pinned: false, status: "received", reactions: [], attachments,
+});
+
+/** Sofía's chat, with attachments served from a test address instead of the app's scheme. */
+async function withMedia(page: Page, cfg: Record<string, unknown> = {}) {
+  await page.route("**/__media/**", (route) => route.fulfill({ contentType: "image/png", body: pngBytes() }));
+  await page.addInitScript(() => ((window as any).__YAKLUU_MEDIA_BASE__ = "/__media/"));
+  await open(page, { first_run: false, contacts: [sofia()], ...cfg });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+}
+
+test("attach_shows_chips_and_sends", async ({ page }) => {
+  await withMedia(page, {
+    pick: ["/home/u/a.png", "/home/u/b.pdf"],
+    files: { "/home/u/a.png": { size: 2000, mime: "image/png" }, "/home/u/b.pdf": { size: 3000, mime: "application/pdf" } },
+  });
+  await page.getByRole("button", { name: "Attach files" }).click();
+  const chips = page.getByRole("list", { name: "Files to send" });
+  await expect(chips).toContainText("a.png");
+  await expect(chips).toContainText("b.pdf");
+  await shot(page, "attach_chips");
+  // A caption is optional; with one, it goes along.
+  await page.getByPlaceholder(/Message Sofía/).fill("look");
+  await page.getByRole("button", { name: "Send" }).click();
+  let sent = await calls(page, "send");
+  expect(sent.at(-1).args.body).toBe("look");
+  expect(sent.at(-1).args.attachments).toHaveLength(2);
+  await expect(chips).toBeHidden();
+  await expect(page.locator(".msg").last()).toContainText("b.pdf");
+  // Without a caption, and after taking one file back out.
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await page.getByRole("button", { name: "Remove a.png" }).click();
+  expect(await calls(page, "discard_staged")).toHaveLength(1);
+  await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
+  await page.getByRole("button", { name: "Send" }).click();
+  sent = await calls(page, "send");
+  expect(sent.at(-1).args.body).toBe("");
+  expect(sent.at(-1).args.attachments).toHaveLength(1);
+});
+
+test("attach_limits_refused", async ({ page }) => {
+  const many = Array.from({ length: 11 }, (_, i) => `/home/u/f${i}.png`);
+  await withMedia(page, { pick: many });
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await expect(page.getByRole("alert")).toHaveText("You can send at most 10 files at once.");
+  expect(await calls(page, "attach_paths")).toHaveLength(0);
+  await expect(page.getByRole("list", { name: "Files to send" })).toBeHidden();
+  await page.evaluate(() => {
+    const m = (window as any).__mock;
+    m.setPick(["/home/u/big.mov"]);
+    m.setFile("/home/u/big.mov", { size: 101 * 1024 * 1024, mime: "video/quicktime" });
+  });
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await expect(page.getByRole("alert")).toHaveText("“big.mov” is bigger than 100 MB.");
+  await expect(page.getByRole("list", { name: "Files to send" })).toBeHidden();
+});
+
+test("photo_opens_viewer_and_steps", async ({ page }) => {
+  await withMedia(page, {
+    messages: { [SOFIA_KEY]: [mediaMsg("m1", [att("1", "image"), att("2", "image")]), mediaMsg("m2", [att("3", "image")], "sunset"),
+      mediaMsg("m3", [att("4", "file", { state: "fetching" })])] },
+  });
+  await page.evaluate((k) => (window as any).__mock.progress(k, "m3", "4", 30, 100), SOFIA_KEY);
+  await shot(page, "media_in_chat");
+  await page.getByRole("button", { name: "Open photo p1.jpg" }).click();
+  const viewer = page.getByRole("dialog", { name: "Photo viewer" });
+  await expect(viewer).toContainText("p1.jpg");
+  await expect(viewer).toContainText("1 of 3");
+  await shot(page, "photo_viewer");
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer).toContainText("2 of 3");
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer).toContainText("p3.jpg");
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer).toContainText("3 of 3");
+  await page.keyboard.press("ArrowLeft");
+  await expect(viewer).toContainText("2 of 3");
+  await viewer.getByRole("button", { name: "Save" }).click();
+  expect((await calls(page, "save_attachment")).at(-1).args).toEqual({ msg: "m1", att: "2" });
+  await page.keyboard.press("Escape");
+  await expect(viewer).toBeHidden();
+});
+
+test("video_plays_inline_or_card", async ({ page }) => {
+  await withMedia(page, { messages: { [SOFIA_KEY]: [mediaMsg("m1", [att("v", "video")])] } });
+  // The test server's bytes aren't a playable video: it becomes a file card with Save.
+  const card = page.locator(".msg").getByRole("group", { name: "clip.mp4" });
+  await expect(card).toContainText("Can't play this video here");
+  await card.getByRole("button", { name: "Save" }).click();
+  expect((await calls(page, "save_attachment")).at(-1).args).toEqual({ msg: "m1", att: "v" });
+  // Right-click on an attachment offers "Save as…" in the message menu.
+  await card.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Save as/ }).click();
+  expect(await calls(page, "save_attachment")).toHaveLength(2);
+});
+
+test("progress_and_retry", async ({ page }) => {
+  await withMedia(page, {
+    messages: { [SOFIA_KEY]: [mediaMsg("m1", [att("1", "image", { state: "fetching" })])] },
+  });
+  await page.evaluate((k) => (window as any).__mock.progress(k, "m1", "1", 50, 100), SOFIA_KEY);
+  const bar = page.getByRole("progressbar", { name: "Receiving p1.jpg" });
+  await expect(bar).toHaveAttribute("aria-valuenow", "50");
+  await expect(page.locator(".msg")).toContainText("50%");
+  await page.evaluate(() => (window as any).__mock.update("m1", {
+    attachments: [{ id: "1", name: "p1.jpg", mime: "image/jpeg", size: 1234, kind: "image", state: "failed",
+      has_thumb: true, width: 4, height: 3, duration_ms: null }],
+  }));
+  await expect(page.locator(".msg")).toContainText("Couldn't receive this file.");
+  await expect(bar).toBeHidden();
+  await page.getByRole("button", { name: "Retry" }).click();
+  expect((await calls(page, "retry_attachment")).at(-1).args).toEqual({ msg: "m1", att: "1" });
+});
+
+test("preview_text_for_media", async ({ page }) => {
+  await withMedia(page, { messages: { [SOFIA_KEY]: [mediaMsg("m1", [att("1", "image")])] } });
+  const row = page.getByRole("button", { name: /Sofía/ });
+  await expect(row).toContainText("📷 Photo");
+  await page.evaluate((k) => (window as any).__mock.receiveMedia(k, [
+    { id: "9", name: "report.pdf", mime: "application/pdf", size: 10, kind: "file", state: "fetching", has_thumb: false,
+      width: null, height: null, duration_ms: null },
+    { id: "8", name: "c.mp4", mime: "video/mp4", size: 10, kind: "video", state: "fetching", has_thumb: false,
+      width: null, height: null, duration_ms: null },
+  ]), SOFIA_KEY);
+  await expect(row).toContainText("📎 report.pdf +1");
+});
+
+test("paste_image_stages_it", async ({ page }) => {
+  await withMedia(page);
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.focus();
+  await page.evaluate((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], "image.png", { type: "image/png" }));
+    document.querySelector("textarea")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, pngBytes(10, 10).toString("base64"));
+  await expect(page.getByRole("list", { name: "Files to send" })).toContainText("image.png");
+  expect(await calls(page, "upload_begin")).toHaveLength(1);
+  expect(await calls(page, "upload_finish")).toHaveLength(1);
+  await page.getByRole("button", { name: "Send" }).click();
+  expect((await calls(page, "send")).at(-1).args.attachments).toHaveLength(1);
+});

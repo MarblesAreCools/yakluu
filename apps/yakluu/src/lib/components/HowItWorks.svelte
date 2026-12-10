@@ -8,7 +8,8 @@
     ["🪪", "Verified contacts", "You add people by code and compare safety numbers. Nobody else can connect to you or pretend to be them."],
     ["💾", "Locked on your computer", "Saved messages are encrypted on your disk, with the key kept in your system keychain."],
     ["🧹", "Auto-cleanup", "Each chat keeps the latest 1000 messages. Older ones are deleted on both computers. 📌 Pinned messages are always kept."],
-    ["🛡", "Nothing in a message can run", "Messages are always shown as plain text, so a message can't run code on your computer."],
+    ["📎", "Photos, videos and files", "They travel encrypted straight between your computers and stay encrypted there. Saved copies are ordinary files outside the app, kept until you delete them."],
+    ["🛡", "Nothing in a message can run", "Messages are shown as plain text, and pictures and videos are only shown, so a message can't run code on your computer. YaKluu never opens other files."],
   ];
   const PHONE = [
     ["📱", "Your phone uses your computer", "Your phone doesn't keep your chats. It connects, encrypted, to YaKluu on your computer and shows what's there, so leave your computer on with YaKluu running."],

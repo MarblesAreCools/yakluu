@@ -7,6 +7,7 @@
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
   import { errText } from "../api";
+  import { mediaPreview } from "../media";
   import { isWeb } from "../transport";
 
   let notifyError = $state<string | null>(null);
@@ -30,7 +31,7 @@
   function preview(c: ContactView): string {
     const m = app.messages[c.key]?.at(-1);
     if (!m) return IDLE[c.state];
-    const text = m.body.replace(/\s+/g, " ");
+    const text = mediaPreview(m) ?? m.body.replace(/\s+/g, " ");
     return m.from_me ? `You: ${text}` : text;
   }
 </script>

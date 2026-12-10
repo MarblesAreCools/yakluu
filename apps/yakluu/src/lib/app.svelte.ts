@@ -21,6 +21,8 @@ class AppState {
   /** Every pinned message per chat, most recently pinned first (loaded on opening the chat). */
   pins = $state<Record<string, MessageView[]>>({});
   unread = $state<Record<string, number>>({});
+  /** Attachments on their way (by attachment id), in either direction. */
+  progress = $state<Record<string, { done: number; total: number }>>({});
   /** Bumped when a message arrives in the open chat, so it can offer a "new message" jump. */
   arrivals = $state(0);
   firstRun = $state(false);
@@ -179,6 +181,7 @@ class AppState {
   /** Adds or replaces a message. New, unpinned messages count toward the 1000 kept. */
   upsert(m: MessageView) {
     this.trackPin(m);
+    for (const a of m.attachments ?? []) if (a.state !== "fetching") delete this.progress[a.id];
     const list = (this.messages[m.contact] ??= []);
     const i = list.findIndex((x) => x.id === m.id);
     if (i >= 0) {
@@ -216,6 +219,10 @@ class AppState {
         break;
       case "unread":
         this.unread[ev.contact] = ev.count;
+        break;
+      case "progress":
+        if (ev.done >= ev.total) delete this.progress[ev.att];
+        else this.progress[ev.att] = { done: ev.done, total: ev.total };
         break;
       case "devices":
         if (this.devices !== null) this.loadDevices();
@@ -259,8 +266,8 @@ class AppState {
     this.toastTimer = setTimeout(() => (this.toast = null), TOAST_MS);
   }
 
-  async send(contact: string, body: string, replyTo: string | null) {
-    const m = await api.send(contact, body, replyTo);
+  async send(contact: string, body: string, replyTo: string | null, attachments: string[] = []) {
+    const m = await api.send(contact, body, replyTo, attachments);
     this.upsert(m);
   }
 

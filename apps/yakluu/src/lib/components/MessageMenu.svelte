@@ -3,12 +3,16 @@
   import { scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
   import { d } from "../motion.svelte";
-  import type { MessageView } from "../types";
+  import { present } from "../media";
+  import type { AttachmentView, MessageView } from "../types";
 
   let {
-    m, x, y, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact, onmore,
+    m, x, y, att = null, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact, onmore, onsave,
   }: {
     m: MessageView; x: number; y: number; onclose: () => void;
+    /** The attachment the menu was opened on, if any: offers "Save as…". */
+    att?: AttachmentView | null;
+    onsave: (att: AttachmentView) => void;
     onreply: () => void; onedit: () => void; onpin: () => void; oncopy: () => void; ondelete: () => void;
     onreact: (emoji: string, on: boolean) => void;
     /** "More reactions": the full emoji picker, from where the menu was. */
@@ -86,12 +90,17 @@
     {/each}
     <button class="more" title="More reactions" aria-label="More reactions" onclick={pick(() => onmore(left, top))}>＋</button>
   </div>
+  {#if att && present(att)}
+    <button role="menuitem" onclick={pick(() => onsave(att))}><span>Save as…</span><span class="ic">⤓</span></button>
+  {/if}
   <button role="menuitem" onclick={pick(onreply)}><span>Reply</span><span class="ic">↪</span></button>
   {#if m.from_me}
     <button role="menuitem" onclick={pick(onedit)}><span>Edit message</span><span class="ic">✎</span></button>
   {/if}
   <button role="menuitem" onclick={pick(onpin)}><span>{m.pinned ? "Unpin message" : "Pin message"}</span><span class="ic">📌</span></button>
-  <button role="menuitem" onclick={pick(oncopy)}><span>Copy text</span><span class="ic">⧉</span></button>
+  {#if m.body}
+    <button role="menuitem" onclick={pick(oncopy)}><span>Copy text</span><span class="ic">⧉</span></button>
+  {/if}
   {#if m.from_me}
     <div class="sep" role="separator"></div>
     <button role="menuitem" class="danger" onclick={pick(ondelete)}><span>Delete message</span><span class="ic">🗑</span></button>

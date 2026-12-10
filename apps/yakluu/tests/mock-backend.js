@@ -45,7 +45,71 @@
   let offers = 0;
   const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="240" height="240"><rect width="10" height="10" fill="#fff"/><rect x="1" y="1" width="3" height="3"/></svg>';
 
+  // Attachments: files waiting in the composer, and uploads in progress.
+  const MAX_FILE = 100 * 1024 * 1024;
+  let pick = cfg.pick ?? null;
+  const files = { ...(cfg.files || {}) };
+  const staged = {};
+  const uploads = {};
+  const kindOf = (mime) =>
+    ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mime) ? "image"
+      : ["video/mp4", "video/webm", "video/quicktime"].includes(mime) ? "video" : "file";
+  const stage = (name, size, mime) => {
+    const id = hexId();
+    staged[id] = { id, name, mime, size, kind: kindOf(mime) };
+    return structuredClone(staged[id]);
+  };
+  const sniff = (b) => (b.startsWith("\x89PNG") ? "image/png" : b.startsWith("\xff\xd8") ? "image/jpeg" : "application/octet-stream");
+
   const handlers = {
+    "plugin:dialog|open": () => structuredClone(pick),
+    attach_paths: ({ paths }) => {
+      const out = [];
+      for (const p of paths) {
+        const name = p.split("/").pop();
+        const f = files[p] ?? { size: 1000, mime: "application/octet-stream" };
+        if (f.size > MAX_FILE) {
+          for (const s of out) delete staged[s.id];
+          throw `“${name}” is bigger than 100 MB.`;
+        }
+        out.push(stage(name, f.size, f.mime));
+      }
+      return out;
+    },
+    upload_begin: ({ name, size }) => {
+      if (size > MAX_FILE) throw `“${name}” is bigger than 100 MB.`;
+      const id = hexId();
+      uploads[id] = { name, size, got: 0, head: "" };
+      return id;
+    },
+    upload_chunk: ({ id, offset, dataB64 }) => {
+      const u = uploads[id];
+      if (!u || offset !== u.got) throw "The file didn't arrive in one piece. Try adding it again.";
+      const bytes = atob(dataB64);
+      if (!u.head) u.head = bytes.slice(0, 8);
+      u.got += bytes.length;
+      return null;
+    },
+    upload_finish: ({ id }) => {
+      const u = uploads[id];
+      delete uploads[id];
+      if (!u || u.got !== u.size) throw "The file didn't arrive completely. Try adding it again.";
+      const mime = sniff(u.head);
+      staged[id] = { id, name: u.name, mime, size: u.size, kind: kindOf(mime) };
+      return structuredClone(staged[id]);
+    },
+    set_poster: () => null,
+    discard_staged: ({ id }) => {
+      delete staged[id];
+      return null;
+    },
+    save_attachment: () => true,
+    retry_attachment: ({ msg, att }) => {
+      const m = find(msg);
+      for (const a of m.attachments ?? []) if (a.id === att) a.state = "fetching";
+      emit("ui-event", { type: "message", message: structuredClone(m) });
+      return null;
+    },
     pair_start: () => {
       offers++;
       return {
@@ -112,11 +176,18 @@
       const end = before ? list.findIndex((m) => m.id === before) : list.length;
       return structuredClone(list.slice(Math.max(0, end - 50), end));
     },
-    send: ({ contact, body, replyTo }) => {
-      if (!body.trim()) throw "Message is empty.";
+    send: ({ contact, body, replyTo, attachments }) => {
+      const ids = attachments ?? [];
+      if (ids.some((id) => !staged[id])) throw "That file is no longer waiting to be sent. Add it again.";
+      if (!body.trim() && !ids.length) throw "Message is empty.";
+      const atts = ids.map((id) => {
+        const s = staged[id];
+        delete staged[id];
+        return { ...s, state: "local", has_thumb: s.kind === "image", width: null, height: null, duration_ms: null };
+      });
       const m = {
         id: hexId(), contact, from_me: true, ts: Date.now(), body: body.trim(),
-        reply_to: replyTo ?? null, edited: false, pinned: false, status: "waiting", reactions: [],
+        reply_to: replyTo ?? null, edited: false, pinned: false, status: "waiting", reactions: [], attachments: atts,
       };
       (messages[contact] ||= []).push(m);
       return structuredClone(m);
@@ -186,10 +257,23 @@
             emit("ui-event", { type: "message", message: structuredClone(m) });
           }
     },
-    receive(contact, body) {
+    setPick(p) {
+      pick = p;
+    },
+    setFile(path, f) {
+      files[path] = f;
+    },
+    /** Bytes of an attachment on their way. */
+    progress(contact, msg, att, done, total) {
+      emit("ui-event", { type: "progress", contact, msg, att, done, total });
+    },
+    receiveMedia(contact, attachments, body = "") {
+      return this.receive(contact, body, attachments);
+    },
+    receive(contact, body, attachments = []) {
       const m = {
         id: hexId(), contact, from_me: false, ts: Date.now(), body, reply_to: null,
-        edited: false, pinned: false, status: "received", reactions: [],
+        edited: false, pinned: false, status: "received", reactions: [], attachments,
       };
       (messages[contact] ||= []).push(m);
       emit("ui-event", { type: "message", message: structuredClone(m) });

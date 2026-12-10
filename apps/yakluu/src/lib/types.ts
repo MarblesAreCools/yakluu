@@ -23,6 +23,33 @@ export interface Reaction {
   mine: boolean;
 }
 
+export type AttKind = "image" | "video" | "file";
+/** Where a file's bytes are: sent from here, on the way, here, or given up on. */
+export type AttState = "local" | "fetching" | "done" | "failed";
+
+/** A file on a message. Its thumbnail and bytes are fetched separately. */
+export interface AttachmentView {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: AttKind;
+  state: AttState;
+  has_thumb: boolean;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+}
+
+/** A file waiting in the composer. */
+export interface Staged {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  kind: AttKind;
+}
+
 export interface MessageView {
   id: string;
   contact: string;
@@ -34,6 +61,7 @@ export interface MessageView {
   pinned: boolean;
   status: Status;
   reactions: Reaction[];
+  attachments: AttachmentView[];
 }
 
 export interface InitialState {
@@ -51,7 +79,8 @@ export type UiEvent =
   | { type: "contact"; contact: ContactView }
   | { type: "connection"; contact: string; state: ConnState }
   | { type: "unread"; contact: string; count: number }
-  | { type: "devices" };
+  | { type: "devices" }
+  | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number };
 
 /** A pairing offer for a phone: the code in the QR, valid until `expires_at` (Unix ms). */
 export interface PairOffer {

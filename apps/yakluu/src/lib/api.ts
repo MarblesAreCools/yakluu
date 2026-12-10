@@ -1,6 +1,6 @@
 // Typed wrappers around the Rust commands. Errors arrive as plain strings.
 import { isWeb, transport } from "./transport";
-import type { ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, UiEvent } from "./types";
+import type { ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent } from "./types";
 
 const invoke = <T>(cmd: string, args?: Record<string, unknown>) => transport.invoke<T>(cmd, args);
 
@@ -10,8 +10,23 @@ export const api = {
     invoke<{ safety_number: string; contact: ContactView }>("add_contact", { code, nickname }),
   messages: (contact: string, before: string | null = null) =>
     invoke<MessageView[]>("messages", { contact, before }),
-  send: (contact: string, body: string, replyTo: string | null) =>
-    invoke<MessageView>("send", { contact, body, replyTo }),
+  send: (contact: string, body: string, replyTo: string | null, attachments: string[] = []) =>
+    invoke<MessageView>("send", { contact, body, replyTo, attachments }),
+  // Attachments.
+  attachPaths: (paths: string[]) => invoke<Staged[]>("attach_paths", { paths }),
+  uploadBegin: (name: string, size: number) => invoke<string>("upload_begin", { name, size }),
+  uploadChunk: (id: string, offset: number, dataB64: string) =>
+    invoke<null>("upload_chunk", { id, offset, dataB64 }),
+  uploadFinish: (id: string) => invoke<Staged>("upload_finish", { id }),
+  setPoster: (id: string, thumbB64: string, width: number, height: number, durationMs: number | null) =>
+    invoke<null>("set_poster", { id, thumbB64, width, height, durationMs }),
+  discardStaged: (id: string) => invoke<null>("discard_staged", { id }),
+  /** Desktop: asks where, then saves a copy. False if cancelled. */
+  saveAttachment: (msg: string, att: string) => invoke<boolean>("save_attachment", { msg, att }),
+  retryAttachment: (msg: string, att: string) => invoke<null>("retry_attachment", { msg, att }),
+  /** Phone: up to 512 KiB of an attachment (or its thumbnail), as base64. */
+  mediaRead: (msg: string, att: string, offset: number, len: number, thumb: boolean) =>
+    invoke<string>("media_read", { msg, att, offset, len, thumb }),
   edit: (id: string, body: string) => invoke<MessageView>("edit", { id, body }),
   delete: (id: string) => invoke<null>("delete", { id }),
   react: (id: string, emoji: string, on: boolean) =>

@@ -2,10 +2,11 @@
   import { fade, fly, scale, slide } from "svelte/transition";
   import { d } from "../motion.svelte";
   import type { MessageView } from "../types";
+  import Attachments from "./Attachments.svelte";
   import Avatar from "./Avatar.svelte";
 
   let {
-    m, name, avatar, replyText, onreply, onreact, onmenu, onpicker, flash = false,
+    m, name, avatar, replyText, onreply, onreact, onmenu, onpicker, onopen, onsave, onretry, flash = false,
   }: {
     m: MessageView; name: string; avatar: string | null; replyText: string | null;
     /** Briefly highlights the message, after jumping to it from the pins panel. */
@@ -13,9 +14,12 @@
     onreply: () => void; onreact: (emoji: string, on: boolean) => void;
     /** Open the emoji picker to react, with its corner at (x, y). */
     onpicker: (x: number, y: number) => void;
-    /** Opens the message menu at a point on screen. */
-    onmenu: (x: number, y: number) => void;
+    /** Opens the message menu at a point on screen (for an attachment, if one was targeted). */
+    onmenu: (x: number, y: number, att?: string) => void;
+    onopen: (att: string) => void; onsave: (att: string) => void; onretry: (att: string) => void;
   } = $props();
+  const hasAtts = $derived((m.attachments ?? []).length > 0);
+  const attAt = (t: EventTarget | null) => (t as HTMLElement | null)?.closest?.("[data-att]")?.getAttribute("data-att") ?? undefined;
 
   const groups = $derived.by(() => {
     const map = new Map<string, { emoji: string; count: number; mine: boolean }>();
@@ -40,12 +44,13 @@
     pressEnd();
     const x = e.clientX;
     const y = e.clientY;
+    const att = attAt(e.target);
     press = {
       x,
       y,
       timer: setTimeout(() => {
         press = null;
-        onmenu(x, y);
+        onmenu(x, y, att);
       }, LONG_PRESS_MS),
     };
   }
@@ -61,7 +66,7 @@
 
   function contextmenu(e: MouseEvent) {
     e.preventDefault();
-    onmenu(e.clientX, e.clientY);
+    onmenu(e.clientX, e.clientY, attAt(e.target));
   }
 
   /** Opens the menu just under a toolbar button. */
@@ -78,7 +83,8 @@
   <div class="col">
     <div class="bub" class:pinned={m.pinned}>
       {#if replyText !== null}<div class="reply">↪ {replyText}</div>{/if}
-      <span class="text">{m.body}</span>
+      {#if hasAtts}<Attachments {m} {onopen} {onsave} {onretry} />{/if}
+      {#if m.body || !hasAtts}<span class="text">{m.body}</span>{/if}
     </div>
     {#if groups.length}
       <div class="reacts" transition:slide={{ duration: d(140) }}>

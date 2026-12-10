@@ -1,16 +1,20 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { fly, slide } from "svelte/transition";
   import { api, errText, RETAIN } from "../api";
   import { app } from "../app.svelte";
   import { d, motion } from "../motion.svelte";
-  import type { ContactView, MessageView } from "../types";
+  import { addPoster, mediaPreview, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
+  import { isWeb } from "../transport";
+  import type { AttachmentView, ContactView, MessageView } from "../types";
+  import AttachChips, { type Chip } from "./AttachChips.svelte";
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
   import ConfirmDelete from "./ConfirmDelete.svelte";
   import Message from "./Message.svelte";
   import MessageMenu from "./MessageMenu.svelte";
   import PinsPanel from "./PinsPanel.svelte";
+  import Viewer, { type Photo } from "./Viewer.svelte";
 
   let { contact }: { contact: ContactView } = $props();
 
@@ -31,7 +35,13 @@
   let list: HTMLDivElement | undefined = $state();
   let box: HTMLTextAreaElement | undefined = $state();
   let pill = $state(false);
-  let menu = $state<{ id: string; x: number; y: number } | null>(null);
+  let menu = $state<{ id: string; x: number; y: number; att?: string } | null>(null);
+  /** Files waiting to go with the next message. */
+  let chips = $state<Chip[]>([]);
+  const adding = $derived(chips.some((c) => c.uploading !== undefined));
+  let fileInput: HTMLInputElement | undefined = $state();
+  /** The photo viewer, open at one photo of this chat. */
+  let viewing = $state<number | null>(null);
   /** The emoji picker: for the message box, or (with `react`) to react to that message. */
   let picker = $state<{ x: number; y: number; react: string | null } | null>(null);
   let EmojiPicker = $state<typeof import("./EmojiPicker.svelte").default | null>(null);
@@ -90,6 +100,141 @@
     if (menu && !menuMsg) menu = null;
     if (confirming && !confirmMsg) confirming = null;
   });
+  // Every photo here, oldest first, for stepping through in the viewer.
+  const photos = $derived<Photo[]>(
+    msgs.flatMap((m) => (m.attachments ?? []).filter((a) => a.kind === "image" && present(a)).map((att) => ({ msg: m.id, att }))),
+  );
+  const menuAtt = $derived(menu?.att ? (menuMsg?.attachments ?? []).find((a) => a.id === menu!.att) ?? null : null);
+
+  function openPhoto(msg: string, att: string) {
+    const i = photos.findIndex((p) => p.msg === msg && p.att.id === att);
+    if (i >= 0) viewing = i;
+  }
+
+  async function save(msg: string, att: AttachmentView) {
+    error = null;
+    try {
+      await api.saveAttachment(msg, att.id);
+    } catch (e) {
+      error = errText(e);
+    }
+  }
+
+  /** Refused before anything is copied: too many files at once. */
+  function roomFor(n: number): boolean {
+    if (chips.length + n > MAX_FILES) {
+      error = tooMany;
+      return false;
+    }
+    return true;
+  }
+
+  /** Desktop: files on this computer (the 📎 picker, or dropped on the window). */
+  async function addPaths(paths: string[]) {
+    if (!paths.length || !roomFor(paths.length)) return;
+    error = null;
+    try {
+      const staged = await api.attachPaths(paths);
+      for (const s of staged) {
+        chips.push({ ...s, preview: s.kind === "image" ? stagedUrl(s.id) : undefined });
+        addPoster(s, stagedUrl(s.id));
+      }
+    } catch (e) {
+      error = errText(e);
+    }
+  }
+
+  /** Files from the page itself (pasted, or picked on a phone), sent to the computer in pieces. */
+  async function addFiles(files: File[]) {
+    if (!files.length || !roomFor(files.length)) return;
+    const big = files.find((f) => f.size > MAX_FILE);
+    if (big) {
+      error = tooBig(big.name);
+      return;
+    }
+    error = null;
+    await Promise.all(
+      files.map(async (f, i) => {
+        const tmp: Chip = { id: `adding-${Date.now()}-${i}`, name: f.name || "file", mime: f.type, size: f.size, kind: "file", uploading: 0 };
+        chips.push(tmp);
+        const at = () => chips.findIndex((c) => c.id === tmp.id);
+        try {
+          const s = await upload(f, (done) => {
+            const k = at();
+            if (k >= 0) chips[k].uploading = Math.floor((done * 100) / Math.max(1, f.size));
+          });
+          const local = URL.createObjectURL(f);
+          const k = at();
+          if (k < 0) {
+            // Removed while adding (the chat closed): don't keep it on the computer.
+            api.discardStaged(s.id).catch(() => {});
+            URL.revokeObjectURL(local);
+            return;
+          }
+          chips[k] = { ...s, preview: s.kind === "image" ? local : undefined };
+          addPoster(s, local);
+          if (s.kind !== "image") URL.revokeObjectURL(local);
+        } catch (e) {
+          error = errText(e);
+          const k = at();
+          if (k >= 0) chips.splice(k, 1);
+        }
+      }),
+    );
+  }
+
+  function removeChip(c: Chip) {
+    chips = chips.filter((x) => x.id !== c.id);
+    if (c.preview?.startsWith("blob:")) URL.revokeObjectURL(c.preview);
+    api.discardStaged(c.id).catch(() => {});
+  }
+
+  async function pickFiles() {
+    if (isWeb) {
+      fileInput?.click();
+      return;
+    }
+    error = null;
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({ multiple: true, directory: false, title: "Attach files" });
+      if (picked) await addPaths(Array.isArray(picked) ? picked : [picked]);
+    } catch (e) {
+      error = errText(e);
+    }
+  }
+
+  function paste(e: ClipboardEvent) {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (!files.length) return;
+    e.preventDefault();
+    addFiles(files);
+  }
+
+  // Desktop: files dropped on the window come with their paths.
+  let unlistenDrop: (() => void) | undefined;
+  onMount(() => {
+    if (isWeb) return;
+    let gone = false;
+    import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((e) => {
+          if (e.payload.type === "drop") addPaths(e.payload.paths);
+        }),
+      )
+      .then((un) => (gone ? un() : (unlistenDrop = un)))
+      .catch(() => {});
+    return () => {
+      gone = true;
+      unlistenDrop?.();
+    };
+  });
+
+  // Files left in the composer when the chat closes aren't kept.
+  onDestroy(() => {
+    for (const c of chips) if (c.uploading === undefined) removeChip(c);
+  });
+
   const showRelay = $derived(contact.state === "relay" && !app.relayDismissed[contact.key]);
   const length = $derived([...text].length);
 
@@ -172,7 +317,8 @@
   let sending = false;
   async function submit() {
     const body = text.trim();
-    if (!body || sending || app.sendingPaused) return;
+    const files = editing ? [] : chips.filter((c) => c.uploading === undefined);
+    if ((!body && !files.length) || (files.length && adding) || sending || app.sendingPaused) return;
     sending = true;
     error = null;
     const draft = text;
@@ -184,7 +330,12 @@
     replyTo = null;
     try {
       if (target) app.upsert(await api.edit(target.id, body));
-      else await app.send(contact.key, body, reply?.id ?? null);
+      else {
+        await app.send(contact.key, body, reply?.id ?? null, files.map((c) => c.id));
+        const sent = new Set(files.map((c) => c.id));
+        for (const c of files) if (c.preview?.startsWith("blob:")) URL.revokeObjectURL(c.preview);
+        chips = chips.filter((c) => !sent.has(c.id));
+      }
     } catch (e) {
       error = errText(e);
       // Put it back so nothing is lost, unless they've already started something new.
@@ -200,7 +351,7 @@
 
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || menu || picker || confirming || pinsOpen || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || menu || picker || confirming || pinsOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     // Space presses whatever button has focus; it never starts a message.
     if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
@@ -297,7 +448,9 @@
   }
 
   const snippet = (id: string | null) =>
-    id === null ? null : (byId.get(id)?.body.split("\n")[0] ?? "Message no longer kept");
+    id === null ? null : (byId.has(id) ? label(byId.get(id)!).split("\n")[0] : "Message no longer kept");
+  /** A message's text, or what it carries if it has no caption. */
+  const label = (m: MessageView) => m.body || mediaPreview(m) || "";
 </script>
 
 <svelte:window onkeydown={typeAnywhere} />
@@ -305,7 +458,7 @@
 {#if menu && menuMsg}
   {@const m = menuMsg}
   {#key menu}
-  <MessageMenu {m} x={menu.x} y={menu.y} onclose={() => (menu = null)}
+  <MessageMenu {m} x={menu.x} y={menu.y} att={menuAtt} onsave={(a) => save(m.id, a)} onclose={() => (menu = null)}
     onreply={() => reply(m)} onedit={() => startEdit(m)} onpin={() => act(() => api.pin(m.id, !m.pinned))}
     oncopy={() => copy(m)} ondelete={() => (confirming = m)}
     onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
@@ -320,9 +473,12 @@
       onpick={(e) => (target ? act(() => api.react(target, e, true)) : insertEmoji(e))} />
   {/key}
 {/if}
+{#if viewing !== null && photos.length}
+  <Viewer {photos} start={viewing} onclose={() => (viewing = null)} onsave={(p) => save(p.msg, p.att)} />
+{/if}
 {#if confirming && confirmMsg}
   {@const m = confirmMsg}
-  <ConfirmDelete body={m.body} oncancel={() => (confirming = null)}
+  <ConfirmDelete body={label(m)} oncancel={() => (confirming = null)}
     onconfirm={() => { remove(m); confirming = null; }} />
 {/if}
 
@@ -363,7 +519,7 @@
 
   {#if pinned.length}
     <button class="pinbar" bind:this={pinBar} transition:slide={{ duration: d(160) }} onclick={() => (pinsOpen = true)}>
-      📌 <b>Pinned:</b> <span class="ptext">“{pinned[0].body}”</span>
+      📌 <b>Pinned:</b> <span class="ptext">“{label(pinned[0])}”</span>
       {#if pinned.length > 1}<span class="more">and {pinned.length - 1} more</span>{/if}
     </button>
   {/if}
@@ -388,7 +544,16 @@
           replyText={snippet(m.reply_to)}
           onreply={() => reply(m)}
           onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
-          onmenu={(x, y) => (menu = { id: m.id, x, y })}
+          onmenu={(x, y, att) => (menu = { id: m.id, x, y, att })}
+          onopen={(att) => openPhoto(m.id, att)}
+          onsave={(att) => {
+            const a = m.attachments.find((x) => x.id === att);
+            if (a) save(m.id, a);
+          }}
+          onretry={(att) => act(async () => {
+            await api.retryAttachment(m.id, att);
+            return null;
+          })}
           onpicker={(x, y) => showPicker(x, y, m.id)}
           flash={flash === m.id}
         />
@@ -411,17 +576,32 @@
         <button class="x" aria-label="Cancel" onclick={cancelContext}>✕</button>
       </div>
     {/if}
+    {#if chips.length && !editing}
+      <AttachChips {chips} onremove={removeChip} />
+    {/if}
     <div class="row">
+      <button class="attach" aria-label="Attach files" title="Attach files" disabled={chips.length >= MAX_FILES || !!editing}
+        onclick={pickFiles}>📎</button>
+      {#if isWeb}
+        <input class="hidden" type="file" multiple bind:this={fileInput}
+          onchange={(e) => {
+            const input = e.currentTarget;
+            addFiles([...(input.files ?? [])]);
+            input.value = "";
+          }} />
+      {/if}
       <button class="emoji" aria-label="Emoji" title="Emoji" aria-expanded={!!picker && !picker.react} aria-haspopup="dialog" data-emoji-opener onclick={openPicker}>😊</button>
       <textarea
         bind:this={box}
         bind:value={text}
         onkeydown={keydown}
+        onpaste={paste}
         rows="1"
         maxlength={MAX_BODY}
         placeholder={app.sendingPaused ? "Sending is paused until your computer is back" : `Message ${contact.name}…`}
       ></textarea>
-      <button class="send" aria-label={editing ? "Save edit" : "Send"} disabled={!text.trim() || app.sendingPaused} onclick={submit}>{editing ? "✓" : "➤"}</button>
+      <button class="send" aria-label={editing ? "Save edit" : "Send"}
+        disabled={!(text.trim() || (!editing && chips.length)) || (!editing && adding) || app.sendingPaused} onclick={submit}>{editing ? "✓" : "➤"}</button>
     </div>
   </div>
 </section>
@@ -434,6 +614,10 @@
   @media (max-width: 600px) {
     .back { display: grid; place-items: center; }
     .head { padding: 0 10px; gap: 8px; }
+    /* Phones: a little tighter, so the message box keeps its room beside 📎 and 😊. */
+    .main .compose { margin: 0 8px 10px; }
+    .main .row { gap: 4px; padding: 6px; }
+    .row .attach, .row .emoji { width: 30px; }
   }
   .head { height: 58px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; padding: 0 18px; flex: none; }
   .who { flex: 1; min-width: 0; }
@@ -477,6 +661,11 @@
   .context { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; color: var(--muted); font-size: 12px; }
   .context span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row { display: flex; align-items: flex-end; gap: 10px; padding: 8px 8px 8px 8px; }
+  .attach { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; font-size: 18px; flex: none; opacity: 0.75;
+    transition: opacity 0.12s; }
+  .attach:hover:not(:disabled) { opacity: 1; background: var(--panel2); }
+  .attach:disabled { opacity: 0.3; cursor: default; }
+  .hidden { display: none; }
   .emoji { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; font-size: 20px; flex: none; opacity: 0.75;
     filter: grayscale(0.6); transition: opacity 0.12s, filter 0.12s; }
   .emoji:hover, .emoji[aria-expanded="true"] { opacity: 1; filter: none; background: var(--panel2); }
