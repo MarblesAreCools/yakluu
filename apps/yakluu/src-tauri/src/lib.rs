@@ -168,6 +168,7 @@ pub fn run() {
             commands::get_state,
             commands::add_contact,
             commands::messages,
+            commands::pinned,
             commands::send,
             commands::edit,
             commands::delete,

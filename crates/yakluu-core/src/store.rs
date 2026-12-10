@@ -192,6 +192,22 @@ impl Store {
         Ok(out)
     }
 
+    /// Every pinned message for `contact`, however old, most recently pinned first.
+    pub fn pinned(&self, contact: &Key) -> Result<Vec<Message>, StoreError> {
+        let db = self.db();
+        let mut st = db
+            .prepare("SELECT json FROM messages WHERE contact = ?1 AND pinned = 1")
+            .map_err(io)?;
+        let rows = st
+            .query_map([&contact[..]], |r| r.get::<_, String>(0))
+            .map_err(io)?;
+        let mut out: Vec<Message> = rows
+            .map(|j| serde_json::from_str(&j.map_err(io)?).map_err(io))
+            .collect::<Result<_, _>>()?;
+        out.sort_by(|a, b| (b.pin_ts, b.ts, b.id).cmp(&(a.pin_ts, a.ts, a.id)));
+        Ok(out)
+    }
+
     /// Unpinned messages for `contact`, newest first: (id, ts, grace_until).
     /// Deletes a message for good: a later pin can't bring it back.
     pub fn delete_forever(&self, id: &MsgId) -> Result<(), StoreError> {
@@ -365,6 +381,38 @@ mod tests {
             status: MessageStatus::Waiting,
             reactions: vec![],
         }
+    }
+
+    #[test]
+    fn pinned_lists_all_pins_newest_pin_first() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        s.add_contact(&contact(2)).unwrap();
+        s.add_contact(&contact(3)).unwrap();
+        let mut pins = vec![];
+        for i in 0..200 {
+            let mut m = msg(2, 1000 + i, &format!("m{i}"));
+            // Pinned in the order b (oldest message), a, c.
+            let pin_ts = match i {
+                0 => Some(50),
+                100 => Some(40),
+                199 => Some(60),
+                _ => None,
+            };
+            if let Some(t) = pin_ts {
+                m.pinned = true;
+                m.pin_ts = t;
+                pins.push(m.clone());
+            }
+            s.upsert_message(&m).unwrap();
+        }
+        let mut other = msg(3, 5, "elsewhere");
+        other.pinned = true;
+        other.pin_ts = 99;
+        s.upsert_message(&other).unwrap();
+
+        let got: Vec<_> = s.pinned(&[2; 32]).unwrap().into_iter().map(|m| m.body).collect();
+        assert_eq!(got, vec!["m199", "m0", "m100"]);
+        assert!(pins.iter().all(|p| p.pinned));
     }
 
     #[test]

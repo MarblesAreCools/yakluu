@@ -2,6 +2,7 @@ const COMMANDS: &[&str] = &[
     "get_state",
     "add_contact",
     "messages",
+    "pinned",
     "send",
     "edit",
     "delete",

@@ -9,6 +9,7 @@
     "allow-get-state",
     "allow-add-contact",
     "allow-messages",
+    "allow-pinned",
     "allow-send",
     "allow-edit",
     "allow-delete",

@@ -225,6 +225,12 @@
           "markdownDescription": "Enables the pin command without any pre-configured scope."
         },
         {
+          "description": "Enables the pinned command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-pinned",
+          "markdownDescription": "Enables the pinned command without any pre-configured scope."
+        },
+        {
           "description": "Enables the react command without any pre-configured scope.",
           "type": "string",
           "const": "allow-react",
@@ -307,6 +313,12 @@
           "type": "string",
           "const": "deny-pin",
           "markdownDescription": "Denies the pin command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the pinned command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-pinned",
+          "markdownDescription": "Denies the pinned command without any pre-configured scope."
         },
         {
           "description": "Denies the react command without any pre-configured scope.",

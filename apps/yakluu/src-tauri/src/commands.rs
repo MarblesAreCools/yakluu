@@ -145,6 +145,13 @@ pub fn messages_impl(
     Ok(list.iter().map(message_view).collect())
 }
 
+pub fn pinned_impl(core: &AppCore, contact: &str) -> Result<Vec<MessageView>, String> {
+    let r = core.running()?;
+    let key = key_from_hex(contact)?;
+    let list = r.store.pinned(&key).map_err(err)?;
+    Ok(list.iter().map(message_view).collect())
+}
+
 pub fn send_impl(
     core: &AppCore,
     contact: &str,
@@ -252,6 +259,11 @@ pub fn messages(
     before: Option<String>,
 ) -> Result<Vec<MessageView>, String> {
     messages_impl(&core, &contact, before)
+}
+
+#[tauri::command]
+pub fn pinned(core: State<'_, AppCore>, contact: String) -> Result<Vec<MessageView>, String> {
+    pinned_impl(&core, &contact)
 }
 
 #[tauri::command]
