@@ -44,6 +44,7 @@
       return on;
     },
     set_viewing: () => null,
+    set_badge: () => null,
     dismiss_first_run: () => {
       state.first_run = false;
       return null;

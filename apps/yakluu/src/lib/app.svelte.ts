@@ -163,6 +163,11 @@ class AppState {
     }
   }
 
+  /** Unread messages across every chat, for the app icon's badge. */
+  get unreadTotal() {
+    return Object.values(this.unread).reduce((a, b) => a + b, 0);
+  }
+
   setFocused(on: boolean) {
     this.focused = on;
     if (on && this.selected) this.unread[this.selected] = 0;

@@ -20,6 +20,7 @@ export const api = {
     invoke<Me>("set_profile", { name, avatarB64 }),
   dismissFirstRun: () => invoke<null>("dismiss_first_run"),
   setViewing: (contact: string | null) => invoke<null>("set_viewing", { contact }),
+  setBadge: (count: number) => invoke<null>("set_badge", { count }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<boolean>("set_autostart", { on }),
   onUiEvent: (cb: (ev: UiEvent) => void) => listen<UiEvent>("ui-event", (e) => cb(e.payload)),

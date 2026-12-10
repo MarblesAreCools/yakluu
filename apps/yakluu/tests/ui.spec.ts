@@ -560,3 +560,27 @@ test("no_browser_menu_outside_text", async ({ page }) => {
   expect(await prevented(".side")).toBe(true);
   expect(await prevented("textarea")).toBe(false);
 });
+
+test("badge_follows_unread_total", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()] });
+  const badge = async () => {
+    const all = await calls(page, "set_badge");
+    return (all.at(-1) as { args: { count: number } } | undefined)?.args.count;
+  };
+  const receive = (key: string, body: string) =>
+    page.evaluate(([k, b]) => (window as any).__mock.receive(k, b), [key, body]);
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await expect.poll(badge).toBe(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  for (const b of ["a", "b", "c"]) await receive(PABLO_KEY, b);
+  for (const b of ["d", "e"]) await receive(SOFIA_KEY, b);
+  await expect.poll(badge).toBe(5);
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await expect.poll(badge).toBe(2);
+  await receive(PABLO_KEY, "f");
+  await expect.poll(badge).toBe(3);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(badge).toBe(2);
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await expect.poll(badge).toBe(0);
+});

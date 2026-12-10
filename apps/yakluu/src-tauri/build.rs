@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "set_profile",
     "dismiss_first_run",
     "set_viewing",
+    "set_badge",
     "get_autostart",
     "set_autostart",
 ];

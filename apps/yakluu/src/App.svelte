@@ -17,6 +17,11 @@
     api.setViewing(on).catch(() => {});
   });
 
+  // The red count on the Dock / taskbar icon.
+  $effect(() => {
+    api.setBadge(app.unreadTotal).catch(() => {});
+  });
+
   // No Reload/Inspect menu on right-click; text fields keep copy and paste.
   function noBrowserMenu(e: MouseEvent) {
     if (!(e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable]")) e.preventDefault();

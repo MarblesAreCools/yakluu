@@ -3,6 +3,7 @@
 pub mod commands;
 pub mod core;
 #[cfg(debug_assertions)]
+mod badge;
 mod dev;
 mod notify;
 mod tray;
@@ -175,6 +176,7 @@ pub fn run() {
             commands::set_profile,
             commands::dismiss_first_run,
             commands::set_viewing,
+            badge::set_badge,
             get_autostart,
             set_autostart
         ])
