@@ -1,11 +1,13 @@
 //! The YaKluu desktop app.
 
+mod awake;
 mod badge;
 pub mod commands;
 pub mod core;
 #[cfg(debug_assertions)]
 mod dev;
 mod notify;
+mod push;
 pub mod remote;
 mod tray;
 mod unread;
@@ -116,6 +118,28 @@ fn autostart_location_ok(exe: &std::path::Path) -> bool {
     !(p.contains("/AppTranslocation/") || p.starts_with("/Volumes/"))
 }
 
+/// Tells phones with notifications on about an unread arrival, in the background.
+fn push_arrival(core: &AppCore, running: &crate::core::Running, contact: &yakluu_core::Key) {
+    let Some(pusher) = running.pusher.clone() else {
+        return;
+    };
+    let store = running.store.clone();
+    let name = running
+        .store
+        .contact(contact)
+        .ok()
+        .flatten()
+        .map(|c| crate::core::display_name(&c))
+        .unwrap_or_else(|| "your contact".into());
+    let total = core.unread_total();
+    let contact = *contact;
+    tauri::async_runtime::spawn(async move {
+        pusher
+            .notify(&store, &contact, &name, total, std::time::Instant::now())
+            .await;
+    });
+}
+
 pub fn run() {
     let mut builder = tauri::Builder::default();
     if !dev_mode() {
@@ -145,6 +169,8 @@ pub fn run() {
                 NetMode::Internet,
             ));
             app.manage(core);
+            app.manage(awake::Awake::default());
+            app.state::<awake::Awake>().refresh(&app.state::<AppCore>());
 
             setup_autostart(app, &data_dir, dev);
             tray::install(app)?;
@@ -163,6 +189,11 @@ pub fn run() {
                     loop {
                         match events.recv().await {
                             Ok(view) => {
+                                if view == crate::core::UiEventView::Devices {
+                                    window
+                                        .state::<awake::Awake>()
+                                        .refresh(&window.state::<AppCore>());
+                                }
                                 let _ = window.emit("ui-event", view);
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -182,7 +213,9 @@ pub fn run() {
                             core.publish(view);
                         }
                         if let yakluu_core::messenger::UiEvent::Arrived { contact, .. } = &ev {
-                            core.on_arrived(contact);
+                            if core.on_arrived(contact) {
+                                push_arrival(&core, running, contact);
+                            }
                         }
                     }
                 });
@@ -213,6 +246,8 @@ pub fn run() {
             remote::pair_cancel,
             remote::devices,
             remote::remove_device,
+            awake::get_keep_awake,
+            awake::set_keep_awake,
             badge::set_badge,
             get_autostart,
             set_autostart

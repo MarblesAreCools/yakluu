@@ -404,9 +404,12 @@ async fn session(core: &AppCore, peer: Key, conn: Connection) {
     }
     // Subscribe before welcoming, so nothing that happens after Welcome is missed.
     let mut events = core.subscribe();
-    let welcome = Frame::Welcome {
-        vapid_public: String::new(),
-    };
+    let vapid_public = core
+        .running()
+        .ok()
+        .and_then(|r| r.pusher.as_ref().map(|p| p.vapid_public()))
+        .unwrap_or_default();
+    let welcome = Frame::Welcome { vapid_public };
     if write_frame(&mut send, &welcome).await.is_err() {
         return;
     }

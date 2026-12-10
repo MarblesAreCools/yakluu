@@ -213,6 +213,12 @@
           "markdownDescription": "Enables the get_autostart command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_keep_awake command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-keep-awake",
+          "markdownDescription": "Enables the get_keep_awake command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_state command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-state",
@@ -285,6 +291,12 @@
           "markdownDescription": "Enables the set_badge command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_keep_awake command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-keep-awake",
+          "markdownDescription": "Enables the set_keep_awake command without any pre-configured scope."
+        },
+        {
           "description": "Enables the set_profile command without any pre-configured scope.",
           "type": "string",
           "const": "allow-set-profile",
@@ -331,6 +343,12 @@
           "type": "string",
           "const": "deny-get-autostart",
           "markdownDescription": "Denies the get_autostart command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_keep_awake command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-keep-awake",
+          "markdownDescription": "Denies the get_keep_awake command without any pre-configured scope."
         },
         {
           "description": "Denies the get_state command without any pre-configured scope.",
@@ -403,6 +421,12 @@
           "type": "string",
           "const": "deny-set-badge",
           "markdownDescription": "Denies the set_badge command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_keep_awake command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-keep-awake",
+          "markdownDescription": "Denies the set_keep_awake command without any pre-configured scope."
         },
         {
           "description": "Denies the set_profile command without any pre-configured scope.",

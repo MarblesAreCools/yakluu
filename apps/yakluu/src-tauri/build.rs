@@ -16,6 +16,8 @@ const COMMANDS: &[&str] = &[
     "pair_cancel",
     "devices",
     "remove_device",
+    "get_keep_awake",
+    "set_keep_awake",
     "set_badge",
     "get_autostart",
     "set_autostart",

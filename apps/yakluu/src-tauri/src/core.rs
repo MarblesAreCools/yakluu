@@ -11,6 +11,7 @@ use yakluu_core::{Contact, Key, Message, MessageStatus, Store, StoreError};
 use yakluu_net::{safety_number, ContactCode, KeyStore, NetMode, Node, CHAT_ALPN};
 use yakluu_remote::REMOTE_ALPN;
 
+use crate::push::{HttpSender, Pusher};
 use crate::remote::Remote;
 use crate::unread::{self, ViewerId, Viewers};
 
@@ -32,6 +33,8 @@ pub struct Running {
     pub node: Node,
     pub store: Arc<Store>,
     pub messenger: Messenger,
+    /// Web Push to paired phones; None if it couldn't be set up.
+    pub pusher: Option<Arc<Pusher>>,
 }
 
 pub struct AppCore {
@@ -115,11 +118,16 @@ impl AppCore {
         // Before the messenger starts accepting, so phones never reach the chat loop.
         remote.listen(&node, store.clone());
         let (messenger, rx) = Messenger::start(node.clone(), store.clone()).await;
+        let pusher = HttpSender::new()
+            .and_then(|sender| Pusher::load(&store, Arc::new(sender)))
+            .ok()
+            .map(Arc::new);
         Ok((
             Running {
                 node,
                 store,
                 messenger,
+                pusher,
             },
             rx,
         ))
@@ -156,14 +164,25 @@ impl AppCore {
     }
 
     /// A message arrived: counts it as unread unless a screen shows that chat.
-    pub fn on_arrived(&self, contact: &Key) {
-        let Ok(r) = self.running() else { return };
-        if let Ok(Some(count)) = unread::on_arrived(&r.store, &self.viewers, contact) {
-            self.publish(UiEventView::Unread {
-                contact: hex::encode(contact),
-                count,
-            });
-        }
+    /// True if it counted (nobody was looking).
+    pub fn on_arrived(&self, contact: &Key) -> bool {
+        let Ok(r) = self.running() else { return false };
+        let Ok(Some(count)) = unread::on_arrived(&r.store, &self.viewers, contact) else {
+            return false;
+        };
+        self.publish(UiEventView::Unread {
+            contact: hex::encode(contact),
+            count,
+        });
+        true
+    }
+
+    /// Unread messages across all chats.
+    pub fn unread_total(&self) -> u32 {
+        self.running()
+            .ok()
+            .and_then(|r| r.store.unread_counts().ok())
+            .map_or(0, |c| c.iter().map(|(_, n)| n).sum())
     }
 
     /// Sends an event to every screen.

@@ -30,6 +30,12 @@ rand = "0.9"
 qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 serde_json = "1"
 yakluu-remote = { version = "0.1.0", path = "../../../crates/yakluu-remote" }
+web-push-native = "0.6.0"
+keepawake = "0.6.1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
+http = "1"
 
 [dev-dependencies]
 yakluu-net = { path = "../../../crates/yakluu-net", features = ["test-util"] }
