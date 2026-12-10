@@ -58,6 +58,8 @@ export interface PairOffer {
   code: string;
   qr_svg: string;
   expires_at: number;
+  /** This computer's short ID, as the phone shows it before pairing. */
+  computer_id: string;
 }
 
 /** A paired phone. */

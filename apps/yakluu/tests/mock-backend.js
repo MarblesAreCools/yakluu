@@ -39,7 +39,34 @@
     throw "That message no longer exists.";
   };
 
+  // Paired phones (desktop Settings → Phones).
+  let devices = structuredClone(cfg.devices || []);
+  let keepAwake = cfg.keep_awake ?? true;
+  let offers = 0;
+  const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="240" height="240"><rect width="10" height="10" fill="#fff"/><rect x="1" y="1" width="3" height="3"/></svg>';
+
   const handlers = {
+    pair_start: () => {
+      offers++;
+      return {
+        code: `yakluu-pair:OFFER${offers}AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`,
+        qr_svg: QR,
+        expires_at: Date.now() + (cfg.pair_ttl_ms ?? 600_000),
+        computer_id: "ABCD 1234",
+      };
+    },
+    pair_cancel: () => null,
+    devices: () => structuredClone(devices),
+    remove_device: ({ key }) => {
+      devices = devices.filter((d) => d.key !== key);
+      emit("ui-event", { type: "devices" });
+      return null;
+    },
+    get_keep_awake: () => keepAwake,
+    set_keep_awake: ({ on }) => {
+      keepAwake = on;
+      return on;
+    },
     "plugin:event|listen": ({ event, handler }) => {
       (listeners[event] ||= []).push(handler);
       return handler;
@@ -169,6 +196,11 @@
       emit("ui-event", { type: "arrived", contact, id: m.id });
       if (viewing !== contact) setUnread(contact, (unread[contact] ?? 0) + 1);
       return m.id;
+    },
+    /** A phone finished pairing (or came online). */
+    addDevice(d) {
+      devices.push({ key: "dd".repeat(32), name: "iPhone", added_at: Date.now(), online: true, ...d });
+      emit("ui-event", { type: "devices" });
     },
     connection(contact, state) {
       emit("ui-event", { type: "connection", contact, state });

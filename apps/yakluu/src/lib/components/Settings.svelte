@@ -6,6 +6,8 @@
   import { d } from "../motion.svelte";
   import Avatar from "./Avatar.svelte";
   import Modal from "./Modal.svelte";
+  import Phones from "./Phones.svelte";
+  import { isWeb } from "../transport";
 
   let name = $state(app.me?.name ?? "");
   let avatar = $state<string | null>(app.me?.avatar_b64 ?? null);
@@ -91,6 +93,8 @@
         {#if copied}<span class="copied" in:scale={{ start: 0.9, duration: d(140) }}>{copied}</span>{/if}
       </div>
     </div>
+
+    {#if !isWeb}<Phones />{/if}
 
     {#if app.autostart !== null}
       <div class="switchrow">

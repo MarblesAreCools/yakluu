@@ -143,6 +143,12 @@ async fn pair_then_request_and_receive_event() {
     let offer = remote::pair_start_impl(&core).unwrap();
     let code = PairingCode::parse(&offer.code).unwrap();
     assert_eq!(code.computer, core.running().unwrap().node.public_key());
+    // The desktop and the phone show the same ID for the computer.
+    assert_eq!(
+        offer.computer_id,
+        yakluu_client::computer_id(&code.computer)
+    );
+    assert_eq!(offer.computer_id.len(), 9);
     assert!(offer.qr_svg.contains("<svg"), "{}", offer.qr_svg);
     let now = yakluu_app::remote::now_ms();
     let ttl = offer.expires_at - now;

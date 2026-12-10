@@ -716,3 +716,76 @@ test("unread_comes_from_the_computer", async ({ page }) => {
   await pabloRow.click();
   expect((await calls(page, "mark_read")).map((c: any) => c.args.contact)).toContain(PABLO_KEY);
 });
+
+// ---- Settings → Phones ---------------------------------------------------------
+
+const PHONE_KEY = "ee".repeat(32);
+const phoneDevice = (online = true) => ({ key: PHONE_KEY, name: "Test iPhone", added_at: Date.UTC(2026, 11, 1), online });
+
+async function openPhones(page: Page, cfg: Record<string, unknown> = {}) {
+  await open(page, { first_run: false, contacts: [sofia()], ...cfg });
+  await page.getByRole("button", { name: "Settings" }).click();
+  return page.getByRole("dialog", { name: "Settings" });
+}
+
+test("pair_a_phone_shows_qr_and_expires", async ({ page }) => {
+  const dlg = await openPhones(page, { pair_ttl_ms: 3000 });
+  await dlg.getByRole("button", { name: "Pair a phone" }).click();
+  const offer = dlg.getByRole("group", { name: "Pairing code" });
+  await expect(offer.getByLabel("QR code for pairing").locator("svg")).toBeVisible();
+  await expect(offer).toContainText("ABCD 1234");
+  await expect(offer).toContainText(/Expires in 0:0\d/);
+  await shot(page, "phones_pairing");
+
+  // Expired codes say so and offer a new one.
+  await expect(offer).toContainText("This code expired.", { timeout: 6000 });
+  await offer.getByRole("button", { name: "Make a new code" }).click();
+  await expect(offer.getByLabel("QR code for pairing")).toBeVisible();
+  expect(await calls(page, "pair_start")).toHaveLength(2);
+
+  // The phone pairs: the code goes away and the phone is listed.
+  await page.evaluate(() => (window as any).__mock.addDevice({ name: "Test iPhone" }));
+  await expect(offer).toHaveCount(0);
+  await expect(dlg.getByRole("status")).toHaveText("Test iPhone is paired.");
+  await expect(dlg.getByText("Connected now")).toBeVisible();
+
+  // Closing Settings with a code up cancels it.
+  await dlg.getByRole("button", { name: "Pair a phone" }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await calls(page, "pair_cancel")).length).toBe(1);
+});
+
+test("remove_phone_asks_then_removes", async ({ page }) => {
+  const dlg = await openPhones(page, { devices: [phoneDevice(false)] });
+  await expect(dlg.getByText("Test iPhone")).toBeVisible();
+  await expect(dlg.getByText("Paired Dec 1, 2026")).toBeVisible();
+
+  await dlg.getByRole("button", { name: "Remove Test iPhone" }).click();
+  await expect(dlg.getByText("Remove Test iPhone? It's disconnected right away.")).toBeVisible();
+  await dlg.getByRole("button", { name: "Cancel" }).first().click();
+  expect(await calls(page, "remove_device")).toHaveLength(0);
+  await expect(dlg.getByText("Test iPhone")).toBeVisible();
+
+  await dlg.getByRole("button", { name: "Remove Test iPhone" }).click();
+  await dlg.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(dlg.getByText("Test iPhone")).toHaveCount(0);
+  const removed = await calls(page, "remove_device");
+  expect(removed).toHaveLength(1);
+  expect(removed[0].args.key).toBe(PHONE_KEY);
+});
+
+test("keep_awake_toggle", async ({ page }) => {
+  // Only offered once a phone is paired.
+  let dlg = await openPhones(page);
+  await expect(dlg.getByText("Pair a phone")).toBeVisible();
+  await expect(dlg.getByRole("switch", { name: /Keep this computer awake/ })).toHaveCount(0);
+
+  dlg = await openPhones(page, { devices: [phoneDevice()] });
+  const sw = dlg.getByRole("switch", { name: "Keep this computer awake while phones are paired" });
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+  await shot(page, "phones_settings");
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  const set = await calls(page, "set_keep_awake");
+  expect(set.at(-1)!.args.on).toBe(false);
+});

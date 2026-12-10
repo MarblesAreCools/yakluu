@@ -133,6 +133,15 @@ pub struct PairOffer {
     pub qr_svg: String,
     /// Unix milliseconds.
     pub expires_at: i64,
+    /// This computer's short ID ("ABCD 1234"); the phone shows it before pairing.
+    pub computer_id: String,
+}
+
+/// A short name for a computer's key that people compare by eye; the phone
+/// app computes the same (yakluu_client::computer_id).
+pub fn computer_id(key: &Key) -> String {
+    let h = hex::encode_upper(&key[..4]);
+    format!("{} {}", &h[..4], &h[4..])
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -172,6 +181,7 @@ pub fn pair_start_for(core: &AppCore, ttl: Duration) -> Result<PairOffer, String
         code,
         qr_svg,
         expires_at: now_ms() + ttl.as_millis() as i64,
+        computer_id: computer_id(&r.node.public_key()),
     })
 }
 

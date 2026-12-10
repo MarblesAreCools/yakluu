@@ -1,7 +1,7 @@
 // App-wide state, kept in sync with the backend through `ui-event`.
 import { api, errText, PAGE, RETAIN } from "./api";
 import { isWeb } from "./transport";
-import type { ContactView, Me, MessageView, RemoteState, UiEvent } from "./types";
+import type { ContactView, DeviceView, Me, MessageView, RemoteState, UiEvent } from "./types";
 
 const TOAST_MS = 4000;
 
@@ -30,6 +30,8 @@ class AppState {
   toast = $state<string | null>(null);
   autostart = $state<boolean | null>(null);
   focused = $state(true);
+  /** Desktop: paired phones (loaded when Settings opens). */
+  devices = $state<DeviceView[] | null>(null);
   /** Phone only: the link to the computer. */
   remote = $state<RemoteState | null>(null);
   /** Phone only: set while notifications can be turned on (needs a tap on iOS). */
@@ -101,6 +103,11 @@ class AppState {
     api.markRead(key).catch(() => {});
     this.loadPins(key);
     await this.loadHistory(key);
+  }
+
+  /** Desktop: the paired phones, fresh. */
+  async loadDevices() {
+    this.devices = await api.devices().catch(() => this.devices ?? []);
   }
 
   /** Phone: back from a chat to the chat list. */
@@ -209,6 +216,9 @@ class AppState {
         break;
       case "unread":
         this.unread[ev.contact] = ev.count;
+        break;
+      case "devices":
+        if (this.devices !== null) this.loadDevices();
         break;
       case "message_removed":
         this.remove(ev.contact, ev.id);
