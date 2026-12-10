@@ -54,6 +54,11 @@ Closing the window keeps YaKluu running in the tray (menu bar on Mac), so messag
 keep arriving. To quit for real, use **Quit YaKluu** in the tray menu. YaKluu
 starts when you log in; you can turn that off in your system's login items.
 
+### On your phone
+
+YaKluu also runs on your iPhone as a free Home Screen web app that connects to
+YaKluu on your own computer. See [`docs/iphone-install.md`](docs/iphone-install.md).
+
 ## Connection test
 
 ### What the test does

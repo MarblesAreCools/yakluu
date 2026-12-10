@@ -42,10 +42,8 @@ can read the screen and keyboard whatever the app does.
 - **Any server run by the user**, including accounts, message storage, or a TURN
   server.
 - 4K screen share.
-- Web, Linux, Android.
-- **iOS for now.** It's planned as a later stage (see Build stages and the iOS
-  section), so the core must stay portable: no desktop-only assumptions in the
-  Rust core.
+- Linux, Android, and a native iOS app. (Phones are covered by the phone web app;
+  see Phones below.)
 - More than one device per person (see Identity).
 
 ## Anti-goals
@@ -281,7 +279,10 @@ into stopping outsiders:
   after a click. Media is decoded by the platform's media stack, not by custom
   parsers. Incoming file sizes and types are checked.
 - **Locked-down app:** Tauri capabilities expose only the specific Rust commands
-  the UI needs (no shell, no arbitrary file access). Keys never reach JavaScript.
+  the UI needs (no shell, no arbitrary file access). Keys never reach JavaScript,
+  with one exception: a paired phone's own device key lives in the phone web
+  app's storage. It only identifies that phone to its computer, which can remove
+  it at any time; it can't read anyone's messages anywhere else.
   The crypto and network code is memory-safe Rust.
 - **Stolen laptop:** local database encrypted, with keys in the OS keychain.
   On its own, that protects against disk theft but not other programs running as
@@ -314,11 +315,23 @@ into stopping outsiders:
    adaptive quality.
 5. **Polish and hardening:** app lock, signed updates, identity export, installers,
    optional code signing, security review.
-6. **iOS: on hold (user decision, 2026-12-08).** Windows and Mac only for now. If revived:
-   sideloaded with SideStore using free Apple IDs, as
-   described in the iOS section.
+6. **Phones (2026-12-10):** a home-screen web app that remote-controls your own
+   computer. See Phones below. (The earlier sideloaded iOS plan is superseded.)
 
-## iOS (later stage, not in the first build)
+## Phones (2026-12-10)
+
+Both people chat mostly on iPhones and won't pay for Apple's developer program,
+so instead of a native iOS app there's a **phone web app**, installed from
+Safari to the Home Screen. Each person's computer is their mailbox: the phone is
+a remote control for its own computer over an end-to-end encrypted iroh
+connection (protocol `yakluu/remote/1`, relay-only in the browser). Pairing is a
+QR code from Settings → Phones (10 minutes, single use). The computer sends
+Web Push notifications ("New message from X", never the text) and stays awake
+while phones are paired. Full design:
+[`2026-12-10-iphone-design.md`](2026-12-10-iphone-design.md). Install guide:
+[`docs/iphone-install.md`](../../iphone-install.md).
+
+## iOS (superseded by Phones above; kept for the record)
 
 Tauri 2 can build for iOS, and the Rust core (identity, iroh, storage, sync) can
 be shared, so iOS is feasible. **The user won't pay $99/yr**, so iOS is

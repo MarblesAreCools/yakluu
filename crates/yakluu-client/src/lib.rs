@@ -63,17 +63,26 @@ pub enum ConnState {
 }
 
 /// Which network the phone's endpoint uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Net {
     /// Relays and address lookup (the real thing; relay-only in browsers).
     Internet,
     /// Localhost only, no relays; tests pass the computer's address.
     LocalOnlyForTests,
+    /// Only this relay server (a URL), no address lookup; the computer's
+    /// address must name the same relay.
+    Relay(String),
 }
 
 pub async fn bind(secret: [u8; 32], net: Net) -> Result<Endpoint, String> {
     let builder = match net {
         Net::Internet => Endpoint::builder(presets::N0),
+        Net::Relay(url) => {
+            let url: iroh::RelayUrl = url.parse().map_err(|_| format!("Not a relay URL: {url}"))?;
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(iroh::endpoint::RelayMode::Custom(url.into()))
+                .clear_address_lookup()
+        }
         #[cfg(not(target_arch = "wasm32"))]
         Net::LocalOnlyForTests => Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)

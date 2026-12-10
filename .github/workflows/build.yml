@@ -18,7 +18,15 @@ jobs:
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      - name: Install wasm-bindgen (same version as Cargo.lock)
+        run: |
+          v=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/version = |"/,""); print; exit}' Cargo.lock)
+          cargo install wasm-bindgen-cli --version "$v" --locked
+      - name: Build the phone's connection module (wasm)
+        run: apps/yakluu/scripts/build-wasm.sh
       - name: Build connection test frontend (Tauri needs dist/ to compile)
         working-directory: apps/conntest
         run: npm ci && npm run build
@@ -31,6 +39,12 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npx playwright test --trace off
+      - name: Upload the phone web app
+        uses: actions/upload-artifact@v4
+        with:
+          name: yakluu-web
+          path: apps/yakluu/dist-web
+          if-no-files-found: error
       - name: Upload UI screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -38,6 +52,34 @@ jobs:
           name: ui-screenshots
           path: apps/yakluu/test-results/*.png
           if-no-files-found: ignore
+
+  # Publishes the phone web app to GitHub Pages in YaKluu's own organization,
+  # so its address hosts nothing else. Off until that organization exists:
+  # then set the repository variable PAGES_REPO (e.g. "yakluu-org/yakluu-org.github.io")
+  # and the secret PAGES_DEPLOY_KEY (a deploy key with write access to it).
+  publish-web:
+    needs: test
+    if: ${{ vars.PAGES_REPO != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: yakluu-web
+          path: site
+      - name: Push to the Pages repository
+        env:
+          DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
+          PAGES_REPO: ${{ vars.PAGES_REPO }}
+        run: |
+          mkdir -p ~/.ssh && echo "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
+          git clone --depth 1 "git@github.com:$PAGES_REPO.git" pages
+          rsync -a --delete --exclude .git site/ pages/
+          touch pages/.nojekyll
+          cd pages
+          git config user.name "YaKluu CI" && git config user.email "ci@users.noreply.github.com"
+          git add -A && (git diff --cached --quiet || git commit -m "Publish YaKluu web app ${GITHUB_SHA::7}")
+          git push
 
   bundle:
     needs: test

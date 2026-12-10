@@ -19,12 +19,15 @@ const NOT_PAIRED_CODE: u32 = 1;
 const NOT_PAIRED_REASON: &[u8] = b"not paired";
 
 /// How the node reaches the outside world.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NetMode {
     /// n0 DNS discovery + mainline DHT discovery + n0 relays as fallback.
     Internet,
     /// Localhost only: no discovery, no relays. For tests.
     LocalOnlyForTests,
+    /// Only this relay server (a URL), no address lookup: peers must be told
+    /// the relay. For a self-hosted relay and end-to-end tests.
+    Relay(String),
 }
 
 /// How a connection to a peer is currently carried.
@@ -92,6 +95,14 @@ impl Node {
                 .clear_address_lookup()
                 .bind_addr("127.0.0.1:0")
                 .map_err(|e| NetError::Io(e.to_string()))?,
+            NetMode::Relay(url) => {
+                let url: iroh::RelayUrl = url
+                    .parse()
+                    .map_err(|_| NetError::Io(format!("Not a relay URL: {url}")))?;
+                Endpoint::builder(presets::Minimal)
+                    .relay_mode(RelayMode::Custom(url.into()))
+                    .clear_address_lookup()
+            }
         };
         let endpoint = builder
             .secret_key(secret)

@@ -10,6 +10,11 @@
     ["🧹", "Auto-cleanup", "Each chat keeps the latest 1000 messages. Older ones are deleted on both computers. 📌 Pinned messages are always kept."],
     ["🛡", "Nothing in a message can run", "Messages are always shown as plain text, so a message can't run code on your computer."],
   ];
+  const PHONE = [
+    ["📱", "Your phone uses your computer", "Your phone doesn't keep your chats. It connects, encrypted, to YaKluu on your computer and shows what's there, so leave your computer on with YaKluu running."],
+    ["🔔", "Notifications say only who", "Your computer tells your phone “New message from …”, never what it says."],
+    ["🔑", "Only phones you paired", "A phone gets in only after scanning a code from Settings → Phones, and you can remove it there any time."],
+  ];
 </script>
 
 <Modal title="🔒 How YaKluu works" width={820} onclose={() => app.closeModal()}>
@@ -24,6 +29,12 @@
       <div class="card good"><h4>{icon} {title}</h4><p>{text}</p></div>
     {/each}
   </div>
+  <h3>Your phone</h3>
+  <div class="cards">
+    {#each PHONE as [icon, title, text]}
+      <div class="card good"><h4>{icon} {title}</h4><p>{text}</p></div>
+    {/each}
+  </div>
   <div class="actions"><button class="btn go" onclick={() => app.closeModal()}>Got it</button></div>
 </Modal>
 
@@ -35,6 +46,7 @@
   @keyframes flow { from { opacity: 0.5; } 50% { opacity: 1; } to { opacity: 0.5; } }
   h3 { margin: 18px 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--dim); }
   .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 600px) { .cards { grid-template-columns: 1fr; } .flow { flex-direction: column; } }
   .card { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
   .card.good { border-left: 3px solid var(--ok); }
   h4 { margin: 0 0 6px; font-size: 14px; }
