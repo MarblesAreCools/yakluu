@@ -54,6 +54,7 @@
   // Attachment bytes (binary strings) by attachment id, for phone reads.
   /** What check_update finds: { version }, null (up to date) or "error". */
   let update = cfg.update === undefined ? null : cfg.update;
+  let installing = false;
   const media = {};
   for (const [k, b64] of Object.entries(cfg.media || {})) media[k] = atob(b64);
   const kindOf = (mime) =>
@@ -139,14 +140,19 @@
       return null;
     },
     app_version: () => "0.1.0",
+    update_installing: () => installing,
     check_update: () => {
+      if (installing) throw "An update is already being installed.";
       if (update === "error") throw "error sending request";
       return update ? update.version : null;
     },
-    install_update: () => {
+    install_update: async () => {
+      if (installing) throw "An update is already being installed.";
       if (cfg.installError) throw "the download was cut off";
+      installing = true; // The real app restarts at the end, so it stays set.
       emit("update-progress", { done: 50, total: 100 });
-      return null; // The real app finishes downloading and restarts here.
+      await new Promise((r) => setTimeout(r, cfg.installMs ?? 0));
+      return null;
     },
     get_keep_awake: () => keepAwake,
     set_keep_awake: ({ on }) => {

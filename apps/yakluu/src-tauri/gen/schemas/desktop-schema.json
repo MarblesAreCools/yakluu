@@ -357,6 +357,12 @@
           "markdownDescription": "Enables the set_viewing command without any pre-configured scope."
         },
         {
+          "description": "Enables the update_installing command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-update-installing",
+          "markdownDescription": "Enables the update_installing command without any pre-configured scope."
+        },
+        {
           "description": "Enables the upload_begin command without any pre-configured scope.",
           "type": "string",
           "const": "allow-upload-begin",
@@ -553,6 +559,12 @@
           "type": "string",
           "const": "deny-set-viewing",
           "markdownDescription": "Denies the set_viewing command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the update_installing command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-update-installing",
+          "markdownDescription": "Denies the update_installing command without any pre-configured scope."
         },
         {
           "description": "Denies the upload_begin command without any pre-configured scope.",

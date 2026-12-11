@@ -1,0 +1,45 @@
+// "Check for updates" state, kept for as long as the app runs so closing and
+// reopening Settings mid-download shows the download (and can't start another).
+import { api } from "./api";
+
+export type Step = "idle" | "checking" | "latest" | "ready" | "installing" | "checkFailed" | "installFailed";
+
+export const upd = $state({ step: "idle" as Step, next: "", pct: 0 });
+
+let listening = false;
+
+/** Starts following download progress (once), and notices an install already running. */
+export async function follow() {
+  if (!listening) {
+    listening = true;
+    await api.onUpdateProgress(({ done, total }) => {
+      upd.pct = total ? Math.min(100, Math.floor((done * 100) / total)) : 0;
+    });
+  }
+  if (upd.step !== "installing" && (await api.updateInstalling().catch(() => false))) upd.step = "installing";
+}
+
+export async function check() {
+  if (upd.step === "checking" || upd.step === "installing") return;
+  upd.step = "checking";
+  try {
+    const v = await api.checkUpdate();
+    if (v) {
+      upd.next = v;
+      upd.step = "ready";
+    } else upd.step = "latest";
+  } catch {
+    upd.step = "checkFailed";
+  }
+}
+
+export async function install() {
+  if (upd.step === "installing") return;
+  upd.step = "installing";
+  upd.pct = 0;
+  try {
+    await api.installUpdate(); // The app restarts when it's done.
+  } catch {
+    upd.step = "installFailed";
+  }
+}

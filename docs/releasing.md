@@ -18,7 +18,8 @@ The app only installs a release whose version is higher than its own.
 ## The update key
 
 Updates are signed with a private key kept only in the repository secret
-`TAURI_SIGNING_PRIVATE_KEY` (no password). Its public half is in
+`TAURI_SIGNING_PRIVATE_KEY` (no password). Only release (`v*` tag) builds get
+it; branch builds make no update files (`tauri.branch.conf.json`). Its public half is in
 `tauri.conf.json` under `plugins.updater.pubkey`. GitHub secrets can't be read
 back, so the owner keeps a copy somewhere safe.
 

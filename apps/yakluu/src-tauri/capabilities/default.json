@@ -23,6 +23,7 @@
     "allow-app-version",
     "allow-check-update",
     "allow-install-update",
+    "allow-update-installing",
     "allow-upload-begin",
     "allow-upload-chunk",
     "allow-upload-finish",

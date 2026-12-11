@@ -220,8 +220,11 @@ pub fn run() {
 
             setup_autostart(app, &data_dir, dev);
             tray::install(app)?;
-            // Started at login: stay in the tray. Otherwise the user opened us.
-            if !std::env::args().any(|a| a == AUTOSTART_ARG) {
+            // Started at login: stay in the tray. Otherwise the user opened us
+            // (or pressed "Update and restart", which restarts with the same arguments).
+            app.state::<update::UpdateState>().set_dir(&data_dir);
+            let autostart = std::env::args().any(|a| a == AUTOSTART_ARG);
+            if update::starts_visible(autostart, &data_dir) {
                 tray::show_main(app.handle());
             }
 
@@ -278,6 +281,7 @@ pub fn run() {
             update::app_version,
             update::check_update,
             update::install_update,
+            update::update_installing,
             commands::get_state,
             commands::add_contact,
             commands::messages,

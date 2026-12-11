@@ -126,15 +126,17 @@ jobs:
         working-directory: ${{ matrix.app }}
         run: npm ci
       # Not signed by Apple or Microsoft (that costs money). Updates are signed
-      # with our own key, which the app checks before installing anything.
+      # with our own key, which the app checks before installing anything. The
+      # key is only given to release (v* tag) builds of YaKluu; other builds make
+      # no update files, so they never see it.
       - name: Build app
         uses: tauri-apps/tauri-action@v0
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/v') && matrix.app == 'apps/yakluu' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: ${{ matrix.app }}
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} ${{ !startsWith(github.ref, 'refs/tags/v') && matrix.app == 'apps/yakluu' && format('--config {0}/apps/yakluu/src-tauri/tauri.branch.conf.json', github.workspace) || '' }}
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:

@@ -1,79 +1,40 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onMount } from "svelte";
   import { api } from "../api";
+  import { check, follow, install, upd } from "../updates.svelte";
 
-  type Step = "idle" | "checking" | "latest" | "ready" | "installing" | "checkFailed" | "installFailed";
-  let step = $state<Step>("idle");
   let version = $state("");
-  let next = $state("");
-  let pct = $state(0);
-  let unlisten: (() => void) | null = null;
-  let gone = false;
-
   onMount(async () => {
     version = await api.appVersion().catch(() => "");
-    const off = await api.onUpdateProgress(({ done, total }) => {
-      pct = total ? Math.min(100, Math.floor((done * 100) / total)) : 0;
-    });
-    if (gone) off();
-    else unlisten = off;
+    await follow();
   });
-  onDestroy(() => {
-    gone = true;
-    unlisten?.();
-  });
-
-  async function check() {
-    if (step === "checking" || step === "installing") return;
-    step = "checking";
-    try {
-      const v = await api.checkUpdate();
-      if (v) {
-        next = v;
-        step = "ready";
-      } else step = "latest";
-    } catch {
-      step = "checkFailed";
-    }
-  }
-
-  async function install() {
-    if (step === "installing") return;
-    step = "installing";
-    pct = 0;
-    try {
-      await api.installUpdate(); // The app restarts when it's done.
-    } catch {
-      step = "installFailed";
-    }
-  }
 </script>
 
 <div class="section" role="group" aria-label="Updates">
   <div class="label">Updates</div>
   <div class="row">
     <span class="ver">YaKluu {version}</span>
-    {#if step === "ready" || step === "installing" || step === "installFailed"}
-      <button type="button" class="btn primary" disabled={step === "installing"} onclick={install}>Update and restart</button>
+    {#if upd.step === "ready" || upd.step === "installing" || upd.step === "installFailed"}
+      <button type="button" class="btn primary" disabled={upd.step === "installing"} onclick={install}>Update and restart</button>
     {:else}
-      <button type="button" class="btn" disabled={step === "checking"} onclick={check}>
-        {step === "checking" ? "Checking…" : "Check for updates"}
+      <button type="button" class="btn" disabled={upd.step === "checking"} onclick={check}>
+        {upd.step === "checking" ? "Checking…" : "Check for updates"}
       </button>
     {/if}
   </div>
-  {#if step === "latest"}
+  {#if upd.step === "latest"}
     <p class="hint">You have the latest version.</p>
-  {:else if step === "ready"}
-    <p class="hint">Version {next} is ready.</p>
-  {:else if step === "installing"}
+  {:else if upd.step === "ready"}
+    <p class="hint">Version {upd.next} is ready.</p>
+  {:else if upd.step === "installing"}
     <div class="progress">
       <div class="bar" role="progressbar" aria-label="Downloading update" aria-valuemin="0" aria-valuemax="100"
-        aria-valuenow={pct}><span style:width="{pct}%"></span></div>
-      <span class="pct">Downloading… {pct}%</span>
+        aria-valuenow={upd.pct}><span style:width="{upd.pct}%"></span></div>
+      <span class="pct">Downloading… {upd.pct}%</span>
     </div>
-  {:else if step === "checkFailed"}
+  {:else if upd.step === "checkFailed"}
     <p class="error">Couldn't check for updates. Check your internet and try again.</p>
-  {:else if step === "installFailed"}
+  {:else if upd.step === "installFailed"}
     <p class="error">The update couldn't be installed. Try again later.</p>
   {/if}
 </div>

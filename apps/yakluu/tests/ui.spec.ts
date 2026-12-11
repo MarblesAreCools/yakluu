@@ -1228,3 +1228,19 @@ test("update_install_error_shows_copy", async ({ page }) => {
   await expect(box).toContainText("The update couldn't be installed. Try again later.");
   await expect(box.getByRole("button", { name: "Update and restart" })).toBeEnabled();
 });
+
+test("update_keeps_going_when_settings_reopens", async ({ page }) => {
+  const box = await openUpdates(page, { update: { version: "0.2.0" }, installMs: 3000 });
+  await box.getByRole("button", { name: "Check for updates" }).click();
+  await box.getByRole("button", { name: "Update and restart" }).click();
+  await expect(box.getByRole("progressbar", { name: "Downloading update" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const again = page.getByRole("dialog", { name: "Settings" }).getByRole("group", { name: "Updates" });
+  // Still downloading: no way to start a second one.
+  await expect(again.getByRole("progressbar", { name: "Downloading update" })).toBeVisible();
+  await expect(again.getByRole("button", { name: "Check for updates" })).toHaveCount(0);
+  await expect(again.getByRole("button", { name: "Update and restart" })).toBeDisabled();
+  expect(await calls(page, "install_update")).toHaveLength(1);
+});

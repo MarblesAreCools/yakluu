@@ -49,6 +49,8 @@ export const api = {
   checkUpdate: () => invoke<string | null>("check_update"),
   /** Downloads and installs the update found by the last check, then restarts. */
   installUpdate: () => invoke<null>("install_update"),
+  /** Whether an update is being installed right now. */
+  updateInstalling: () => invoke<boolean>("update_installing"),
   onUpdateProgress: (cb: (p: { done: number; total: number | null }) => void) =>
     listen<{ done: number; total: number | null }>("update-progress", (e) => cb(e.payload)),
   // Phones (desktop only).
