@@ -40,9 +40,11 @@ infer = "0.19"
 blake3 = "1"
 tauri-plugin-dialog = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+tauri-plugin-updater = "2"
 
 [dev-dependencies]
 yakluu-client = { path = "../../../crates/yakluu-client" }
 yakluu-net = { path = "../../../crates/yakluu-net", features = ["test-util"] }
 tokio = { version = "1", features = ["full"] }
 tempfile = "3"
+toml = "0.8"

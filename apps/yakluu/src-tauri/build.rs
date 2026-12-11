@@ -1,4 +1,7 @@
 const COMMANDS: &[&str] = &[
+    "app_version",
+    "check_update",
+    "install_update",
     "get_state",
     "add_contact",
     "messages",

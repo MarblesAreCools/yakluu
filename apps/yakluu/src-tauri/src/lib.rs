@@ -12,6 +12,7 @@ mod push;
 pub mod remote;
 mod tray;
 mod unread;
+pub mod update;
 
 use std::path::PathBuf;
 
@@ -192,6 +193,8 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::UpdateState::default())
         .register_asynchronous_uri_scheme_protocol("yakluu-media", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -272,6 +275,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            update::app_version,
+            update::check_update,
+            update::install_update,
             commands::get_state,
             commands::add_contact,
             commands::messages,
