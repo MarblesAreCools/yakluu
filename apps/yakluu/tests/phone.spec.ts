@@ -392,3 +392,14 @@ test("phone_playing_video_is_kept_while_another_loads", async ({ page }) => {
   const ok = await a.locator("video").evaluate((v: HTMLVideoElement) => fetch(v.src).then(() => true, () => false));
   expect(ok).toBe(true);
 });
+
+test("phone_has_no_updates_section", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")] } });
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  await page.getByRole("button", { name: "Back to chats" }).tap();
+  await page.getByRole("button", { name: "Settings" }).tap();
+  const dlg = page.getByRole("dialog", { name: "Settings" });
+  await expect(dlg).toBeVisible();
+  await expect(dlg.getByRole("group", { name: "Updates" })).toHaveCount(0);
+  await expect(dlg.getByRole("button", { name: "Check for updates" })).toHaveCount(0);
+});

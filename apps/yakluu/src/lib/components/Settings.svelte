@@ -7,6 +7,7 @@
   import Avatar from "./Avatar.svelte";
   import Modal from "./Modal.svelte";
   import Phones from "./Phones.svelte";
+  import Updates from "./Updates.svelte";
   import { isWeb } from "../transport";
 
   let name = $state(app.me?.name ?? "");
@@ -95,6 +96,7 @@
     </div>
 
     {#if !isWeb}<Phones />{/if}
+    {#if !isWeb}<Updates />{/if}
 
     {#if app.autostart !== null}
       <div class="switchrow">

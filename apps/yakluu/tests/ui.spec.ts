@@ -1180,3 +1180,51 @@ test("video_keeps_playing_when_its_message_changes", async ({ page }) => {
   await page.waitForTimeout(100);
   expect(await el.evaluate((v) => (v as any).__mark === true)).toBe(true);
 });
+
+// ---- Updates -----------------------------------------------------------------
+
+async function openUpdates(page: Page, cfg: Record<string, unknown> = {}) {
+  await open(page, { first_run: false, contacts: [sofia()], ...cfg });
+  await page.getByRole("button", { name: "Settings" }).click();
+  return page.getByRole("dialog", { name: "Settings" }).getByRole("group", { name: "Updates" });
+}
+
+test("update_up_to_date", async ({ page }) => {
+  const box = await openUpdates(page, { update: null });
+  await expect(box).toContainText("YaKluu 0.1.0");
+  // Nothing checks until asked.
+  expect(await calls(page, "check_update")).toHaveLength(0);
+  await box.getByRole("button", { name: "Check for updates" }).click();
+  await expect(box).toContainText("You have the latest version.");
+  expect(await calls(page, "check_update")).toHaveLength(1);
+});
+
+test("update_installs_once", async ({ page }) => {
+  const box = await openUpdates(page, { update: { version: "0.2.0" }, delay: { install_update: 600 } });
+  await box.getByRole("button", { name: "Check for updates" }).click();
+  await expect(box).toContainText("Version 0.2.0 is ready.");
+  const go = box.getByRole("button", { name: "Update and restart" });
+  await go.dblclick({ force: true });
+  await expect(box.getByRole("progressbar", { name: "Downloading update" })).toBeVisible();
+  await expect(box).toContainText("Downloading… 50%");
+  await page.waitForTimeout(800);
+  expect(await calls(page, "install_update")).toHaveLength(1);
+});
+
+test("update_check_fails_then_retries", async ({ page }) => {
+  const box = await openUpdates(page, { update: "error" });
+  const check = box.getByRole("button", { name: "Check for updates" });
+  await check.click();
+  await expect(box).toContainText("Couldn't check for updates. Check your internet and try again.");
+  await page.evaluate(() => (window as any).__mock.setUpdate(null));
+  await check.click();
+  await expect(box).toContainText("You have the latest version.");
+});
+
+test("update_install_error_shows_copy", async ({ page }) => {
+  const box = await openUpdates(page, { update: { version: "0.2.0" }, installError: true });
+  await box.getByRole("button", { name: "Check for updates" }).click();
+  await box.getByRole("button", { name: "Update and restart" }).click();
+  await expect(box).toContainText("The update couldn't be installed. Try again later.");
+  await expect(box.getByRole("button", { name: "Update and restart" })).toBeEnabled();
+});

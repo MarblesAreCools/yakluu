@@ -1,4 +1,5 @@
 // Typed wrappers around the Rust commands. Errors arrive as plain strings.
+import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport } from "./transport";
 import type { ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent } from "./types";
 
@@ -42,6 +43,14 @@ export const api = {
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (on: boolean) => invoke<boolean>("set_autostart", { on }),
   onUiEvent: (cb: (ev: UiEvent) => void) => transport.listen(cb),
+  // Updates (desktop only): checked and installed only when asked.
+  appVersion: () => invoke<string>("app_version"),
+  /** The newer version, or null when this is the latest. */
+  checkUpdate: () => invoke<string | null>("check_update"),
+  /** Downloads and installs the update found by the last check, then restarts. */
+  installUpdate: () => invoke<null>("install_update"),
+  onUpdateProgress: (cb: (p: { done: number; total: number | null }) => void) =>
+    listen<{ done: number; total: number | null }>("update-progress", (e) => cb(e.payload)),
   // Phones (desktop only).
   pairStart: () => invoke<PairOffer>("pair_start"),
   pairCancel: () => invoke<null>("pair_cancel"),
