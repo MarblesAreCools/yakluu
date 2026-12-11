@@ -6,8 +6,10 @@ pushes to branches only build and test.
 1. Set the same new version (for example `0.2.0`) in all three places:
    `apps/yakluu/src-tauri/tauri.conf.json`, `apps/yakluu/src-tauri/Cargo.toml`
    and `apps/yakluu/package.json`. The test `versions_agree` fails if they differ.
-2. Commit on `main`, then tag and push the tag:
-   `git tag v0.2.0 && git push origin v0.2.0`
+2. Commit on `main`, then make the tag: either `git tag v0.2.0 && git push origin v0.2.0`,
+   or on GitHub: **Releases → Draft a new release**, tag `v0.2.0` (created on
+   publish) on `main`, then **Publish release**. The build adds the files to it
+   about 20 minutes later.
 3. The **build** workflow tests, builds both installers, signs the update files,
    writes `latest.json` (`apps/yakluu/scripts/latest-json.mjs`) and publishes the
    GitHub release. It fails, and publishes nothing, if the tag doesn't match the
