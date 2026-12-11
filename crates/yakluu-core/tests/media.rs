@@ -181,3 +181,27 @@ fn adopt_moves_a_file_between_stores() {
     assert!(media.adopt(&staging, &[4u8; 16]).is_err());
     assert_eq!(media.len(&[4u8; 16]), None);
 }
+
+#[test]
+fn sweep_waits_while_a_file_is_held() {
+    // Sending: the file moves into media first, then its message is saved. A sweep
+    // in between must not see a file that no message keeps yet.
+    let dir = tempfile::tempdir().unwrap();
+    let staging = MediaStore::open(&dir.path().join("staging"), &KEY).unwrap();
+    let media = std::sync::Arc::new(MediaStore::open(&dir.path().join("media"), &KEY).unwrap());
+    let id = [5u8; 16];
+    staging.import(&id, &mut Cursor::new(bytes(1000))).unwrap();
+    let keep = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
+
+    let guard = media.hold();
+    media.adopt(&staging, &id).unwrap();
+    let sweeper = {
+        let (media, keep) = (media.clone(), keep.clone());
+        std::thread::spawn(move || media.sweep_with(|| Some(keep.lock().unwrap().clone())))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    keep.lock().unwrap().insert(id); // The message is saved.
+    drop(guard);
+    sweeper.join().unwrap();
+    assert_eq!(media.len(&id), Some(1000));
+}

@@ -167,9 +167,7 @@ impl Files {
 
     /// Deletes files no message has any more.
     pub(crate) fn sweep(&self) {
-        if let Ok(keep) = self.store.attachment_ids() {
-            self.media.sweep(&keep);
-        }
+        self.media.sweep_with(|| self.store.attachment_ids().ok());
     }
 
     pub(crate) fn set_pace(&self, pace: Option<Duration>) {

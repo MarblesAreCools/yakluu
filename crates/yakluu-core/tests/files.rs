@@ -303,3 +303,37 @@ async fn damaged_source_fails_and_the_queue_moves_on() {
     wait_until(|| state(&b, 8) == Some(AttState::Failed)).await;
     wait_until(|| state(&b, 9) == Some(AttState::Done)).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_download_loop_per_contact() {
+    // Contacts added while files are being switched on each get exactly one
+    // downloader: two would write the same file at once.
+    for _ in 0..5 {
+        let store = Arc::new(Store::open_in_memory(&[7; 32]).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let media = Arc::new(MediaStore::open(dir.path(), &[7; 32]).unwrap());
+        let n = node(rand::random()).await;
+        let (m, _rx) = Messenger::start(n.clone(), store).await;
+        let m = Arc::new(m);
+        let added: Vec<Key> = (0..300).map(|_| rand::random()).collect();
+        let adder = {
+            let (m, added) = (m.clone(), added.clone());
+            std::thread::spawn(move || {
+                for k in added {
+                    m.add_contact_runtime(k);
+                }
+            })
+        };
+        m.enable_files(media);
+        adder.join().unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        for k in &added {
+            assert_eq!(
+                m.fetch_loops_for_tests(k),
+                1,
+                "download loops for one contact"
+            );
+        }
+        n.close().await;
+    }
+}

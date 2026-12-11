@@ -135,6 +135,18 @@ pub fn local_send(
     reply_to: Option<MsgId>,
     attachments: Vec<Attachment>,
 ) -> Result<Message, ApplyError> {
+    local_send_trimmed(store, contact, body, reply_to, attachments).map(|(m, _)| m)
+}
+
+/// `local_send`, also giving the old messages it dropped to stay within the limit
+/// (their files are no longer needed).
+pub fn local_send_trimmed(
+    store: &Store,
+    contact: &Key,
+    body: &str,
+    reply_to: Option<MsgId>,
+    attachments: Vec<Attachment>,
+) -> Result<(Message, Vec<MsgId>), ApplyError> {
     check_body(body)?;
     if body.trim().is_empty() && attachments.is_empty() {
         return Err(ApplyError::Invalid);
@@ -173,8 +185,8 @@ pub fn local_send(
                 },
             },
         )?;
-        trim(store, contact, now, false)?;
-        Ok(m)
+        let removed = trim(store, contact, now, false)?;
+        Ok((m, removed))
     })
 }
 

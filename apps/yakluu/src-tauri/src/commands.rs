@@ -5,8 +5,8 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use yakluu_core::apply::{
-    local_delete, local_edit, local_pin, local_react, local_send, set_my_profile_and_broadcast,
-    MAX_NAME,
+    local_delete, local_edit, local_pin, local_react, local_send_trimmed,
+    set_my_profile_and_broadcast, MAX_NAME,
 };
 use yakluu_core::avatar::{validate_avatar, AvatarError};
 use yakluu_core::{new_id, now_ms, Contact, Event, EventBody, MsgId, Profile};
@@ -176,7 +176,9 @@ pub fn send_impl(
         return Err("Unknown contact.".into());
     }
     let reply_to = reply_to.map(|s| id_from_hex(&s)).transpose()?;
-    // Files move into the media folder before the message exists, and back if it fails.
+    // Files move into the media folder before the message exists, and back if it
+    // fails. No sweep may run in between: it would delete them.
+    let gate = r.media.hold();
     let mut moved = Vec::new();
     let mut result = Ok(());
     for id in &ids {
@@ -188,8 +190,9 @@ pub fn send_impl(
             }
         }
     }
-    let sent = result.and_then(|()| local_send(&r.store, &key, body, reply_to, atts).map_err(err));
-    let m = match sent {
+    let sent =
+        result.and_then(|()| local_send_trimmed(&r.store, &key, body, reply_to, atts).map_err(err));
+    let (m, dropped) = match sent {
         Ok(m) => m,
         Err(e) => {
             for id in moved {
@@ -198,6 +201,8 @@ pub fn send_impl(
             return Err(e);
         }
     };
+    drop(gate);
+    r.messenger.report_removed(&key, &dropped);
     r.staging.forget(&ids);
     r.messenger.notify_outbox(&key);
     Ok(r.message_view(&m))

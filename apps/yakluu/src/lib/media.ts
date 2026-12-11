@@ -51,14 +51,33 @@ const KEEP = 60 * 1024 * 1024;
 const blobs = new Map<string, { url: Promise<string>; size: number }>();
 const urls = new Map<string, Promise<string>>();
 
+/** Videos playing now: never let go of, whatever the total. */
+const playing = new Set<string>();
+/** Told the key of each attachment let go of, so whatever shows it can read it again. */
+const dropped = new Set<(key: string) => void>();
+
+/** Phone: keeps a video's bytes while it plays. */
+export function setPlaying(att: string, on: boolean) {
+  if (on) playing.add(att);
+  else playing.delete(att);
+}
+
+/** Phone: calls `fn` with the key (attachment id, or id + ":t" for a thumbnail) of each one let go of. */
+export function onDropped(fn: (key: string) => void): () => void {
+  dropped.add(fn);
+  return () => dropped.delete(fn);
+}
+
 function trim(keep: string) {
   let total = 0;
   for (const e of blobs.values()) total += e.size;
   for (const [k, e] of blobs) {
     if (total <= KEEP) break;
-    if (k === keep) continue;
+    if (k === keep || playing.has(k)) continue;
     blobs.delete(k);
     total -= e.size;
+    // Told just after: this runs while the page is drawing, which can't change its state.
+    queueMicrotask(() => dropped.forEach((fn) => fn(k)));
     e.url.then((u) => URL.revokeObjectURL(u)).catch(() => {});
   }
 }

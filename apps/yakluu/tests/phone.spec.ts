@@ -2,6 +2,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
+import { recordWebm } from "./webm";
 
 const MOCK = fileURLToPath(new URL("./mock-backend.js", import.meta.url));
 const FAKE = fileURLToPath(new URL("./fake-client.js", import.meta.url));
@@ -309,4 +310,85 @@ test("phone_shows_thumbnails_until_opened", async ({ page }) => {
   await page.getByRole("button", { name: "Open photo beach.jpg" }).tap();
   const big = page.getByRole("dialog", { name: "Photo viewer" }).locator("img");
   await expect.poll(() => big.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(400);
+});
+
+test("phone_video_watched_earlier_plays_again_after_others", async ({ page }) => {
+  // Reported as 40 MB each: two don't fit in the 60 MB the phone keeps.
+  const vid = (id: string, name: string) => ({
+    id, name, mime: "video/webm", size: 40 * 1024 * 1024, kind: "video", state: "done", has_thumb: false,
+    width: 64, height: 48, duration_ms: 800,
+  });
+  const msg = (id: string, a: unknown, ago: number) => ({
+    id, contact: SOFIA_KEY, from_me: false, ts: Date.now() - ago, body: "", reply_to: null, edited: false,
+    pinned: false, status: "received", reactions: [], attachments: [a],
+  });
+  await open(page, {
+    cfg: {
+      contacts: [contact(SOFIA_KEY, "Sofía")],
+      messages: { [SOFIA_KEY]: [msg("m1", vid("v1", "a.webm"), 2000), msg("m2", vid("v2", "b.webm"), 1000)] },
+    },
+  });
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  const b64 = await recordWebm(page);
+  await page.evaluate((b) => {
+    (window as any).__mock.setMedia("v1", b);
+    (window as any).__mock.setMedia("v2", b);
+  }, b64);
+  const a = page.getByRole("group", { name: "a.webm" });
+  const b = page.getByRole("group", { name: "b.webm" });
+
+  // A plays and is paused; then B is loaded, which pushes A out of memory.
+  await page.getByRole("button", { name: "Play a.webm" }).tap();
+  await expect(a.locator("video")).toBeVisible();
+  await a.locator("video").evaluate((v: HTMLVideoElement) => v.pause());
+  await page.getByRole("button", { name: "Play b.webm" }).tap();
+  await expect(b.locator("video")).toBeVisible();
+  // A goes back to its Play button instead of pointing at bytes that are gone...
+  await expect(page.getByRole("button", { name: "Play a.webm" })).toBeVisible();
+  // ...and plays again when tapped.
+  await page.getByRole("button", { name: "Play a.webm" }).tap();
+  await expect(a.locator("video")).toBeVisible();
+  await a.locator("video").evaluate((v: HTMLVideoElement) => new Promise((ok, bad) => {
+    v.onloadeddata = ok;
+    v.onerror = bad;
+    v.load();
+  }));
+  await expect(a).not.toContainText("Can't play this video here");
+});
+
+test("phone_playing_video_is_kept_while_another_loads", async ({ page }) => {
+  const vid = (id: string, name: string) => ({
+    id, name, mime: "video/webm", size: 40 * 1024 * 1024, kind: "video", state: "done", has_thumb: false,
+    width: 64, height: 48, duration_ms: 800,
+  });
+  const msg = (id: string, a: unknown, ago: number) => ({
+    id, contact: SOFIA_KEY, from_me: false, ts: Date.now() - ago, body: "", reply_to: null, edited: false,
+    pinned: false, status: "received", reactions: [], attachments: [a],
+  });
+  await open(page, {
+    cfg: {
+      contacts: [contact(SOFIA_KEY, "Sofía")],
+      messages: { [SOFIA_KEY]: [msg("m1", vid("v1", "a.webm"), 2000), msg("m2", vid("v2", "b.webm"), 1000)] },
+    },
+  });
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  const b64 = await recordWebm(page);
+  await page.evaluate((b) => {
+    (window as any).__mock.setMedia("v1", b);
+    (window as any).__mock.setMedia("v2", b);
+  }, b64);
+  const a = page.getByRole("group", { name: "a.webm" });
+  await page.getByRole("button", { name: "Play a.webm" }).tap();
+  await expect(a.locator("video")).toBeVisible();
+  await a.locator("video").evaluate(async (v: HTMLVideoElement) => {
+    v.muted = true;
+    v.loop = true;
+    await v.play();
+  });
+  await page.getByRole("button", { name: "Play b.webm" }).tap();
+  await expect(page.getByRole("group", { name: "b.webm" }).locator("video")).toBeVisible();
+  // A is still playing from bytes that are still there.
+  await expect(a.locator("video")).toBeVisible();
+  const ok = await a.locator("video").evaluate((v: HTMLVideoElement) => fetch(v.src).then(() => true, () => false));
+  expect(ok).toBe(true);
 });

@@ -104,6 +104,10 @@ struct ContactRt {
     session: Option<Session>,
     state: ConnState,
     last_poke: Option<Instant>,
+    /// A download loop was started for this contact (only ever one).
+    fetching: bool,
+    /// Download loops running for this contact, for tests.
+    fetchers: usize,
 }
 
 impl ContactRt {
@@ -113,6 +117,8 @@ impl ContactRt {
             wake: Arc::new(Notify::new()),
             hint: None,
             session: None,
+            fetching: false,
+            fetchers: 0,
             state: ConnState::Offline,
             last_poke: None,
         }
@@ -269,10 +275,7 @@ impl Shared {
             }
             contacts.insert(key, ContactRt::new());
         }
-        if self.files.get().is_some() {
-            let me = self.clone();
-            self.spawn(async move { me.fetch_loop(key).await });
-        }
+        self.start_fetch(key);
         if self.node.public_key() < key {
             let me = self.clone();
             self.spawn(async move { me.dial_loop(key).await });
@@ -389,11 +392,28 @@ impl Shared {
 
     /// Downloads `peer`'s attachments, oldest first, one at a time, whenever
     /// there is something to fetch and the peer can be reached.
+    /// Starts the contact's download loop once files are on, unless it runs already.
+    /// `add` and `enable_files` can both get here for a contact added at start.
+    fn start_fetch(self: &Arc<Self>, key: Key) {
+        if self.files.get().is_none() {
+            return;
+        }
+        match self.lock().get_mut(&key) {
+            Some(rt) if !rt.fetching => rt.fetching = true,
+            _ => return,
+        }
+        let me = self.clone();
+        self.spawn(async move { me.fetch_loop(key).await });
+    }
+
     async fn fetch_loop(self: Arc<Self>, peer: Key) {
         let Some(files) = self.files.get().cloned() else {
             return;
         };
         let wake = files.wake_handle(&peer);
+        if let Some(rt) = self.lock().get_mut(&peer) {
+            rt.fetchers += 1;
+        }
         loop {
             let queue = files.store.fetch_queue(&peer).unwrap_or_default();
             if queue.is_empty() {
@@ -536,8 +556,7 @@ impl Messenger {
         s.spawn(s.clone().serve_files(incoming));
         let keys: Vec<Key> = s.lock().keys().copied().collect();
         for k in keys {
-            let me = s.clone();
-            s.spawn(async move { me.fetch_loop(k).await });
+            s.start_fetch(k);
         }
     }
 
@@ -549,6 +568,17 @@ impl Messenger {
         if let Ok(Some(m)) = self.shared.store.message(msg) {
             f.retry(&m.contact, att);
             let _ = self.shared.ui.send(UiEvent::Message(m));
+        }
+    }
+
+    /// Tells the app (and the file cleanup) about messages removed here without
+    /// a delete, such as old ones dropped by sending past the limit.
+    pub fn report_removed(&self, contact: &Key, ids: &[MsgId]) {
+        for id in ids {
+            let _ = self.shared.ui.send(UiEvent::MessageRemoved {
+                contact: *contact,
+                id: *id,
+            });
         }
     }
 
@@ -573,6 +603,11 @@ impl Messenger {
             .get()
             .map(|f| f.served())
             .unwrap_or_default()
+    }
+
+    /// How many download loops run for `contact`, for tests.
+    pub fn fetch_loops_for_tests(&self, contact: &Key) -> usize {
+        self.shared.lock().get(contact).map_or(0, |rt| rt.fetchers)
     }
 
     /// Drops the download connections, as a network hiccup would, for tests.

@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -54,6 +55,9 @@ pub struct MediaStore {
     dir: PathBuf,
     key: [u8; 32],
     limit: u64,
+    /// Held by a sweep while it decides and deletes, and by whoever adds a file
+    /// before the message that keeps it exists (see `hold`).
+    gate: Mutex<()>,
 }
 
 impl MediaStore {
@@ -64,6 +68,7 @@ impl MediaStore {
             dir: dir.to_path_buf(),
             key: blake3::derive_key("yakluu media v1", db_key),
             limit: MAX_FILE,
+            gate: Mutex::new(()),
         })
     }
 
@@ -115,6 +120,9 @@ impl MediaStore {
 
     /// Writes a file, continuing a partial one at its last whole piece.
     pub fn writer(&self, id: &AttId) -> Result<MediaWriter<'_>, MediaError> {
+        // Not while a sweep is deciding: it read the attachment list before this
+        // file's row may have existed.
+        let _gate = self.hold();
         let path = self.part_path(id);
         let mut file = OpenOptions::new()
             .create(true)
@@ -201,14 +209,33 @@ impl MediaStore {
         Ok(())
     }
 
+    /// While the guard lives no sweep runs: hold it from adding a file until the
+    /// message that keeps it is saved.
+    pub fn hold(&self) -> MutexGuard<'_, ()> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Deletes a file, complete or not.
     pub fn remove(&self, id: &AttId) {
         let _ = fs::remove_file(self.done_path(id));
         let _ = fs::remove_file(self.part_path(id));
     }
 
+    /// Asks `keep` which attachments to keep, then deletes every other file.
+    /// Waits for anyone holding files (see `hold`), so `keep` sees their messages.
+    pub fn sweep_with(&self, keep: impl FnOnce() -> Option<HashSet<AttId>>) {
+        let _gate = self.hold();
+        if let Some(keep) = keep() {
+            self.remove_all_but(&keep);
+        }
+    }
+
     /// Deletes every file whose attachment isn't in `keep`.
     pub fn sweep(&self, keep: &HashSet<AttId>) {
+        self.sweep_with(|| Some(keep.clone()));
+    }
+
+    fn remove_all_but(&self, keep: &HashSet<AttId>) {
         let Ok(entries) = fs::read_dir(&self.dir) else {
             return;
         };

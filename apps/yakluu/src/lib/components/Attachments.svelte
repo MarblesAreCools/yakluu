@@ -1,6 +1,7 @@
 <script lang="ts">
   import { app } from "../app.svelte";
-  import { present, sizeText, source } from "../media";
+  import { onDestroy } from "svelte";
+  import { onDropped, present, setPlaying, sizeText, source } from "../media";
   import { isWeb } from "../transport";
   import type { AttachmentView, MessageView } from "../types";
 
@@ -31,6 +32,23 @@
     }
     return p;
   };
+  // Phone: a video whose bytes were let go of (to make room for others) goes back
+  // to its Play button, and is read again when tapped.
+  const stop = onDropped((key) => {
+    if (!players.delete(key)) return;
+    wanted[key] = false;
+    loaded[key] = 0;
+  });
+  const mine = new Set<string>();
+  const playingNow = (id: string, on: boolean) => {
+    setPlaying(id, on);
+    if (on) mine.add(id);
+    else mine.delete(id);
+  };
+  onDestroy(() => {
+    stop();
+    for (const id of mine) setPlaying(id, false);
+  });
 
   const pct = (a: AttachmentView) => {
     const p = app.progress[a.id];
@@ -77,7 +95,8 @@
         {:then [src, poster]}
           <!-- svelte-ignore a11y_media_has_caption -->
           <video controls preload="metadata" autoplay={isWeb} playsinline {src} {poster} style:aspect-ratio={ratio(a)}
-            onerror={() => (broken[a.id] = true)}></video>
+            onplay={() => playingNow(a.id, true)} onpause={() => playingNow(a.id, false)}
+            onended={() => playingNow(a.id, false)} onerror={() => (broken[a.id] = true)}></video>
         {:catch}
           <span class="sub">Couldn't load this video.</span>
         {/await}

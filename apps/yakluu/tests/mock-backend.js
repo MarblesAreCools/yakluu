@@ -250,6 +250,10 @@
 
   window.__mock = {
     calls,
+    /** Puts an attachment's bytes (base64) on the computer. */
+    setMedia(key, b64) {
+      media[key] = atob(b64);
+    },
     emit,
     /** Milliseconds to stall each command, to expose races: { send: 300 }. */
     delay: cfg.delay || {},

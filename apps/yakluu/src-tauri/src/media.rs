@@ -914,6 +914,31 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn files_of_messages_trimmed_by_sending_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, contact) = core_with_contact(dir.path()).await;
+        let r = core.running().unwrap();
+        let a = dir.path().join("a.png");
+        std::fs::write(&a, png(30, 20)).unwrap();
+        let sa = r.staging.stage_path(&a).unwrap();
+        let ida = att_from_hex(&sa.id).unwrap();
+        send_impl(&core, &contact, "", None, vec![sa.id]).unwrap();
+        assert!(r.media.len(&ida).is_some());
+        // 1000 more: the photo's message is the oldest and is dropped.
+        for i in 0..1000 {
+            send_impl(&core, &contact, &format!("m{i}"), None, vec![]).unwrap();
+        }
+        let gone = async {
+            while r.media.len(&ida).is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), gone)
+            .await
+            .expect("the dropped message's file is deleted");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn stage_and_send_two_files() {
         let dir = tempfile::tempdir().unwrap();
         let (core, contact) = core_with_contact(dir.path()).await;
