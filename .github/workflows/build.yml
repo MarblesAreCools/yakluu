@@ -3,6 +3,8 @@ name: build
 on:
   push:
     branches: [main, "stage*"]
+    # A release: see docs/releasing.md.
+    tags: ["v*"]
   workflow_dispatch:
 
 jobs:
@@ -34,6 +36,9 @@ jobs:
         working-directory: apps/yakluu
         run: npm ci && npm run build
       - run: cargo test --workspace
+      - name: Release script tests
+        working-directory: apps/yakluu
+        run: npm run test:scripts
       - name: UI tests (Playwright)
         working-directory: apps/yakluu
         run: |
@@ -120,8 +125,13 @@ jobs:
       - name: Install frontend packages
         working-directory: ${{ matrix.app }}
         run: npm ci
-      - name: Build app (unsigned)
+      # Not signed by Apple or Microsoft (that costs money). Updates are signed
+      # with our own key, which the app checks before installing anything.
+      - name: Build app
         uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: ${{ matrix.app }}
           args: ${{ matrix.args }}
@@ -133,4 +143,44 @@ jobs:
             target/universal-apple-darwin/release/bundle/dmg/*.dmg
             target/release/bundle/msi/*.msi
             target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sig
+            target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+            target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           if-no-files-found: error
+
+  # On a v* tag: the installers, the update files and latest.json (which the
+  # app's "Check for updates" reads) become a GitHub release.
+  release:
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: yakluu-macos
+          path: artifacts/macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: yakluu-windows
+          path: artifacts/windows
+      - name: Gather the files
+        run: |
+          mkdir rel
+          find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*-setup.exe.sig' \
+            -o -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \) -exec cp {} rel/ \;
+          ls -l rel
+      - name: Write latest.json
+        run: node apps/yakluu/scripts/latest-json.mjs rel "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" rel/* --repo "$GITHUB_REPOSITORY" \
+            --title "YaKluu ${GITHUB_REF_NAME#v}" \
+            --notes "Open YaKluu, then Settings → Check for updates. New install: the .dmg (Mac) or the -setup.exe (Windows)."

@@ -17,16 +17,28 @@ Design: [`docs/superpowers/specs/2026-12-08-private-chat-design.md`](docs/superp
 
 ### Install
 
-On GitHub, open **Actions**, click the latest successful **build** run, and download
-the file for your computer under **Artifacts**:
+On GitHub, open **Releases** and download the file for your computer from the
+latest one:
 
-- Mac: `yakluu-macos` (contains a `.dmg`)
-- Windows: `yakluu-windows` (contains a `.msi` and a `-setup.exe`; either works)
+- Mac: the `.dmg`
+- Windows: the `-setup.exe` (not the `.msi`: updates replace the `-setup.exe` kind)
 
 The first launch shows the same one-time security warning as the connection test.
 See [First launch](#first-launch) below. On a Mac, YaKluu also asks once for
 keychain access: choose **Always Allow**. That's where it keeps the key that
 unlocks your messages.
+
+### Updating
+
+Open **Settings** and press **Check for updates**. If there's a newer version,
+press **Update and restart**. YaKluu never checks or restarts on its own.
+
+Every update is signed with YaKluu's own key, and the app refuses one that
+isn't, or one that's older than what you have. On a Mac, the first launch after
+an update may ask for keychain access again: choose **Always Allow**.
+
+If you installed the `.msi` on Windows before updates existed, uninstall it and
+install the `-setup.exe` once.
 
 ### Add each other
 
