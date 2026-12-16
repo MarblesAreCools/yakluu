@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { api, errText } from "../api";
-  import { beeps, canPickSpeaker, listDevices, micErrorText, openVoice, record, type VoiceIo } from "../voice/audio";
+  import { beeps, canPickSpeaker, listDevices, MIC_GONE, micErrorText, openVoice, record, type VoiceIo } from "../voice/audio";
   import { keyFromEvent, keyLabel } from "../voice/keys";
   import { loadVoice, saveVoice, voice } from "../voice/settings.svelte";
 
@@ -135,9 +135,16 @@
     }
   }
 
-  /** Opens the mic (and speaker) if it isn't open yet. */
-  async function ensureIo(): Promise<VoiceIo | null> {
-    if (io) return io;
+  let opening: Promise<VoiceIo | null> | null = null;
+
+  /** Opens the mic (and speaker) if it isn't open yet; quick clicks share one opening. */
+  function ensureIo(): Promise<VoiceIo | null> {
+    if (io) return Promise.resolve(io);
+    opening ??= openIo().finally(() => (opening = null));
+    return opening;
+  }
+
+  async function openIo(): Promise<VoiceIo | null> {
     error = null;
     try {
       const opened = await openVoice({ mic: voice.settings.mic, speaker: voice.settings.speaker });
@@ -150,6 +157,11 @@
       speakerMissing = opened.speakerMissing;
       // Falls back slowly, as meters do, so short sounds stay visible.
       opened.onLevel((l) => (level = Math.max(l, level * 0.93)));
+      opened.onLost((reason) => {
+        if (reason !== "disconnected") return;
+        error = { text: MIC_GONE, settings: false };
+        if (io === opened) stop();
+      });
       await refreshDevices(); // Names show once the mic is allowed.
       return opened;
     } catch (err) {
@@ -182,7 +194,7 @@
       if (io === v) await v.play(heard);
       done = "playback";
     } catch (err) {
-      error = { text: errText(err), settings: false };
+      if (io === v || errText(err) === MIC_GONE) error ??= { text: errText(err), settings: false };
     } finally {
       busy = null;
       if (!testing && io === v) stop();
@@ -193,13 +205,18 @@
     done = null;
     const v = await ensureIo();
     if (!v) return;
-    busy = "echo";
-    const [clip] = await Promise.all([record(v, TEST_MS), v.play(beeps(TEST_MS))]);
-    busy = "playing";
-    if (io === v) await v.play(clip);
-    busy = null;
-    done = "echo";
-    if (!testing && io === v) stop();
+    try {
+      busy = "echo";
+      const [clip] = await Promise.all([record(v, TEST_MS), v.play(beeps(TEST_MS))]);
+      busy = "playing";
+      if (io === v) await v.play(clip);
+      done = "echo";
+    } catch (err) {
+      if (io === v || errText(err) === MIC_GONE) error ??= { text: errText(err), settings: false };
+    } finally {
+      busy = null;
+      if (!testing && io === v) stop();
+    }
   }
 
   async function choose(kind: "mic" | "speaker", value: string) {
@@ -255,14 +272,14 @@
   {/if}
 
   <label class="row">Microphone
-    <select aria-label="Microphone" value={voice.settings.mic ?? ""} onchange={(e) => choose("mic", e.currentTarget.value)}>
+    <select aria-label="Microphone" disabled={busy !== null} value={voice.settings.mic ?? ""} onchange={(e) => choose("mic", e.currentTarget.value)}>
       <option value="">Default</option>
       {#each mics as m (m.deviceId)}<option value={m.deviceId}>{m.label || "Microphone"}</option>{/each}
     </select>
   </label>
   {#if canPickSpeaker}
     <label class="row">Speaker
-      <select aria-label="Speaker" value={voice.settings.speaker ?? ""} onchange={(e) => choose("speaker", e.currentTarget.value)}>
+      <select aria-label="Speaker" disabled={busy !== null} value={voice.settings.speaker ?? ""} onchange={(e) => choose("speaker", e.currentTarget.value)}>
         <option value="">Default</option>
         {#each speakers as s (s.deviceId)}<option value={s.deviceId}>{s.label || "Speaker"}</option>{/each}
       </select>

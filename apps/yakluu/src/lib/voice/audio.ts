@@ -19,7 +19,10 @@ export interface VoiceIo {
   /** The chosen speaker wasn't there, so the default one is used. */
   speakerMissing: boolean;
   onLevel(cb: (level: number) => void): void;
-  onFrame(cb: (f: Int16Array) => void): void;
+  /** Each 20 ms frame of the mic; returns a function that stops listening. */
+  onFrame(cb: (f: Int16Array) => void): () => void;
+  /** Called once if the mic goes away (unplugged) or this is closed. */
+  onLost(cb: (reason: "disconnected" | "closed") => void): void;
   /** Plays a clip; resolves once it has finished. */
   play(pcm: Int16Array): Promise<void>;
   close(): void;
@@ -63,24 +66,44 @@ export async function openVoice(opts: { mic: string | null; speaker: string | nu
       }
     }
     await ctx.audioWorklet.addModule(workletUrl);
-    const capture = new AudioWorkletNode(ctx, "yk-capture", { numberOfOutputs: 0 });
+    const capture = new AudioWorkletNode(ctx, "yk-capture", { numberOfOutputs: 1 });
     ctx.createMediaStreamSource(stream).connect(capture);
+    // A silent path to the speakers, so every engine keeps pulling the capture node.
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    capture.connect(mute).connect(ctx.destination);
     const playback = new AudioWorkletNode(ctx, "yk-playback", { numberOfInputs: 0, outputChannelCount: [2] });
     playback.connect(ctx.destination);
     if (ctx.state === "suspended") await ctx.resume();
+    if (ctx.state !== "running") throw new Error("The computer didn't start the sound system. Close Settings and try again.");
 
     const levels: ((l: number) => void)[] = [];
-    const frames: ((f: Int16Array) => void)[] = [];
+    const frames = new Set<(f: Int16Array) => void>();
+    const lost: ((r: "disconnected" | "closed") => void)[] = [];
+    let ended: null | "disconnected" | "closed" = null;
+    const end = (reason: "disconnected" | "closed") => {
+      if (ended) return;
+      ended = reason;
+      for (const cb of lost) cb(reason);
+    };
     capture.port.onmessage = (e: MessageEvent<{ frame: Int16Array; rms: number }>) => {
       const level = levelOf(e.data.rms);
       for (const cb of levels) cb(level);
       for (const cb of frames) cb(e.data.frame);
     };
+    for (const t of stream.getAudioTracks()) t.addEventListener("ended", () => end("disconnected"));
     return {
       micMissing: missing,
       speakerMissing,
       onLevel: (cb) => levels.push(cb),
-      onFrame: (cb) => frames.push(cb),
+      onFrame(cb) {
+        frames.add(cb);
+        return () => frames.delete(cb);
+      },
+      onLost(cb) {
+        if (ended) cb(ended);
+        else lost.push(cb);
+      },
       play(pcm) {
         for (let i = 0; i < pcm.length; i += FRAME) playback.port.postMessage(pcm.slice(i, i + FRAME));
         return new Promise((r) => setTimeout(r, (pcm.length / RATE) * 1000 + 150));
@@ -89,6 +112,7 @@ export async function openVoice(opts: { mic: string | null; speaker: string | nu
         for (const t of stream.getTracks()) t.stop();
         capture.port.onmessage = null;
         void ctx.close();
+        end("closed");
       },
     };
   } catch (err) {
@@ -98,17 +122,31 @@ export async function openVoice(opts: { mic: string | null; speaker: string | nu
   }
 }
 
-/** Records `ms` of the mic, in whole frames. */
+export const MIC_GONE = "The microphone was disconnected. Plug it back in, then try again.";
+export const MIC_SILENT = "The microphone stopped sending sound. Try again, or pick another microphone.";
+
+/** Records `ms` of the mic, in whole frames. Fails if the mic goes away or stalls. */
 export function record(io: VoiceIo, ms: number): Promise<Int16Array> {
   const want = Math.max(1, Math.round((ms / 1000) * RATE / FRAME));
   const out = new Int16Array(want * FRAME);
   let got = 0;
-  return new Promise((resolve) => {
-    io.onFrame((f) => {
-      if (got >= want) return;
+  return new Promise((resolve, reject) => {
+    let stop = () => {};
+    const timer = setTimeout(() => fail(MIC_SILENT), ms + 2000);
+    const fail = (why: string) => {
+      stop();
+      clearTimeout(timer);
+      reject(new Error(why));
+    };
+    stop = io.onFrame((f) => {
       out.set(f, got * FRAME);
-      if (++got === want) resolve(out);
+      if (++got === want) {
+        stop();
+        clearTimeout(timer);
+        resolve(out);
+      }
     });
+    io.onLost((r) => fail(r === "disconnected" ? MIC_GONE : "Stopped."));
   });
 }
 

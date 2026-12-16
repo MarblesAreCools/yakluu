@@ -1475,3 +1475,57 @@ test("voice_ptt_stops_on_close_and_open_mic", async ({ page }) => {
   await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
   expect((await calls(page, "ptt_stop")).length).toBeGreaterThan(before);
 });
+
+// Records the tracks getUserMedia hands out (optionally after a delay) as window.__tracks.
+const trackTracks = (delayMs = 0) => `(() => {
+  const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  window.__tracks = [];
+  window.__opens = 0;
+  navigator.mediaDevices.getUserMedia = async (c) => {
+    window.__opens++;
+    await new Promise((r) => setTimeout(r, ${delayMs}));
+    const s = await real(c);
+    window.__tracks.push(...s.getTracks());
+    return s;
+  };
+})()`;
+
+test("voice_quick_clicks_open_the_mic_once", async ({ page }) => {
+  await page.addInitScript(trackTracks(500));
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await box.getByRole("button", { name: "Record and play back" }).click({ timeout: 300 }).catch(() => {});
+  await expect(box.getByRole("button", { name: "Stop mic test" })).toBeVisible();
+  await page.waitForTimeout(800);
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  const states = await page.evaluate(() => (window as any).__tracks.map((t: MediaStreamTrack) => t.readyState));
+  expect(states.length).toBeGreaterThan(0);
+  expect(states.every((s: string) => s === "ended")).toBe(true);
+});
+
+test("voice_devices_locked_while_recording", async ({ page }) => {
+  await page.addInitScript(() => ((window as any).__VOICE_TEST_MS__ = 3000));
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Record and play back" }).click();
+  await expect(box).toContainText("Recording… speak now");
+  await expect(box.getByRole("combobox", { name: "Microphone" })).toBeDisabled();
+  await expect(box.getByRole("combobox", { name: "Speaker" })).toBeDisabled();
+});
+
+test("voice_unplugged_mic_mid_recording_says_so", async ({ page }) => {
+  await page.addInitScript(() => ((window as any).__VOICE_TEST_MS__ = 3000));
+  await page.addInitScript(trackTracks());
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Record and play back" }).click();
+  await expect(box).toContainText("Recording… speak now");
+  await page.evaluate(() => {
+    for (const t of (window as any).__tracks as MediaStreamTrack[]) {
+      t.stop();
+      t.dispatchEvent(new Event("ended"));
+    }
+  });
+  await expect(box).toContainText("The microphone was disconnected.");
+  await expect(box).not.toContainText("Recording… speak now");
+  await expect(box.getByRole("button", { name: "Record and play back" })).toBeEnabled();
+});
