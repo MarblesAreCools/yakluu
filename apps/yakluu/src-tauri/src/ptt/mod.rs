@@ -61,9 +61,11 @@ pub fn ptt_start(
 ) -> Result<PttStatus, String> {
     let input = keys::lookup(&key).ok_or("That key can't be used for push-to-talk.")?;
     let want = match input {
-        keys::Input::Key { mac, win } => {
-            keys::Want::Key(if cfg!(target_os = "macos") { mac } else { win })
-        }
+        keys::Input::Key { mac, win_scan } => keys::Want::Key(if cfg!(target_os = "macos") {
+            mac
+        } else {
+            win_scan
+        }),
         keys::Input::Mouse(b) => keys::Want::Mouse(b),
     };
     let mut held = ptt.0.lock().map_err(|e| e.to_string())?;
