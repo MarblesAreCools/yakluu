@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-voice-loopback"
+description = "Enables the voice_loopback command without any pre-configured scope."
+commands.allow = ["voice_loopback"]
+
+[[permission]]
+identifier = "deny-voice-loopback"
+description = "Denies the voice_loopback command without any pre-configured scope."
+commands.deny = ["voice_loopback"]

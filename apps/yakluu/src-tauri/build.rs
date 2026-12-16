@@ -33,6 +33,11 @@ const COMMANDS: &[&str] = &[
     "set_badge",
     "get_autostart",
     "set_autostart",
+    "get_voice_settings",
+    "set_voice_settings",
+    "voice_loopback",
+    "os_name",
+    "open_privacy",
 ];
 
 fn main() {

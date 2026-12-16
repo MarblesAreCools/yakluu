@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-os-name"
+description = "Enables the os_name command without any pre-configured scope."
+commands.allow = ["os_name"]
+
+[[permission]]
+identifier = "deny-os-name"
+description = "Denies the os_name command without any pre-configured scope."
+commands.deny = ["os_name"]

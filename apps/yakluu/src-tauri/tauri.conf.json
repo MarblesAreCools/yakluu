@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "YaKluu",
         "width": 1080,
         "height": 720,

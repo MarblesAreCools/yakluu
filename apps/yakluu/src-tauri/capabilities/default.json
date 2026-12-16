@@ -40,6 +40,11 @@
     "allow-set-keep-awake",
     "allow-set-badge",
     "allow-get-autostart",
-    "allow-set-autostart"
+    "allow-set-autostart",
+    "allow-get-voice-settings",
+    "allow-set-voice-settings",
+    "allow-voice-loopback",
+    "allow-os-name",
+    "allow-open-privacy"
   ]
 }

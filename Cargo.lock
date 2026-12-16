@@ -7916,6 +7916,7 @@ dependencies = [
  "yakluu-core",
  "yakluu-net",
  "yakluu-remote",
+ "yakluu-voice",
 ]
 
 [[package]]

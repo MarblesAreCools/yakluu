@@ -249,6 +249,12 @@
           "markdownDescription": "Enables the get_state command without any pre-configured scope."
         },
         {
+          "description": "Enables the get_voice_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-voice-settings",
+          "markdownDescription": "Enables the get_voice_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the install_update command without any pre-configured scope.",
           "type": "string",
           "const": "allow-install-update",
@@ -265,6 +271,18 @@
           "type": "string",
           "const": "allow-messages",
           "markdownDescription": "Enables the messages command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the open_privacy command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-privacy",
+          "markdownDescription": "Enables the open_privacy command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the os_name command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-os-name",
+          "markdownDescription": "Enables the os_name command without any pre-configured scope."
         },
         {
           "description": "Enables the pair_cancel command without any pre-configured scope.",
@@ -357,6 +375,12 @@
           "markdownDescription": "Enables the set_viewing command without any pre-configured scope."
         },
         {
+          "description": "Enables the set_voice_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-voice-settings",
+          "markdownDescription": "Enables the set_voice_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the update_installing command without any pre-configured scope.",
           "type": "string",
           "const": "allow-update-installing",
@@ -379,6 +403,12 @@
           "type": "string",
           "const": "allow-upload-finish",
           "markdownDescription": "Enables the upload_finish command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the voice_loopback command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-voice-loopback",
+          "markdownDescription": "Enables the voice_loopback command without any pre-configured scope."
         },
         {
           "description": "Denies the add_contact command without any pre-configured scope.",
@@ -453,6 +483,12 @@
           "markdownDescription": "Denies the get_state command without any pre-configured scope."
         },
         {
+          "description": "Denies the get_voice_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-voice-settings",
+          "markdownDescription": "Denies the get_voice_settings command without any pre-configured scope."
+        },
+        {
           "description": "Denies the install_update command without any pre-configured scope.",
           "type": "string",
           "const": "deny-install-update",
@@ -469,6 +505,18 @@
           "type": "string",
           "const": "deny-messages",
           "markdownDescription": "Denies the messages command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_privacy command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-privacy",
+          "markdownDescription": "Denies the open_privacy command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the os_name command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-os-name",
+          "markdownDescription": "Denies the os_name command without any pre-configured scope."
         },
         {
           "description": "Denies the pair_cancel command without any pre-configured scope.",
@@ -561,6 +609,12 @@
           "markdownDescription": "Denies the set_viewing command without any pre-configured scope."
         },
         {
+          "description": "Denies the set_voice_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-voice-settings",
+          "markdownDescription": "Denies the set_voice_settings command without any pre-configured scope."
+        },
+        {
           "description": "Denies the update_installing command without any pre-configured scope.",
           "type": "string",
           "const": "deny-update-installing",
@@ -583,6 +637,12 @@
           "type": "string",
           "const": "deny-upload-finish",
           "markdownDescription": "Denies the upload_finish command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the voice_loopback command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-voice-loopback",
+          "markdownDescription": "Denies the voice_loopback command without any pre-configured scope."
         },
         {
           "description": "This permission set configures if your\napplication can enable or disable auto\nstarting the application on boot.\n\n#### Granted Permissions\n\nIt allows all to check, enable and\ndisable the automatic start on boot.\n\n\n#### This default permission set includes:\n\n- `allow-enable`\n- `allow-disable`\n- `allow-is-enabled`",

@@ -18,6 +18,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 yakluu-net = { path = "../../../crates/yakluu-net" }
 yakluu-core = { path = "../../../crates/yakluu-core" }
+yakluu-voice = { path = "../../../crates/yakluu-voice" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
