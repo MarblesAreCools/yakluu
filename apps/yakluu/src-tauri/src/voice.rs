@@ -236,6 +236,20 @@ mod tests {
     }
 
     #[test]
+    fn mac_signature_allows_the_microphone() {
+        // Signed with the hardened runtime, a Mac app may only use the
+        // microphone if its entitlements say so; otherwise macOS refuses
+        // without asking.
+        let conf: serde_json::Value =
+            serde_json::from_str(&manifest_file("tauri.conf.json")).unwrap();
+        let path = conf["bundle"]["macOS"]["entitlements"]
+            .as_str()
+            .expect("bundle.macOS.entitlements");
+        let plist = manifest_file(path);
+        assert!(plist.contains("<key>com.apple.security.device.audio-input</key>\n  <true/>"));
+    }
+
+    #[test]
     fn main_window_is_built_in_code() {
         let conf: serde_json::Value =
             serde_json::from_str(&manifest_file("tauri.conf.json")).unwrap();
