@@ -33,7 +33,7 @@ it rings like Discord, it's private end to end, and it sounds good.
   gone** (mic denied, or Input Monitoring switched on but not working after an
   update) and say how to turn it back on (off and on again in System Settings),
   never fail silently.
-- **Phones (my proposal, pending the user's OK):** while the computer rings,
+- **Phones (approved by the user):** while the computer rings,
   paired phones get "Incoming call from X", then "Missed call from X" if
   unanswered, through the existing Web Push; the missed-call line shows in the
   phone's chat too. Phones can't answer.
