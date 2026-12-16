@@ -1,9 +1,9 @@
 // Typed wrappers around the Rust commands. Errors arrive as plain strings.
 import { listen } from "@tauri-apps/api/event";
-import { isWeb, transport } from "./transport";
-import type { ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent } from "./types";
+import { isWeb, transport, type InvokeArgs } from "./transport";
+import type { ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent, VoiceSettings } from "./types";
 
-const invoke = <T>(cmd: string, args?: Record<string, unknown>) => transport.invoke<T>(cmd, args);
+const invoke = <T>(cmd: string, args?: InvokeArgs) => transport.invoke<T>(cmd, args);
 
 export const api = {
   getState: () => invoke<InitialState>("get_state"),
@@ -53,6 +53,17 @@ export const api = {
   updateInstalling: () => invoke<boolean>("update_installing"),
   onUpdateProgress: (cb: (p: { done: number; total: number | null }) => void) =>
     listen<{ done: number; total: number | null }>("update-progress", (e) => cb(e.payload)),
+  // Voice (desktop only).
+  getVoiceSettings: () => invoke<VoiceSettings>("get_voice_settings"),
+  setVoiceSettings: (settings: VoiceSettings) => invoke<VoiceSettings>("set_voice_settings", { settings }),
+  /** Sends a clip through Opus and back: how the other person would hear it. */
+  voiceLoopback: async (pcm: Int16Array) => {
+    const out = await invoke<ArrayBuffer>("voice_loopback", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+    return new Int16Array(out);
+  },
+  /** "macos", "windows" or "linux". */
+  osName: () => invoke<string>("os_name"),
+  openPrivacy: (kind: "microphone" | "input_monitoring") => invoke<null>("open_privacy", { kind }),
   // Phones (desktop only).
   pairStart: () => invoke<PairOffer>("pair_start"),
   pairCancel: () => invoke<null>("pair_cancel"),

@@ -3,8 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { UiEvent } from "./types";
 
+/** Named arguments, or raw bytes (sent as-is to commands that read raw bodies). */
+export type InvokeArgs = Record<string, unknown> | Uint8Array;
+
 export interface Transport {
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  invoke<T>(cmd: string, args?: InvokeArgs): Promise<T>;
   /** Calls `cb` for each UI event. */
   listen(cb: (ev: UiEvent) => void): Promise<unknown>;
 }

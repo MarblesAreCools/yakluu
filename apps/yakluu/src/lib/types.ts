@@ -106,3 +106,13 @@ export type RemoteState =
   | { state: "offline"; since_ms: number }
   | { state: "waiting"; reason: string }
   | { state: "refused"; reason: string };
+
+/** Settings → Voice, as the computer stores them. */
+export type VoiceSettings = {
+  mode: "open" | "ptt";
+  /** A page key code (`KeyV`) or `MouseMiddle` / `MouseBack` / `MouseForward`. */
+  ptt_key: string | null;
+  /** Device ids; null is the system default. */
+  mic: string | null;
+  speaker: string | null;
+};

@@ -1244,3 +1244,118 @@ test("update_keeps_going_when_settings_reopens", async ({ page }) => {
   await expect(again.getByRole("button", { name: "Update and restart" })).toBeDisabled();
   expect(await calls(page, "install_update")).toHaveLength(1);
 });
+
+// Settings → Voice. Chromium's fake microphone plays beeps.
+async function openVoice(page: Page, cfg: Record<string, unknown> = {}, setup?: () => void) {
+  await page.addInitScript(() => ((window as any).__VOICE_TEST_MS__ = 400));
+  if (setup) await page.addInitScript(setup);
+  await open(page, { first_run: false, contacts: [sofia()], ...cfg });
+  await page.getByRole("button", { name: "Settings" }).click();
+  return page.getByRole("dialog", { name: "Settings" }).getByRole("group", { name: "Voice" });
+}
+
+test("voice_mic_test_shows_level", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  const meter = box.getByRole("meter", { name: "Mic level" });
+  await expect
+    .poll(async () => Number(await meter.getAttribute("aria-valuenow")), { timeout: 5000 })
+    .toBeGreaterThan(0);
+  await expect(box.getByRole("button", { name: "Stop mic test" })).toBeVisible();
+});
+
+test("voice_record_plays_back_through_opus", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Record and play back" }).click();
+  await expect(box).toContainText("Done. That's how the other person will hear you.", { timeout: 5000 });
+  const sent = await calls(page, "voice_loopback");
+  expect(sent).toHaveLength(1);
+  const bytes = await page.evaluate(() => (window as any).__mock.loopbackBytes);
+  expect(bytes).toEqual([expect.any(Number)]);
+  expect(bytes[0]).toBeGreaterThan(0);
+  expect(bytes[0] % 1920).toBe(0);
+});
+
+test("voice_echo_check_runs", async ({ page }) => {
+  const box = await openVoice(page);
+  await expect(box).toContainText("Use your speakers, not headphones.");
+  await box.getByRole("button", { name: "Echo check" }).click();
+  await expect(box).toContainText("If you heard the beeps in the playback, echo cancelling isn't working", {
+    timeout: 5000,
+  });
+  expect(await calls(page, "voice_loopback")).toHaveLength(0);
+});
+
+test("voice_picks_and_saves_microphone", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  const mic = box.getByRole("combobox", { name: "Microphone" });
+  await expect.poll(async () => (await mic.locator("option").count())).toBeGreaterThan(1);
+  const id = await mic.locator("option").nth(1).getAttribute("value");
+  await mic.selectOption({ index: 1 });
+  await expect.poll(async () => (await calls(page, "set_voice_settings")).map((c: any) => c.args.settings.mic)).toContain(id);
+});
+
+test("voice_missing_mic_falls_back", async ({ page }) => {
+  const box = await openVoice(page, { voice: { mode: "open", ptt_key: null, mic: "gone", speaker: null } });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("Your chosen microphone isn't connected, so the default one is used.");
+  const meter = box.getByRole("meter", { name: "Mic level" });
+  await expect
+    .poll(async () => Number(await meter.getAttribute("aria-valuenow")), { timeout: 5000 })
+    .toBeGreaterThan(0);
+});
+
+test("voice_mic_denied_explains", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("In System Settings → Privacy & Security → Microphone, switch YaKluu on.");
+  await expect(box).toContainText("switch it off and on again");
+  await box.getByRole("button", { name: "Open settings" }).click();
+  expect((await calls(page, "open_privacy")).map((c: any) => c.args)).toEqual([{ kind: "microphone" }]);
+});
+
+test("voice_mic_denied_on_windows", async ({ page }) => {
+  const box = await openVoice(page, { os: "windows" }, () => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("Let desktop apps access your microphone");
+});
+
+test("voice_no_mic_explains", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("none", "NotFoundError"));
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("No microphone found. Plug one in, then try again.");
+});
+
+test("voice_speaker_line_without_setSinkId", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    delete (AudioContext.prototype as any).setSinkId;
+  });
+  await expect(box).toContainText("Uses your computer's default speaker.");
+  await expect(box.getByRole("combobox", { name: "Speaker" })).toHaveCount(0);
+});
+
+test("voice_closing_settings_releases_mic", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    (window as any).__tracks = [];
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      const s = await real(c);
+      (window as any).__tracks.push(...s.getTracks());
+      return s;
+    };
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box.getByRole("button", { name: "Stop mic test" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  const states = await page.evaluate(() => (window as any).__tracks.map((t: MediaStreamTrack) => t.readyState));
+  expect(states.length).toBeGreaterThan(0);
+  expect(states.every((s: string) => s === "ended")).toBe(true);
+});
