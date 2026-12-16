@@ -1359,3 +1359,108 @@ test("voice_closing_settings_releases_mic", async ({ page }) => {
   expect(states.length).toBeGreaterThan(0);
   expect(states.every((s: string) => s === "ended")).toBe(true);
 });
+
+// Settings → Voice → push-to-talk.
+const pttVoice = (key: string | null = null) => ({ voice: { mode: key ? "ptt" : "open", ptt_key: key, mic: null, speaker: null } });
+const savedVoice = async (page: Page) => (await calls(page, "set_voice_settings")).map((c: any) => c.args.settings);
+const auxButton = (page: Page, button: number) =>
+  page.evaluate((b) => {
+    const opts = { button: b, bubbles: true, cancelable: true };
+    const down = new MouseEvent("mousedown", opts);
+    const up = new MouseEvent("mouseup", opts);
+    document.body.dispatchEvent(down);
+    document.body.dispatchEvent(up);
+    return [down.defaultPrevented, up.defaultPrevented];
+  }, button);
+
+test("voice_ptt_records_a_key", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("radio", { name: "Push-to-talk" }).check();
+  await box.getByRole("button", { name: "Change" }).click();
+  await expect(box).toContainText("Press a key or mouse button… (Esc to cancel)");
+  await page.keyboard.press("v");
+  await expect(box).toContainText("Push-to-talk key: V");
+  expect((await savedVoice(page)).at(-1)).toMatchObject({ mode: "ptt", ptt_key: "KeyV" });
+  await expect.poll(async () => (await calls(page, "ptt_start")).map((c: any) => c.args)).toContainEqual({ key: "KeyV" });
+});
+
+test("voice_ptt_records_mouse_back", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  expect(await auxButton(page, 3)).toEqual([true, true]); // Back doesn't navigate the app.
+  await expect(box).toContainText("Push-to-talk key: Mouse back button");
+  expect((await savedVoice(page)).at(-1)).toMatchObject({ ptt_key: "MouseBack" });
+});
+
+test("voice_ptt_escape_cancels", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  await page.keyboard.press("Escape");
+  await expect(box).toContainText("Push-to-talk key: V");
+  await expect(box).not.toContainText("Press a key or mouse button");
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible(); // Esc didn't close Settings.
+  expect(await savedVoice(page)).toHaveLength(0);
+});
+
+test("voice_ptt_refuses_caps_lock", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  await page.keyboard.press("CapsLock");
+  await expect(box).toContainText("Caps Lock can't be used. Pick another key.");
+  await expect(box).toContainText("Press a key or mouse button…");
+  await page.keyboard.press("b");
+  await expect(box).toContainText("Push-to-talk key: B");
+  expect((await savedVoice(page)).map((s: any) => s.ptt_key)).toEqual(["KeyB"]);
+});
+
+test("voice_ptt_ignores_plain_clicks", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  const prompt = box.getByText("Press a key or mouse button…");
+  await prompt.click();
+  await prompt.click({ button: "right" });
+  await expect(box).toContainText("Press a key or mouse button…");
+  await box.getByRole("button", { name: "Cancel" }).click();
+  await expect(box).toContainText("Push-to-talk key: V");
+  expect(await savedVoice(page)).toHaveLength(0);
+});
+
+test("voice_ptt_light_follows_key", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await expect(box).toContainText("Hold your key to try it — works while other apps are in front.");
+  const light = box.getByLabel("Push-to-talk held");
+  await expect(light).toHaveAttribute("data-on", "false");
+  await page.evaluate(() => (window as any).__mock.pttState(true));
+  await expect(light).toHaveAttribute("data-on", "true");
+  await page.evaluate(() => (window as any).__mock.pttState(false));
+  await expect(light).toHaveAttribute("data-on", "false");
+});
+
+test("voice_ptt_needs_permission", async ({ page }) => {
+  const box = await openVoice(page, { ...pttVoice("KeyV"), ptt: "needs_permission" });
+  await expect(box).toContainText("Push-to-talk needs the Input Monitoring permission");
+  await expect(box).toContainText("If it's already on, switch it off and on again — macOS forgets after an update.");
+  await box.getByRole("button", { name: "Open Input Monitoring settings" }).click();
+  expect((await calls(page, "open_privacy")).map((c: any) => c.args)).toEqual([{ kind: "input_monitoring" }]);
+  await page.evaluate(() => (window as any).__mock.setPtt("listening"));
+  await box.getByRole("button", { name: "Check again" }).click();
+  await expect(box).toContainText("Hold your key to try it");
+});
+
+test("voice_ptt_unsupported", async ({ page }) => {
+  const box = await openVoice(page, { ...pttVoice("KeyV"), ptt: "unsupported", os: "linux" });
+  await expect(box).toContainText("Push-to-talk isn't available on this computer.");
+});
+
+test("voice_ptt_stops_on_close_and_open_mic", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await expect.poll(async () => (await calls(page, "ptt_start")).length).toBe(1);
+  await box.getByRole("radio", { name: "Open mic" }).check();
+  await expect.poll(async () => (await calls(page, "ptt_stop")).length).toBeGreaterThanOrEqual(1);
+  await box.getByRole("radio", { name: "Push-to-talk" }).check();
+  await expect.poll(async () => (await calls(page, "ptt_start")).length).toBe(2);
+  const before = (await calls(page, "ptt_stop")).length;
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  expect((await calls(page, "ptt_stop")).length).toBeGreaterThan(before);
+});

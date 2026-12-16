@@ -64,6 +64,10 @@ export const api = {
   /** "macos", "windows" or "linux". */
   osName: () => invoke<string>("os_name"),
   openPrivacy: (kind: "microphone" | "input_monitoring") => invoke<null>("open_privacy", { kind }),
+  /** Starts listening for the push-to-talk key everywhere (replacing any earlier listener). */
+  pttStart: (key: string) => invoke<"listening" | "needs_permission" | "unsupported">("ptt_start", { key }),
+  pttStop: () => invoke<null>("ptt_stop"),
+  onPttState: (cb: (down: boolean) => void) => listen<{ down: boolean }>("ptt-state", (e) => cb(e.payload.down)),
   // Phones (desktop only).
   pairStart: () => invoke<PairOffer>("pair_start"),
   pairCancel: () => invoke<null>("pair_cancel"),

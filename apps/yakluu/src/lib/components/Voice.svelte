@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { api, errText } from "../api";
   import { beeps, canPickSpeaker, listDevices, micErrorText, openVoice, record, type VoiceIo } from "../voice/audio";
+  import { keyFromEvent, keyLabel } from "../voice/keys";
   import { loadVoice, saveVoice, voice } from "../voice/settings.svelte";
 
   const TEST_MS: number = (window as any).__VOICE_TEST_MS__ ?? 5000;
@@ -19,7 +20,19 @@
   let speakers = $state<MediaDeviceInfo[]>([]);
   let destroyed = false;
 
+  // Push-to-talk.
+  let recordingKey = $state(false);
+  let keyRefused = $state(false);
+  let ptt = $state<null | "listening" | "needs_permission" | "unsupported">(null);
+  let pttError = $state<string | null>(null);
+  let held = $state(false);
+  let listeningFor: string | null = null;
+  let unlisten: (() => void) | null = null;
+
   onMount(async () => {
+    const off = await api.onPttState((down) => (held = down));
+    if (destroyed) off();
+    else unlisten = off;
     await loadVoice().catch((err) => (saveError = errText(err)));
     await refreshDevices();
   });
@@ -27,7 +40,91 @@
   onDestroy(() => {
     destroyed = true;
     stop();
+    stopRecordingKey();
+    unlisten?.();
+    if (listeningFor) void api.pttStop().catch(() => {});
   });
+
+  // Listen for the key only while this section shows push-to-talk with a key.
+  $effect(() => {
+    const want = voice.loaded && voice.settings.mode === "ptt" ? voice.settings.ptt_key : null;
+    if (want !== listeningFor) void listenFor(want);
+  });
+
+  async function listenFor(key: string | null) {
+    listeningFor = key;
+    held = false;
+    pttError = null;
+    if (!key) {
+      ptt = null;
+      await api.pttStop().catch(() => {});
+      return;
+    }
+    try {
+      const status = await api.pttStart(key);
+      if (listeningFor === key && !destroyed) ptt = status;
+    } catch (err) {
+      if (listeningFor === key) pttError = errText(err);
+    }
+  }
+
+  async function setMode(mode: "open" | "ptt") {
+    saveError = null;
+    try {
+      await saveVoice({ mode });
+    } catch (err) {
+      saveError = errText(err);
+    }
+  }
+
+  function onRecordKey(e: KeyboardEvent) {
+    e.preventDefault();
+    e.stopPropagation(); // Esc here mustn't close Settings.
+    if (e.repeat) return;
+    if (e.code === "Escape") return stopRecordingKey();
+    if (e.code === "CapsLock") {
+      keyRefused = true;
+      return;
+    }
+    const key = keyFromEvent(e);
+    if (key) void pick(key);
+  }
+
+  function onRecordMouse(e: MouseEvent) {
+    const key = keyFromEvent(e);
+    if (!key) return; // Plain clicks stay clicks.
+    e.preventDefault(); // The back button mustn't navigate.
+    e.stopPropagation();
+    if (e.type === "mousedown") void pick(key);
+  }
+
+  function startRecordingKey() {
+    keyRefused = false;
+    pttError = null;
+    recordingKey = true;
+    window.addEventListener("keydown", onRecordKey, true);
+    window.addEventListener("mousedown", onRecordMouse, true);
+    window.addEventListener("mouseup", onRecordMouse, true);
+  }
+
+  function stopRecordingKey() {
+    recordingKey = false;
+    keyRefused = false;
+    window.removeEventListener("keydown", onRecordKey, true);
+    window.removeEventListener("mousedown", onRecordMouse, true);
+    // Keep swallowing the matching mouseup a moment, so Back can't navigate.
+    setTimeout(() => window.removeEventListener("mouseup", onRecordMouse, true), 0);
+  }
+
+  async function pick(key: string) {
+    stopRecordingKey();
+    saveError = null;
+    try {
+      await saveVoice({ ptt_key: key });
+    } catch (err) {
+      saveError = errText(err);
+    }
+  }
 
   async function refreshDevices() {
     try {
@@ -125,6 +222,38 @@
 <div class="section" role="group" aria-label="Voice">
   <div class="label">Voice</div>
 
+  <div class="row modes" role="radiogroup" aria-label="Input mode">
+    <label><input type="radio" name="voice-mode" checked={voice.settings.mode === "open"} onchange={() => setMode("open")} /> Open mic</label>
+    <label><input type="radio" name="voice-mode" checked={voice.settings.mode === "ptt"} onchange={() => setMode("ptt")} /> Push-to-talk</label>
+  </div>
+  {#if voice.settings.mode === "ptt"}
+    <div class="row">
+      {#if recordingKey}
+        <span class="recording">Press a key or mouse button… (Esc to cancel)</span>
+        <button type="button" class="btn ghost" onclick={stopRecordingKey}>Cancel</button>
+      {:else}
+        <span>Push-to-talk key: <b>{voice.settings.ptt_key ? keyLabel(voice.settings.ptt_key, voice.os) : "None"}</b></span>
+        <button type="button" class="btn" onclick={startRecordingKey}>Change</button>
+      {/if}
+    </div>
+    {#if keyRefused}<p class="error">Caps Lock can't be used. Pick another key.</p>{/if}
+    {#if ptt === "listening" && !recordingKey}
+      <div class="row start">
+        <span class="light" aria-label="Push-to-talk held" data-on={held ? "true" : "false"}></span>
+        <span class="hint">Hold your key to try it — works while other apps are in front.</span>
+      </div>
+    {:else if ptt === "needs_permission"}
+      <p class="error">Push-to-talk needs the Input Monitoring permission so YaKluu can see your key while a game is in front. In System Settings → Privacy & Security → Input Monitoring, switch YaKluu on. If it's already on, switch it off and on again — macOS forgets after an update. If it still says this, quit and reopen YaKluu.</p>
+      <div class="row start">
+        <button type="button" class="btn" onclick={() => api.openPrivacy("input_monitoring").catch(() => {})}>Open Input Monitoring settings</button>
+        <button type="button" class="btn ghost" onclick={() => listenFor(voice.settings.ptt_key)}>Check again</button>
+      </div>
+    {:else if ptt === "unsupported"}
+      <p class="hint">Push-to-talk isn't available on this computer.</p>
+    {/if}
+    {#if pttError}<p class="error">{pttError}</p>{/if}
+  {/if}
+
   <label class="row">Microphone
     <select aria-label="Microphone" value={voice.settings.mic ?? ""} onchange={(e) => choose("mic", e.currentTarget.value)}>
       <option value="">Default</option>
@@ -180,11 +309,16 @@
   .section { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 14px; }
   .label { color: var(--muted); font-size: 12px; }
   .row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
-  .buttons { justify-content: flex-start; }
+  .buttons, .start { justify-content: flex-start; }
+  .modes { justify-content: flex-start; gap: 18px; }
+  .modes label { display: flex; align-items: center; gap: 6px; }
+  .recording { color: var(--accent); }
+  .light { width: 12px; height: 12px; border-radius: 50%; background: var(--panel2); flex: none; transition: background-color 80ms; }
+  .light[data-on="true"] { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
   select { max-width: 260px; }
   .meter { flex: 1; height: 8px; border-radius: 4px; background: var(--panel2); overflow: hidden; }
   .meter span { display: block; height: 100%; background: var(--ok); transition: width 60ms linear; }
   .hint { color: var(--dim); font-size: 12px; margin: 0; }
   .status { color: var(--muted); font-size: 12px; margin: 0; }
-  .error { color: var(--bad); font-size: 12px; }
+  .error { color: var(--bad); font-size: 12px; margin: 0; }
 </style>
