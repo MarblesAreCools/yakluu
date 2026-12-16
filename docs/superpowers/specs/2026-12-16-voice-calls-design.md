@@ -23,9 +23,25 @@ it rings like Discord, it's private end to end, and it sounds good.
   encrypted, no server that can listen (main design).
 - Works on a direct connection **and** through the relay.
 
+## Answers from the user (2026-12-16)
+
+- **Games:** mainly **Roblox**. It doesn't run as administrator, and Discord's
+  push-to-talk works with it, so global hooks are fine. The users test PTT with
+  Roblox focused.
+- **Mac permissions after updates:** no extra signing certificate; the user
+  will re-allow after updates. So the app must **notice when a permission is
+  gone** (mic denied, or Input Monitoring switched on but not working after an
+  update) and say how to turn it back on (off and on again in System Settings),
+  never fail silently.
+- **Phones (my proposal, pending the user's OK):** while the computer rings,
+  paired phones get "Incoming call from X", then "Missed call from X" if
+  unanswered, through the existing Web Push; the missed-call line shows in the
+  phone's chat too. Phones can't answer.
+
 ## Non-goals (this stage)
 
-- Calls on the phone web app (decided: computers first).
+- Answering or making calls on the phone web app (decided: computers first;
+  phones only get notified).
 - Video and screen share (stage 4; the transport here should not block it).
 - Group calls; calling while the other app is closed (calls need both apps
   open, main design).
