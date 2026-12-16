@@ -1,6 +1,7 @@
 // The page's side of voice: the microphone in, sound out, both in one
 // AudioContext so the webview's echo canceller hears what we play.
-import workletUrl from "./worklet.js?url";
+// Never inlined as a data: URL: the app's script-src only allows its own files.
+import workletUrl from "./worklet.js?url&no-inline";
 
 export const RATE = 48000;
 export const FRAME = 960;

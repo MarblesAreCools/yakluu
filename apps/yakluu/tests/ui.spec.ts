@@ -2,8 +2,14 @@ import { test, expect, type Page } from "@playwright/test";
 import { recordWebm } from "./webm";
 import { PNG } from "pngjs";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 
 const MOCK = fileURLToPath(new URL("./mock-backend.js", import.meta.url));
+// The shipped app's Content-Security-Policy, so tests fail where the real app would.
+// http://media.test stands in for the app's media host in the video tests.
+const CSP: string = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../src-tauri/tauri.conf.json", import.meta.url)), "utf8"),
+).app.security.csp.replaceAll("http://yakluu-media.localhost", "http://yakluu-media.localhost http://media.test");
 const SOFIA_KEY = "aa".repeat(32);
 const RELAY_COPY =
   "Connected through backup relay: slower connection, calls limited to 720p. Messages are still end-to-end encrypted.";
@@ -26,6 +32,11 @@ async function open(page: Page, cfg: Record<string, unknown> = {}) {
     (window as any).__MOCK_CONFIG__ = c;
   }, cfg);
   await page.addInitScript({ path: MOCK });
+  await page.route("**/*", async (route) => {
+    if (route.request().resourceType() !== "document") return route.fallback();
+    const res = await route.fetch();
+    await route.fulfill({ response: res, headers: { ...res.headers(), "content-security-policy": CSP } });
+  });
   await page.goto("/");
 }
 
