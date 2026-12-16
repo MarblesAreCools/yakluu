@@ -155,6 +155,24 @@ it rings like Discord, it's private end to end, and it sounds good.
    echo on both systems (users' check with speakers, not headphones).
 4. **Global key listening on macOS** from a background thread.
 
+### If a spike fails (builder's call)
+
+- The Opus, jitter-buffer and transport code takes and gives plain PCM frames,
+  so it doesn't care where audio comes from. That keeps approach 2 (all-native
+  audio) possible without redoing the network side.
+- Echo cancellation not seeing our playback (risk 3): first try routing the
+  far-end audio through a local WebRTC loopback (`RTCPeerConnection` pair inside
+  the page) so the canceller treats it as call audio. If that fails too, stop
+  and bring it back to the user: headphones-only, or approach 2.
+- `getUserMedia` not working in one webview (risk 1): stop and bring it back to
+  the user before building the rest.
+
+### Releases and mixed versions (builder's call)
+
+- The mic test ships first as **0.2.1**; calls ship as **0.3.0**.
+- An app without calls refuses the `yakluu/call/1` protocol. The Call button
+  then says "Sofía needs to update YaKluu" instead of failing silently.
+
 ## Testing
 
 - Rust: two app cores on localhost run a call end to end with a synthetic
