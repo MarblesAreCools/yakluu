@@ -2,13 +2,14 @@
 //! and flags (never the keyboard layout, which must happen on the main thread),
 //! and never changes or drops an event, so the focused app still gets the key.
 
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use core_foundation::base::TCFType;
 use core_foundation::mach_port::CFMachPortRef;
-use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
+use core_foundation::runloop::{kCFRunLoopCommonModes, kCFRunLoopDefaultMode, CFRunLoop};
 use core_graphics::event::{
     CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
     CallbackResult, EventField,
@@ -24,13 +25,20 @@ extern "C" {
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
 }
 
+/// How long the listener thread runs its loop before checking whether to stop.
+const CHECK_EVERY: Duration = Duration::from_millis(250);
+
 pub struct Listener {
     run_loop: CFRunLoop,
+    stopping: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
+        // The flag can't be missed, even if the loop isn't running yet; stop()
+        // just makes a running loop notice now instead of within CHECK_EVERY.
+        self.stopping.store(true, Ordering::Release);
         self.run_loop.stop();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -55,6 +63,8 @@ pub fn listen(want: Want, on_change: Box<dyn Fn(bool) + Send>) -> Result<Listene
         return Err(ListenError::NeedsPermission);
     }
     let (tx, rx) = mpsc::channel::<Result<CFRunLoop, ListenError>>();
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stop_seen = stopping.clone();
     let thread = std::thread::Builder::new()
         .name("ptt-listener".into())
         .spawn(move || {
@@ -125,7 +135,10 @@ pub fn listen(want: Want, on_change: Box<dyn Fn(bool) + Send>) -> Result<Listene
             run_loop.add_source(&source, unsafe { kCFRunLoopCommonModes });
             tap.enable();
             let _ = tx.send(Ok(run_loop));
-            CFRunLoop::run_current();
+            while !stop_seen.load(Ordering::Acquire) {
+                // SAFETY: a constant CoreFoundation string.
+                CFRunLoop::run_in_mode(unsafe { kCFRunLoopDefaultMode }, CHECK_EVERY, false);
+            }
             drop(tap);
         })
         .map_err(|e| ListenError::Failed(e.to_string()))?;
@@ -134,6 +147,7 @@ pub fn listen(want: Want, on_change: Box<dyn Fn(bool) + Send>) -> Result<Listene
         .map_err(|_| ListenError::Failed("The listener stopped.".into()))??;
     Ok(Listener {
         run_loop,
+        stopping,
         thread: Some(thread),
     })
 }
