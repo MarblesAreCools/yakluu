@@ -40,6 +40,19 @@ an update may ask for keychain access again: choose **Always Allow**.
 If you installed the `.msi` on Windows before updates existed, uninstall it and
 install the `-setup.exe` once.
 
+### Voice setup
+
+**Settings → Voice** gets your computer ready for calls: pick your microphone
+and speaker, watch the mic level, record a few seconds and hear how you'll
+sound, and run the **Echo check** (with speakers, not headphones). Choose
+**Open mic** or **Push-to-talk** and press the key or mouse button you want;
+it works while a game is in front and the game still gets the key.
+
+On a Mac, YaKluu asks for **Microphone** access, and push-to-talk needs
+**Input Monitoring** (System Settings → Privacy & Security). After an update,
+if either stops working even though it's switched on, switch YaKluu off and on
+again there. YaKluu tells you when it can't use one of them.
+
 ### Add each other
 
 1. Open YaKluu. Read **How YaKluu works** and press **Got it**. You can open it
