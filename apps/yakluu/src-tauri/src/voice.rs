@@ -8,7 +8,6 @@ use crate::core::AppCore;
 
 pub const VOICE_SETTING: &str = "voice";
 const MAX_DEVICE_ID: usize = 256;
-const MAX_KEY_NAME: usize = 32;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -39,9 +38,8 @@ pub fn check_settings(s: &VoiceSettings) -> Result<(), String> {
             return Err("That device name is too long.".into());
         }
     }
-    // Task 3 checks the key against the push-to-talk key table.
     if let Some(key) = &s.ptt_key {
-        if key.is_empty() || key.len() > MAX_KEY_NAME {
+        if crate::ptt::keys::lookup(key).is_none() {
             return Err("That key can't be used for push-to-talk.".into());
         }
     }
@@ -176,6 +174,17 @@ mod tests {
         };
         assert!(check_settings(&s).is_err());
         assert!(check_settings(&VoiceSettings::default()).is_ok());
+    }
+
+    #[test]
+    fn settings_reject_unknown_ptt_keys() {
+        let with = |k: &str| VoiceSettings {
+            ptt_key: Some(k.into()),
+            ..Default::default()
+        };
+        assert!(check_settings(&with("CapsLock")).is_err());
+        assert!(check_settings(&with("MouseBack")).is_ok());
+        assert!(check_settings(&with("KeyV")).is_ok());
     }
 
     #[test]

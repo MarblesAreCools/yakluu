@@ -7889,6 +7889,8 @@ version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
+ "core-foundation 0.10.1",
+ "core-graphics",
  "hex",
  "http",
  "image",
@@ -7912,6 +7914,7 @@ dependencies = [
  "toml 0.8.23",
  "web-push-native",
  "webpki-roots",
+ "windows-sys 0.61.2",
  "yakluu-client",
  "yakluu-core",
  "yakluu-net",

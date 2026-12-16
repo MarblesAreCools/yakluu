@@ -309,6 +309,18 @@
           "markdownDescription": "Enables the pinned command without any pre-configured scope."
         },
         {
+          "description": "Enables the ptt_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ptt-start",
+          "markdownDescription": "Enables the ptt_start command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the ptt_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-ptt-stop",
+          "markdownDescription": "Enables the ptt_stop command without any pre-configured scope."
+        },
+        {
           "description": "Enables the react command without any pre-configured scope.",
           "type": "string",
           "const": "allow-react",
@@ -541,6 +553,18 @@
           "type": "string",
           "const": "deny-pinned",
           "markdownDescription": "Denies the pinned command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ptt_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ptt-start",
+          "markdownDescription": "Denies the ptt_start command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the ptt_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-ptt-stop",
+          "markdownDescription": "Denies the ptt_stop command without any pre-configured scope."
         },
         {
           "description": "Denies the react command without any pre-configured scope.",

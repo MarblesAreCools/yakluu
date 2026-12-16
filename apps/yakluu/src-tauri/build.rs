@@ -38,6 +38,8 @@ const COMMANDS: &[&str] = &[
     "voice_loopback",
     "os_name",
     "open_privacy",
+    "ptt_start",
+    "ptt_stop",
 ];
 
 fn main() {

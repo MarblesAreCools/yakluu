@@ -45,6 +45,8 @@
     "allow-set-voice-settings",
     "allow-voice-loopback",
     "allow-os-name",
-    "allow-open-privacy"
+    "allow-open-privacy",
+    "allow-ptt-start",
+    "allow-ptt-stop"
   ]
 }
