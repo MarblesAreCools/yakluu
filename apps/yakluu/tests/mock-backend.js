@@ -55,6 +55,8 @@
   /** What check_update finds: { version }, null (up to date) or "error". */
   let update = cfg.update === undefined ? null : cfg.update;
   let installing = false;
+  let ptt = cfg.ptt ?? "listening";
+  let voiceSettings = cfg.voice ?? { mode: "open", ptt_key: null, mic: null, speaker: null };
   const media = {};
   for (const [k, b64] of Object.entries(cfg.media || {})) media[k] = atob(b64);
   const kindOf = (mime) =>
@@ -154,6 +156,20 @@
       await new Promise((r) => setTimeout(r, cfg.installMs ?? 0));
       return null;
     },
+    // Settings → Voice.
+    get_voice_settings: () => structuredClone(voiceSettings),
+    set_voice_settings: ({ settings }) => {
+      voiceSettings = structuredClone(settings);
+      return structuredClone(voiceSettings);
+    },
+    voice_loopback: (bytes) => {
+      window.__mock.loopbackBytes.push(bytes.byteLength);
+      return bytes.slice().buffer;
+    },
+    os_name: () => cfg.os ?? "macos",
+    open_privacy: () => null,
+    ptt_start: () => ptt,
+    ptt_stop: () => null,
     get_keep_awake: () => keepAwake,
     set_keep_awake: ({ on }) => {
       keepAwake = on;
@@ -268,6 +284,16 @@
 
   window.__mock = {
     calls,
+    /** Byte length of each clip sent through voice_loopback. */
+    loopbackBytes: [],
+    /** What ptt_start answers next: "listening", "needs_permission" or "unsupported". */
+    setPtt(status) {
+      ptt = status;
+    },
+    /** The push-to-talk key went down or up. */
+    pttState(down) {
+      emit("ptt-state", { down });
+    },
     setUpdate(u) {
       update = u;
     },

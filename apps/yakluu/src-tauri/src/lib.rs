@@ -8,11 +8,13 @@ pub mod core;
 mod dev;
 pub mod media;
 mod notify;
+pub mod ptt;
 mod push;
 pub mod remote;
 mod tray;
 mod unread;
 pub mod update;
+pub mod voice;
 
 use std::path::PathBuf;
 
@@ -195,6 +197,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::UpdateState::default())
+        .manage(ptt::Ptt::default())
         .register_asynchronous_uri_scheme_protocol("yakluu-media", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -202,6 +205,17 @@ pub fn run() {
             });
         })
         .setup(|app| {
+            // Built here, not from the config, so the microphone permission is ours to answer.
+            let config = app
+                .config()
+                .app
+                .windows
+                .first()
+                .cloned()
+                .ok_or("no window in tauri.conf.json")?;
+            tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                .on_permission_request(|_, kind| voice::permission(kind))
+                .build()?;
             let Locations {
                 data_dir,
                 db_keys,
@@ -311,7 +325,14 @@ pub fn run() {
             awake::set_keep_awake,
             badge::set_badge,
             get_autostart,
-            set_autostart
+            set_autostart,
+            voice::get_voice_settings,
+            voice::set_voice_settings,
+            voice::voice_loopback,
+            voice::os_name,
+            voice::open_privacy,
+            ptt::ptt_start,
+            ptt::ptt_stop
         ])
         .build(tauri::generate_context!())
         .expect("error while building YaKluu");

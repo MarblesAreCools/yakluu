@@ -2,8 +2,14 @@ import { test, expect, type Page } from "@playwright/test";
 import { recordWebm } from "./webm";
 import { PNG } from "pngjs";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 
 const MOCK = fileURLToPath(new URL("./mock-backend.js", import.meta.url));
+// The shipped app's Content-Security-Policy, so tests fail where the real app would.
+// http://media.test stands in for the app's media host in the video tests.
+const CSP: string = JSON.parse(
+  readFileSync(fileURLToPath(new URL("../src-tauri/tauri.conf.json", import.meta.url)), "utf8"),
+).app.security.csp.replaceAll("http://yakluu-media.localhost", "http://yakluu-media.localhost http://media.test");
 const SOFIA_KEY = "aa".repeat(32);
 const RELAY_COPY =
   "Connected through backup relay: slower connection, calls limited to 720p. Messages are still end-to-end encrypted.";
@@ -26,6 +32,11 @@ async function open(page: Page, cfg: Record<string, unknown> = {}) {
     (window as any).__MOCK_CONFIG__ = c;
   }, cfg);
   await page.addInitScript({ path: MOCK });
+  await page.route("**/*", async (route) => {
+    if (route.request().resourceType() !== "document") return route.fallback();
+    const res = await route.fetch();
+    await route.fulfill({ response: res, headers: { ...res.headers(), "content-security-policy": CSP } });
+  });
   await page.goto("/");
 }
 
@@ -1243,4 +1254,278 @@ test("update_keeps_going_when_settings_reopens", async ({ page }) => {
   await expect(again.getByRole("button", { name: "Check for updates" })).toHaveCount(0);
   await expect(again.getByRole("button", { name: "Update and restart" })).toBeDisabled();
   expect(await calls(page, "install_update")).toHaveLength(1);
+});
+
+// Settings → Voice. Chromium's fake microphone plays beeps.
+async function openVoice(page: Page, cfg: Record<string, unknown> = {}, setup?: () => void) {
+  await page.addInitScript(() => ((window as any).__VOICE_TEST_MS__ = 400));
+  if (setup) await page.addInitScript(setup);
+  await open(page, { first_run: false, contacts: [sofia()], ...cfg });
+  await page.getByRole("button", { name: "Settings" }).click();
+  return page.getByRole("dialog", { name: "Settings" }).getByRole("group", { name: "Voice" });
+}
+
+test("voice_mic_test_shows_level", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  const meter = box.getByRole("meter", { name: "Mic level" });
+  await expect
+    .poll(async () => Number(await meter.getAttribute("aria-valuenow")), { timeout: 5000 })
+    .toBeGreaterThan(0);
+  await expect(box.getByRole("button", { name: "Stop mic test" })).toBeVisible();
+});
+
+test("voice_record_plays_back_through_opus", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Record and play back" }).click();
+  await expect(box).toContainText("Done. That's how the other person will hear you.", { timeout: 5000 });
+  const sent = await calls(page, "voice_loopback");
+  expect(sent).toHaveLength(1);
+  const bytes = await page.evaluate(() => (window as any).__mock.loopbackBytes);
+  expect(bytes).toEqual([expect.any(Number)]);
+  expect(bytes[0]).toBeGreaterThan(0);
+  expect(bytes[0] % 1920).toBe(0);
+});
+
+test("voice_echo_check_runs", async ({ page }) => {
+  const box = await openVoice(page);
+  await expect(box).toContainText("Use your speakers, not headphones.");
+  await box.getByRole("button", { name: "Echo check" }).click();
+  await expect(box).toContainText("If you heard the beeps in the playback, echo cancelling isn't working", {
+    timeout: 5000,
+  });
+  expect(await calls(page, "voice_loopback")).toHaveLength(0);
+});
+
+test("voice_picks_and_saves_microphone", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  const mic = box.getByRole("combobox", { name: "Microphone" });
+  await expect.poll(async () => (await mic.locator("option").count())).toBeGreaterThan(1);
+  const id = await mic.locator("option").nth(1).getAttribute("value");
+  await mic.selectOption({ index: 1 });
+  await expect.poll(async () => (await calls(page, "set_voice_settings")).map((c: any) => c.args.settings.mic)).toContain(id);
+});
+
+test("voice_missing_mic_falls_back", async ({ page }) => {
+  const box = await openVoice(page, { voice: { mode: "open", ptt_key: null, mic: "gone", speaker: null } });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("Your chosen microphone isn't connected, so the default one is used.");
+  const meter = box.getByRole("meter", { name: "Mic level" });
+  await expect
+    .poll(async () => Number(await meter.getAttribute("aria-valuenow")), { timeout: 5000 })
+    .toBeGreaterThan(0);
+});
+
+test("voice_mic_denied_explains", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("In System Settings → Privacy & Security → Microphone, switch YaKluu on.");
+  await expect(box).toContainText("switch it off and on again");
+  await box.getByRole("button", { name: "Open settings" }).click();
+  expect((await calls(page, "open_privacy")).map((c: any) => c.args)).toEqual([{ kind: "microphone" }]);
+});
+
+test("voice_mic_denied_on_windows", async ({ page }) => {
+  const box = await openVoice(page, { os: "windows" }, () => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("Let desktop apps access your microphone");
+});
+
+test("voice_no_mic_explains", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("none", "NotFoundError"));
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box).toContainText("No microphone found. Plug one in, then try again.");
+});
+
+test("voice_speaker_line_without_setSinkId", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    delete (AudioContext.prototype as any).setSinkId;
+  });
+  await expect(box).toContainText("Uses your computer's default speaker.");
+  await expect(box.getByRole("combobox", { name: "Speaker" })).toHaveCount(0);
+});
+
+test("voice_closing_settings_releases_mic", async ({ page }) => {
+  const box = await openVoice(page, {}, () => {
+    const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    (window as any).__tracks = [];
+    navigator.mediaDevices.getUserMedia = async (c) => {
+      const s = await real(c);
+      (window as any).__tracks.push(...s.getTracks());
+      return s;
+    };
+  });
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await expect(box.getByRole("button", { name: "Stop mic test" })).toBeVisible();
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  const states = await page.evaluate(() => (window as any).__tracks.map((t: MediaStreamTrack) => t.readyState));
+  expect(states.length).toBeGreaterThan(0);
+  expect(states.every((s: string) => s === "ended")).toBe(true);
+});
+
+// Settings → Voice → push-to-talk.
+const pttVoice = (key: string | null = null) => ({ voice: { mode: key ? "ptt" : "open", ptt_key: key, mic: null, speaker: null } });
+const savedVoice = async (page: Page) => (await calls(page, "set_voice_settings")).map((c: any) => c.args.settings);
+const auxButton = (page: Page, button: number) =>
+  page.evaluate((b) => {
+    const opts = { button: b, bubbles: true, cancelable: true };
+    const down = new MouseEvent("mousedown", opts);
+    const up = new MouseEvent("mouseup", opts);
+    document.body.dispatchEvent(down);
+    document.body.dispatchEvent(up);
+    return [down.defaultPrevented, up.defaultPrevented];
+  }, button);
+
+test("voice_ptt_records_a_key", async ({ page }) => {
+  const box = await openVoice(page);
+  await box.getByRole("radio", { name: "Push-to-talk" }).check();
+  await box.getByRole("button", { name: "Change" }).click();
+  await expect(box).toContainText("Press a key or mouse button… (Esc to cancel)");
+  await page.keyboard.press("v");
+  await expect(box).toContainText("Push-to-talk key: V");
+  expect((await savedVoice(page)).at(-1)).toMatchObject({ mode: "ptt", ptt_key: "KeyV" });
+  await expect.poll(async () => (await calls(page, "ptt_start")).map((c: any) => c.args)).toContainEqual({ key: "KeyV" });
+});
+
+test("voice_ptt_records_mouse_back", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  expect(await auxButton(page, 3)).toEqual([true, true]); // Back doesn't navigate the app.
+  await expect(box).toContainText("Push-to-talk key: Mouse back button");
+  expect((await savedVoice(page)).at(-1)).toMatchObject({ ptt_key: "MouseBack" });
+});
+
+test("voice_ptt_escape_cancels", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  await page.keyboard.press("Escape");
+  await expect(box).toContainText("Push-to-talk key: V");
+  await expect(box).not.toContainText("Press a key or mouse button");
+  await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible(); // Esc didn't close Settings.
+  expect(await savedVoice(page)).toHaveLength(0);
+});
+
+test("voice_ptt_refuses_caps_lock", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  await page.keyboard.press("CapsLock");
+  await expect(box).toContainText("Caps Lock can't be used. Pick another key.");
+  await expect(box).toContainText("Press a key or mouse button…");
+  await page.keyboard.press("b");
+  await expect(box).toContainText("Push-to-talk key: B");
+  expect((await savedVoice(page)).map((s: any) => s.ptt_key)).toEqual(["KeyB"]);
+});
+
+test("voice_ptt_ignores_plain_clicks", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await box.getByRole("button", { name: "Change" }).click();
+  const prompt = box.getByText("Press a key or mouse button…");
+  await prompt.click();
+  await prompt.click({ button: "right" });
+  await expect(box).toContainText("Press a key or mouse button…");
+  await box.getByRole("button", { name: "Cancel" }).click();
+  await expect(box).toContainText("Push-to-talk key: V");
+  expect(await savedVoice(page)).toHaveLength(0);
+});
+
+test("voice_ptt_light_follows_key", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await expect(box).toContainText("Hold your key to try it — works while other apps are in front.");
+  const light = box.getByLabel("Push-to-talk held");
+  await expect(light).toHaveAttribute("data-on", "false");
+  await page.evaluate(() => (window as any).__mock.pttState(true));
+  await expect(light).toHaveAttribute("data-on", "true");
+  await page.evaluate(() => (window as any).__mock.pttState(false));
+  await expect(light).toHaveAttribute("data-on", "false");
+});
+
+test("voice_ptt_needs_permission", async ({ page }) => {
+  const box = await openVoice(page, { ...pttVoice("KeyV"), ptt: "needs_permission" });
+  await expect(box).toContainText("Push-to-talk needs the Input Monitoring permission");
+  await expect(box).toContainText("If it's already on, switch it off and on again — macOS forgets after an update.");
+  await box.getByRole("button", { name: "Open Input Monitoring settings" }).click();
+  expect((await calls(page, "open_privacy")).map((c: any) => c.args)).toEqual([{ kind: "input_monitoring" }]);
+  await page.evaluate(() => (window as any).__mock.setPtt("listening"));
+  await box.getByRole("button", { name: "Check again" }).click();
+  await expect(box).toContainText("Hold your key to try it");
+});
+
+test("voice_ptt_unsupported", async ({ page }) => {
+  const box = await openVoice(page, { ...pttVoice("KeyV"), ptt: "unsupported", os: "linux" });
+  await expect(box).toContainText("Push-to-talk isn't available on this computer.");
+});
+
+test("voice_ptt_stops_on_close_and_open_mic", async ({ page }) => {
+  const box = await openVoice(page, pttVoice("KeyV"));
+  await expect.poll(async () => (await calls(page, "ptt_start")).length).toBe(1);
+  await box.getByRole("radio", { name: "Open mic" }).check();
+  await expect.poll(async () => (await calls(page, "ptt_stop")).length).toBeGreaterThanOrEqual(1);
+  await box.getByRole("radio", { name: "Push-to-talk" }).check();
+  await expect.poll(async () => (await calls(page, "ptt_start")).length).toBe(2);
+  const before = (await calls(page, "ptt_stop")).length;
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  expect((await calls(page, "ptt_stop")).length).toBeGreaterThan(before);
+});
+
+// Records the tracks getUserMedia hands out (optionally after a delay) as window.__tracks.
+const trackTracks = (delayMs = 0) => `(() => {
+  const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  window.__tracks = [];
+  window.__opens = 0;
+  navigator.mediaDevices.getUserMedia = async (c) => {
+    window.__opens++;
+    await new Promise((r) => setTimeout(r, ${delayMs}));
+    const s = await real(c);
+    window.__tracks.push(...s.getTracks());
+    return s;
+  };
+})()`;
+
+test("voice_quick_clicks_open_the_mic_once", async ({ page }) => {
+  await page.addInitScript(trackTracks(500));
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Start mic test" }).click();
+  await box.getByRole("button", { name: "Record and play back" }).click({ timeout: 300 }).catch(() => {});
+  await expect(box.getByRole("button", { name: "Stop mic test" })).toBeVisible();
+  await page.waitForTimeout(800);
+  await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  const states = await page.evaluate(() => (window as any).__tracks.map((t: MediaStreamTrack) => t.readyState));
+  expect(states.length).toBeGreaterThan(0);
+  expect(states.every((s: string) => s === "ended")).toBe(true);
+});
+
+test("voice_devices_locked_while_recording", async ({ page }) => {
+  await page.addInitScript(() => ((window as any).__VOICE_TEST_MS__ = 3000));
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Record and play back" }).click();
+  await expect(box).toContainText("Recording… speak now");
+  await expect(box.getByRole("combobox", { name: "Microphone" })).toBeDisabled();
+  await expect(box.getByRole("combobox", { name: "Speaker" })).toBeDisabled();
+});
+
+test("voice_unplugged_mic_mid_recording_says_so", async ({ page }) => {
+  await page.addInitScript(() => ((window as any).__VOICE_TEST_MS__ = 3000));
+  await page.addInitScript(trackTracks());
+  const box = await openVoice(page);
+  await box.getByRole("button", { name: "Record and play back" }).click();
+  await expect(box).toContainText("Recording… speak now");
+  await page.evaluate(() => {
+    for (const t of (window as any).__tracks as MediaStreamTrack[]) {
+      t.stop();
+      t.dispatchEvent(new Event("ended"));
+    }
+  });
+  await expect(box).toContainText("The microphone was disconnected.");
+  await expect(box).not.toContainText("Recording… speak now");
+  await expect(box.getByRole("button", { name: "Record and play back" })).toBeEnabled();
 });

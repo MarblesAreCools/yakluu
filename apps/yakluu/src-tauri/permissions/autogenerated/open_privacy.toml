@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-privacy"
+description = "Enables the open_privacy command without any pre-configured scope."
+commands.allow = ["open_privacy"]
+
+[[permission]]
+identifier = "deny-open-privacy"
+description = "Denies the open_privacy command without any pre-configured scope."
+commands.deny = ["open_privacy"]

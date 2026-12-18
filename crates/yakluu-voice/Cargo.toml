@@ -1,0 +1,8 @@
+[package]
+name = "yakluu-voice"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+opus = "0.4"

@@ -403,3 +403,13 @@ test("phone_has_no_updates_section", async ({ page }) => {
   await expect(dlg.getByRole("group", { name: "Updates" })).toHaveCount(0);
   await expect(dlg.getByRole("button", { name: "Check for updates" })).toHaveCount(0);
 });
+
+test("phone_has_no_voice_section", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")] } });
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  await page.getByRole("button", { name: "Back to chats" }).tap();
+  await page.getByRole("button", { name: "Settings" }).tap();
+  const dlg = page.getByRole("dialog", { name: "Settings" });
+  await expect(dlg).toBeVisible();
+  await expect(dlg.getByRole("group", { name: "Voice" })).toHaveCount(0);
+});

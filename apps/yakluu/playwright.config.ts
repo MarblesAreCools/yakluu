@@ -11,7 +11,13 @@ export default defineConfig({
     {
       name: "desktop",
       testMatch: "ui.spec.ts",
-      use: { baseURL: "http://localhost:4173", viewport: { width: 1080, height: 720 } },
+      use: {
+        baseURL: "http://localhost:4173",
+        viewport: { width: 1080, height: 720 },
+        // A fake microphone (it beeps) for Settings → Voice.
+        permissions: ["microphone"],
+        launchOptions: { args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"] },
+      },
     },
     {
       // iPhone screen and touch, in Chromium (the browser installed here and in CI).
