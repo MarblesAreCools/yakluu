@@ -22,8 +22,11 @@ pub enum Control {
     Resume {
         call: CallId,
     },
+    /// `dropped`: in glare, the call we gave up for this one. Its late Ring is ignored.
     Accept {
         call: CallId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropped: Option<CallId>,
     },
     Decline {
         call: CallId,
@@ -141,7 +144,14 @@ mod tests {
         vec![
             Control::Ring { call: 7 },
             Control::Resume { call: 7 },
-            Control::Accept { call: 7 },
+            Control::Accept {
+                call: 7,
+                dropped: None,
+            },
+            Control::Accept {
+                call: 7,
+                dropped: Some(8),
+            },
             Control::Decline { call: 7 },
             Control::Busy { call: 7 },
             Control::End { call: 7 },

@@ -1,0 +1,853 @@
+//! The call engine: one call at a time with one paired peer.
+//!
+//! Each call has its own connection on `yakluu/call/1`, opened by the caller,
+//! with one bidirectional stream for control frames for the call's lifetime.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use iroh::endpoint::{Connection, SendStream};
+use iroh::EndpointAddr;
+use serde::Serialize;
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+use yakluu_net::{path_of, NetError, Node, PathKind};
+
+use crate::proto::{read_control, write_control, CallId, Control, CALL_ALPN};
+
+pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
+pub const RECONNECT_WINDOW: Duration = Duration::from_secs(15);
+/// The callee gives up on a silent caller a little after the caller would.
+const CALLEE_GRACE: Duration = Duration::from_secs(5);
+/// How long the first frame of a new connection may take.
+const FIRST_FRAME: Duration = Duration::from_secs(10);
+/// How often the lower key redials while reconnecting.
+const REDIAL: Duration = Duration::from_secs(1);
+/// Longest wait for a last frame (End, Decline, Busy) to reach the peer.
+const LAST_WORD: Duration = Duration::from_secs(1);
+const PATH_POLL: Duration = Duration::from_secs(2);
+const CLOSE_OK: u32 = 0;
+const GLARE: &[u8] = b"glare";
+
+pub type Key = [u8; 32];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Idle,
+    Outgoing,
+    Incoming,
+    Active,
+    Reconnecting,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CallView {
+    pub phase: Phase,
+    pub peer: Option<Key>,
+    /// Unix ms when the call was answered.
+    pub started_at: Option<i64>,
+    pub muted: bool,
+    pub deafened: bool,
+    pub peer_muted: bool,
+    pub peer_deafened: bool,
+    pub peer_talking: bool,
+    pub path: PathKind,
+}
+
+/// How a call ended, from this side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Completed {
+        secs: u64,
+    },
+    Lost {
+        secs: u64,
+    },
+    /// Rang here and nobody answered.
+    Missed,
+    /// Rang here and we declined.
+    Refused,
+    /// We called; nobody answered in time.
+    NoAnswer,
+    /// We called; they declined.
+    Declined,
+    /// We called and hung up before they answered.
+    Cancelled,
+    /// We called; they're in a call with someone else.
+    Busy,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CallEvent {
+    Changed(CallView),
+    Ended { peer: Key, outcome: Outcome },
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum CallError {
+    #[error("You're already in a call.")]
+    AlreadyInCall,
+    #[error("They're offline.")]
+    Offline,
+    #[error("They need to update YaKluu.")]
+    NeedsUpdate,
+    #[error("There's no call.")]
+    NoCall,
+}
+
+type Sender = Arc<tokio::sync::Mutex<SendStream>>;
+
+#[derive(Clone)]
+struct Link {
+    conn: Connection,
+    send: Sender,
+}
+
+struct St {
+    phase: Phase,
+    peer: Option<Key>,
+    call: Option<CallId>,
+    started_at: Option<i64>,
+    started: Option<Instant>,
+    muted: bool,
+    deafened: bool,
+    muted_before_deafen: bool,
+    peer_muted: bool,
+    peer_deafened: bool,
+    peer_talking: bool,
+    path: PathKind,
+    link: Option<Link>,
+    /// A Ring the peer sent during glare, before taking our call instead.
+    ignore_ring: Option<CallId>,
+    /// Bumped whenever the call or its link changes, so stale tasks stand down.
+    gen: u64,
+}
+
+impl St {
+    fn new() -> Self {
+        St {
+            phase: Phase::Idle,
+            peer: None,
+            call: None,
+            started_at: None,
+            started: None,
+            muted: false,
+            deafened: false,
+            muted_before_deafen: false,
+            peer_muted: false,
+            peer_deafened: false,
+            peer_talking: false,
+            path: PathKind::Unknown,
+            link: None,
+            ignore_ring: None,
+            gen: 0,
+        }
+    }
+
+    fn view(&self) -> CallView {
+        CallView {
+            phase: self.phase,
+            peer: self.peer,
+            started_at: self.started_at,
+            muted: self.muted,
+            deafened: self.deafened,
+            peer_muted: self.peer_muted,
+            peer_deafened: self.peer_deafened,
+            peer_talking: self.peer_talking,
+            path: self.path,
+        }
+    }
+
+    fn secs(&self) -> u64 {
+        self.started.map_or(0, |t| t.elapsed().as_secs())
+    }
+
+    /// A fresh call with `peer`; everything from an older call is forgotten.
+    fn begin(&mut self, phase: Phase, peer: Key, call: CallId) {
+        let gen = self.gen + 1;
+        *self = St::new();
+        self.gen = gen;
+        self.phase = phase;
+        self.peer = Some(peer);
+        self.call = Some(call);
+    }
+
+    fn answered(&mut self) {
+        self.phase = Phase::Active;
+        self.started = Some(Instant::now());
+        self.started_at = Some(unix_ms());
+    }
+}
+
+fn unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+pub(crate) struct Shared {
+    node: Node,
+    me: Key,
+    events: mpsc::UnboundedSender<CallEvent>,
+    st: Mutex<St>,
+    hints: Mutex<HashMap<Key, EndpointAddr>>,
+    /// Ring timeout and reconnect window.
+    timeouts: Mutex<(Duration, Duration)>,
+    tasks: Mutex<Vec<AbortHandle>>,
+    rt: tokio::runtime::Handle,
+}
+
+/// Runs calls in the background. Cheap to clone.
+#[derive(Clone)]
+pub struct Calls {
+    pub(crate) s: Arc<Shared>,
+}
+
+impl Calls {
+    /// Answers `yakluu/call/1` for peers `allow` accepts. The node must speak
+    /// `CALL_ALPN` and have a main accept loop running.
+    pub fn start(
+        node: Node,
+        allow: impl Fn(&Key) -> bool + Send + Sync + 'static,
+    ) -> (Calls, mpsc::UnboundedReceiver<CallEvent>) {
+        let (events, rx) = mpsc::unbounded_channel();
+        let incoming = node.route(CALL_ALPN, allow);
+        let s = Arc::new(Shared {
+            me: node.public_key(),
+            node,
+            events,
+            st: Mutex::new(St::new()),
+            hints: Mutex::new(HashMap::new()),
+            timeouts: Mutex::new((RING_TIMEOUT, RECONNECT_WINDOW)),
+            tasks: Mutex::new(Vec::new()),
+            rt: tokio::runtime::Handle::current(),
+        });
+        s.spawn(s.clone().incoming_loop(incoming));
+        s.spawn(s.clone().path_loop());
+        (Calls { s }, rx)
+    }
+
+    pub fn view(&self) -> CallView {
+        self.s.lock().view()
+    }
+
+    /// Rings `peer`. Returns once it rings there, or why it can't.
+    pub async fn call(&self, peer: Key) -> Result<(), CallError> {
+        let s = &self.s;
+        let call: CallId = rand::random();
+        let gen = {
+            let mut st = s.lock();
+            if st.phase != Phase::Idle {
+                return Err(CallError::AlreadyInCall);
+            }
+            st.begin(Phase::Outgoing, peer, call);
+            s.emit(&st);
+            st.gen
+        };
+        let hint = s.hints.lock().expect("hints").get(&peer).cloned();
+        let opened = async {
+            let conn = s
+                .node
+                .connect_alpn(peer, hint, CALL_ALPN)
+                .await
+                .map_err(|e| match e {
+                    NetError::NoProtocol => CallError::NeedsUpdate,
+                    _ => CallError::Offline,
+                })?;
+            let (mut send, recv) = conn.open_bi().await.map_err(|_| CallError::Offline)?;
+            write_control(&mut send, &Control::Ring { call })
+                .await
+                .map_err(|_| CallError::Offline)?;
+            Ok::<_, CallError>((conn, send, recv))
+        }
+        .await;
+        let (conn, send, recv) = match opened {
+            Ok(o) => o,
+            Err(e) => {
+                let mut st = s.lock();
+                if st.gen == gen {
+                    st.begin(Phase::Idle, peer, call);
+                    st.peer = None;
+                    st.call = None;
+                    s.emit(&st);
+                    return Err(e);
+                }
+                // Glare: their call took over while ours was connecting.
+                return Ok(());
+            }
+        };
+        let link = Link {
+            conn,
+            send: Arc::new(tokio::sync::Mutex::new(send)),
+        };
+        {
+            let mut st = s.lock();
+            if st.gen != gen {
+                link.conn.close(CLOSE_OK.into(), GLARE);
+                return Ok(());
+            }
+            st.link = Some(link.clone());
+            st.path = path_of(&link.conn);
+        }
+        s.spawn(s.clone().read_loop(gen, link, recv));
+        let ring = s.timeouts.lock().expect("timeouts").0;
+        let s2 = s.clone();
+        s.spawn(async move {
+            tokio::time::sleep(ring).await;
+            s2.end_with(gen, Some(Control::End { call }), Outcome::NoAnswer);
+        });
+        Ok(())
+    }
+
+    pub fn accept(&self) -> Result<(), CallError> {
+        let s = &self.s;
+        let mut st = s.lock();
+        if st.phase != Phase::Incoming {
+            return Err(CallError::NoCall);
+        }
+        let call = st.call.expect("a ringing call has an id");
+        st.answered();
+        // Stops the ring timer.
+        st.gen += 1;
+        s.emit(&st);
+        if let Some(link) = st.link.clone() {
+            let (muted, deafened) = (st.muted, st.deafened);
+            s.send_all(
+                link,
+                vec![
+                    Control::Accept {
+                        call,
+                        dropped: None,
+                    },
+                    Control::State {
+                        call,
+                        muted,
+                        deafened,
+                    },
+                ],
+            );
+        }
+        Ok(())
+    }
+
+    pub fn decline(&self) {
+        let (gen, call) = {
+            let st = self.s.lock();
+            if st.phase != Phase::Incoming {
+                return;
+            }
+            (st.gen, st.call.unwrap_or_default())
+        };
+        self.s
+            .end_with(gen, Some(Control::Decline { call }), Outcome::Refused);
+    }
+
+    /// Hangs up: cancels a call we're making, declines one ringing here, or
+    /// ends the one we're in.
+    pub fn leave(&self) {
+        let (phase, gen, call, secs) = {
+            let st = self.s.lock();
+            (st.phase, st.gen, st.call.unwrap_or_default(), st.secs())
+        };
+        let end = Some(Control::End { call });
+        match phase {
+            Phase::Idle => {}
+            Phase::Incoming => self.decline(),
+            Phase::Outgoing => self.s.end_with(gen, end, Outcome::Cancelled),
+            Phase::Active | Phase::Reconnecting => {
+                self.s.end_with(gen, end, Outcome::Completed { secs })
+            }
+        }
+    }
+
+    pub fn set_muted(&self, on: bool) {
+        let mut st = self.s.lock();
+        if st.phase == Phase::Idle || st.muted == on {
+            return;
+        }
+        st.muted = on;
+        self.s.state_changed(&st);
+    }
+
+    /// Deafening also mutes; un-deafening puts mute back as it was.
+    pub fn set_deafened(&self, on: bool) {
+        let mut st = self.s.lock();
+        if st.phase == Phase::Idle || st.deafened == on {
+            return;
+        }
+        if on {
+            st.muted_before_deafen = st.muted;
+            st.muted = true;
+        } else {
+            st.muted = st.muted_before_deafen;
+        }
+        st.deafened = on;
+        if on {
+            st.peer_talking = false;
+        }
+        self.s.state_changed(&st);
+    }
+
+    /// Ends any call (telling the peer, for at most a second) and stops.
+    pub async fn shutdown(&self) {
+        let s = &self.s;
+        let last = {
+            let st = s.lock();
+            let call = st.call.unwrap_or_default();
+            match (st.phase, st.link.clone()) {
+                (Phase::Incoming, Some(l)) => Some((l, Control::Decline { call })),
+                (Phase::Idle, _) | (_, None) => None,
+                (_, Some(l)) => Some((l, Control::End { call })),
+            }
+        };
+        if let Some((link, msg)) = last {
+            last_word(link, msg).await;
+        }
+        s.abort_all();
+    }
+
+    pub fn set_timeouts_for_tests(&self, ring: Duration, reconnect: Duration) {
+        *self.s.timeouts.lock().expect("timeouts") = (ring, reconnect);
+    }
+
+    pub fn set_addr_hint_for_tests(&self, peer: Key, addr: EndpointAddr) {
+        self.s.hints.lock().expect("hints").insert(peer, addr);
+    }
+
+    /// Drops the call's link without a word, as if the network broke.
+    #[cfg(feature = "test-hooks")]
+    pub fn cut_for_tests(&self) {
+        if let Some(l) = self.s.lock().link.clone() {
+            l.conn.close(9u32.into(), b"cut");
+        }
+    }
+
+    /// Forgets everything as if the app crashed; the link stays open.
+    #[cfg(feature = "test-hooks")]
+    pub fn abandon_for_tests(&self) {
+        self.s.abort_all();
+        let mut st = self.s.lock();
+        if let Some(l) = st.link.take() {
+            std::mem::forget(l);
+        }
+        *st = St::new();
+    }
+}
+
+/// Sends a last frame and waits (briefly) for the peer to close.
+async fn last_word(link: Link, msg: Control) {
+    let _ = tokio::time::timeout(LAST_WORD, async {
+        {
+            let mut send = link.send.lock().await;
+            let _ = write_control(&mut *send, &msg).await;
+            let _ = send.finish();
+        }
+        link.conn.closed().await;
+    })
+    .await;
+    link.conn.close(CLOSE_OK.into(), b"ended");
+}
+
+impl Shared {
+    fn lock(&self) -> std::sync::MutexGuard<'_, St> {
+        self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn spawn<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let h = self.rt.spawn(fut);
+        let mut tasks = self.tasks.lock().expect("tasks");
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(h.abort_handle());
+    }
+
+    fn abort_all(&self) {
+        for t in self.tasks.lock().expect("tasks").drain(..) {
+            t.abort();
+        }
+    }
+
+    fn emit(&self, st: &St) {
+        let _ = self.events.send(CallEvent::Changed(st.view()));
+    }
+
+    /// Our mute/deafen changed: show it, and tell the peer during a call.
+    fn state_changed(&self, st: &St) {
+        self.emit(st);
+        if let (Phase::Active, Some(link), Some(call)) = (st.phase, st.link.clone(), st.call) {
+            let msg = Control::State {
+                call,
+                muted: st.muted,
+                deafened: st.deafened,
+            };
+            self.send_all(link, vec![msg]);
+        }
+    }
+
+    fn send_all(&self, link: Link, msgs: Vec<Control>) {
+        self.spawn(async move {
+            let mut send = link.send.lock().await;
+            for m in msgs {
+                if write_control(&mut *send, &m).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Ends call generation `gen` (if it's still current) with `outcome`,
+    /// after telling the peer `last` if there's a link.
+    fn end_with(self: &Arc<Self>, gen: u64, last: Option<Control>, outcome: Outcome) {
+        let mut st = self.lock();
+        if st.gen != gen || st.phase == Phase::Idle {
+            return;
+        }
+        let peer = st.peer.expect("a call has a peer");
+        let link = st.link.take();
+        let next = st.gen + 1;
+        *st = St::new();
+        st.gen = next;
+        self.emit(&st);
+        let _ = self.events.send(CallEvent::Ended { peer, outcome });
+        drop(st);
+        if let Some(link) = link {
+            match last {
+                Some(msg) => self.spawn(last_word(link, msg)),
+                None => link.conn.close(CLOSE_OK.into(), b"ended"),
+            }
+        }
+    }
+
+    async fn incoming_loop(self: Arc<Self>, mut rx: mpsc::UnboundedReceiver<(Key, Connection)>) {
+        while let Some((peer, conn)) = rx.recv().await {
+            self.spawn(self.clone().answer(peer, conn));
+        }
+    }
+
+    /// A peer opened a call connection: read its first frame and act on it.
+    async fn answer(self: Arc<Self>, peer: Key, conn: Connection) {
+        let first = tokio::time::timeout(FIRST_FRAME, async {
+            let (send, mut recv) = conn.accept_bi().await.ok()?;
+            let first = read_control(&mut recv).await.ok()??;
+            Some((send, recv, first))
+        })
+        .await;
+        let Ok(Some((send, recv, first))) = first else {
+            conn.close(CLOSE_OK.into(), b"no ring");
+            return;
+        };
+        let link = Link {
+            conn,
+            send: Arc::new(tokio::sync::Mutex::new(send)),
+        };
+        match first {
+            Control::Ring { call } => self.on_ring(peer, call, link, recv),
+            Control::Resume { call } => self.on_resume(peer, call, link, recv),
+            _ => link.conn.close(CLOSE_OK.into(), b"unexpected"),
+        }
+    }
+
+    fn on_ring(
+        self: &Arc<Self>,
+        peer: Key,
+        call: CallId,
+        link: Link,
+        recv: iroh::endpoint::RecvStream,
+    ) {
+        let mut st = self.lock();
+        let same_peer = st.peer == Some(peer);
+        if same_peer && st.ignore_ring == Some(call) {
+            // Their side of a glare, arriving after they took our call.
+            link.conn.close(CLOSE_OK.into(), GLARE);
+            return;
+        }
+        match st.phase {
+            Phase::Outgoing if same_peer => {
+                // Glare: we're calling each other. The lower key's call wins.
+                if self.me < peer {
+                    link.conn.close(CLOSE_OK.into(), GLARE);
+                    return;
+                }
+                if let Some(ours) = st.link.take() {
+                    ours.conn.close(CLOSE_OK.into(), GLARE);
+                }
+                let dropped = st.call;
+                st.begin(Phase::Incoming, peer, call);
+                st.answered();
+                st.link = Some(link.clone());
+                st.path = path_of(&link.conn);
+                let gen = st.gen;
+                self.emit(&st);
+                self.send_all(
+                    link.clone(),
+                    vec![
+                        Control::Accept { call, dropped },
+                        Control::State {
+                            call,
+                            muted: false,
+                            deafened: false,
+                        },
+                    ],
+                );
+                drop(st);
+                self.spawn(self.clone().read_loop(gen, link, recv));
+            }
+            Phase::Idle => self.ring_here(st, peer, call, link, recv),
+            // The same peer rings again: their old call is gone. Ring afresh.
+            _ if same_peer => {
+                if let Some(old) = st.link.take() {
+                    old.conn.close(CLOSE_OK.into(), b"replaced");
+                }
+                self.ring_here(st, peer, call, link, recv)
+            }
+            _ => {
+                drop(st);
+                self.spawn(last_word(link, Control::Busy { call }));
+            }
+        }
+    }
+
+    fn ring_here(
+        self: &Arc<Self>,
+        mut st: std::sync::MutexGuard<'_, St>,
+        peer: Key,
+        call: CallId,
+        link: Link,
+        recv: iroh::endpoint::RecvStream,
+    ) {
+        st.begin(Phase::Incoming, peer, call);
+        st.link = Some(link.clone());
+        st.path = path_of(&link.conn);
+        let gen = st.gen;
+        self.emit(&st);
+        drop(st);
+        self.spawn(self.clone().read_loop(gen, link, recv));
+        let wait = self.timeouts.lock().expect("timeouts").0 + CALLEE_GRACE;
+        let s = self.clone();
+        self.spawn(async move {
+            tokio::time::sleep(wait).await;
+            s.end_with(gen, None, Outcome::Missed);
+        });
+    }
+
+    fn on_resume(
+        self: &Arc<Self>,
+        peer: Key,
+        call: CallId,
+        link: Link,
+        recv: iroh::endpoint::RecvStream,
+    ) {
+        let mut st = self.lock();
+        let ours = st.peer == Some(peer)
+            && st.call == Some(call)
+            && matches!(st.phase, Phase::Active | Phase::Reconnecting);
+        if !ours {
+            drop(st);
+            self.spawn(last_word(link, Control::End { call }));
+            return;
+        }
+        self.relink(&mut st, call, link, recv);
+    }
+
+    /// The call is back on `link`.
+    fn relink(
+        self: &Arc<Self>,
+        st: &mut St,
+        call: CallId,
+        link: Link,
+        recv: iroh::endpoint::RecvStream,
+    ) {
+        if let Some(old) = st.link.take() {
+            old.conn.close(CLOSE_OK.into(), b"replaced");
+        }
+        st.gen += 1;
+        st.phase = Phase::Active;
+        st.link = Some(link.clone());
+        st.path = path_of(&link.conn);
+        let gen = st.gen;
+        self.emit(st);
+        let msg = Control::State {
+            call,
+            muted: st.muted,
+            deafened: st.deafened,
+        };
+        self.send_all(link.clone(), vec![msg]);
+        self.spawn(self.clone().read_loop(gen, link, recv));
+    }
+
+    /// Reads the peer's control frames until the link ends.
+    async fn read_loop(
+        self: Arc<Self>,
+        gen: u64,
+        link: Link,
+        mut recv: iroh::endpoint::RecvStream,
+    ) {
+        while let Ok(Some(msg)) = read_control(&mut recv).await {
+            self.on_control(&link, msg);
+        }
+        // Let a close frame that raced the stream end arrive first.
+        let reason = tokio::time::timeout(Duration::from_millis(200), link.conn.closed())
+            .await
+            .ok();
+        self.link_lost(&link, gen, reason);
+    }
+
+    fn on_control(self: &Arc<Self>, link: &Link, msg: Control) {
+        let mut st = self.lock();
+        if !st
+            .link
+            .as_ref()
+            .is_some_and(|l| l.conn.stable_id() == link.conn.stable_id())
+        {
+            return;
+        }
+        let gen = st.gen;
+        let secs = st.secs();
+        match (st.phase, msg) {
+            (Phase::Outgoing, Control::Accept { dropped, .. }) => {
+                st.ignore_ring = dropped;
+                st.answered();
+                self.state_changed(&st);
+            }
+            (Phase::Outgoing, Control::Decline { .. }) => {
+                drop(st);
+                self.end_with(gen, None, Outcome::Declined);
+            }
+            (Phase::Outgoing, Control::Busy { .. }) => {
+                drop(st);
+                self.end_with(gen, None, Outcome::Busy);
+            }
+            (Phase::Incoming, Control::End { .. }) => {
+                drop(st);
+                self.end_with(gen, None, Outcome::Missed);
+            }
+            (Phase::Active | Phase::Reconnecting, Control::End { .. }) => {
+                drop(st);
+                self.end_with(gen, None, Outcome::Completed { secs });
+            }
+            (
+                Phase::Active,
+                Control::State {
+                    muted, deafened, ..
+                },
+            ) => {
+                st.peer_muted = muted;
+                st.peer_deafened = deafened;
+                self.emit(&st);
+            }
+            _ => {}
+        }
+    }
+
+    /// The control stream of `link` ended without a goodbye.
+    fn link_lost(
+        self: &Arc<Self>,
+        link: &Link,
+        gen: u64,
+        reason: Option<iroh::endpoint::ConnectionError>,
+    ) {
+        let mut st = self.lock();
+        let current = st
+            .link
+            .as_ref()
+            .is_some_and(|l| l.conn.stable_id() == link.conn.stable_id());
+        if !current {
+            return;
+        }
+        let gen = st.gen.max(gen);
+        let glare = reason
+            .as_ref()
+            .is_some_and(|r| format!("{r:?}").contains("glare"));
+        match st.phase {
+            // They're about to ring us instead (glare): keep waiting.
+            Phase::Outgoing if glare => {
+                st.link = None;
+            }
+            Phase::Outgoing => {
+                drop(st);
+                self.end_with(gen, None, Outcome::NoAnswer);
+            }
+            Phase::Incoming => {
+                drop(st);
+                self.end_with(gen, None, Outcome::Missed);
+            }
+            Phase::Active => {
+                st.link = None;
+                st.phase = Phase::Reconnecting;
+                st.peer_talking = false;
+                st.gen += 1;
+                let gen = st.gen;
+                self.emit(&st);
+                let peer = st.peer.expect("a call has a peer");
+                let call = st.call.expect("a call has an id");
+                let secs = st.secs();
+                drop(st);
+                let window = self.timeouts.lock().expect("timeouts").1;
+                let s = self.clone();
+                self.spawn(async move {
+                    tokio::time::sleep(window).await;
+                    let secs = s.lock().secs().max(secs);
+                    s.end_with(gen, None, Outcome::Lost { secs });
+                });
+                if self.me < peer {
+                    self.spawn(self.clone().redial(gen, peer, call));
+                }
+            }
+            Phase::Reconnecting | Phase::Idle => {}
+        }
+    }
+
+    /// While reconnecting, the lower key calls back every second.
+    async fn redial(self: Arc<Self>, gen: u64, peer: Key, call: CallId) {
+        loop {
+            {
+                let st = self.lock();
+                if st.gen != gen || st.phase != Phase::Reconnecting {
+                    return;
+                }
+            }
+            let hint = self.hints.lock().expect("hints").get(&peer).cloned();
+            let tried = async {
+                let conn = self.node.connect_alpn(peer, hint, CALL_ALPN).await.ok()?;
+                let (mut send, recv) = conn.open_bi().await.ok()?;
+                write_control(&mut send, &Control::Resume { call })
+                    .await
+                    .ok()?;
+                Some((conn, send, recv))
+            };
+            if let Ok(Some((conn, send, recv))) = tokio::time::timeout(REDIAL * 3, tried).await {
+                let link = Link {
+                    conn,
+                    send: Arc::new(tokio::sync::Mutex::new(send)),
+                };
+                let mut st = self.lock();
+                if st.gen != gen || st.phase != Phase::Reconnecting {
+                    link.conn.close(CLOSE_OK.into(), b"late");
+                    return;
+                }
+                self.relink(&mut st, call, link, recv);
+                return;
+            }
+            tokio::time::sleep(REDIAL).await;
+        }
+    }
+
+    /// Keeps the Direct/Relay badge current during a call.
+    async fn path_loop(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(PATH_POLL).await;
+            let mut st = self.lock();
+            if let Some(link) = &st.link {
+                let path = path_of(&link.conn);
+                if path != st.path {
+                    st.path = path;
+                    self.emit(&st);
+                }
+            }
+        }
+    }
+}
