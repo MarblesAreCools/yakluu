@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api } from "../api";
-  import { check, follow, install, upd } from "../updates.svelte";
+  import { check, follow, install, PREPARING, upd } from "../updates.svelte";
 
   let version = $state("");
   onMount(async () => {
@@ -32,6 +32,8 @@
         aria-valuenow={upd.pct}><span style:width="{upd.pct}%"></span></div>
       <span class="pct">Downloading… {upd.pct}%</span>
     </div>
+  {:else if upd.step === "preparing"}
+    <p class="hint">{PREPARING}</p>
   {:else if upd.step === "checkFailed"}
     <p class="error">Couldn't check for updates. Check your internet and try again.</p>
   {:else if upd.step === "installFailed"}

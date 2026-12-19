@@ -1,8 +1,11 @@
 // "Check for updates" state, kept for as long as the app runs so closing and
 // reopening Settings mid-download shows the download (and can't start another).
-import { api } from "./api";
+import { api, errText } from "./api";
 
-export type Step = "idle" | "checking" | "latest" | "ready" | "installing" | "checkFailed" | "installFailed";
+/** The computer found a release whose files are still being built. */
+export const PREPARING = "An update is being prepared. Try again in a few minutes.";
+
+export type Step = "idle" | "checking" | "latest" | "ready" | "installing" | "checkFailed" | "installFailed" | "preparing";
 
 export const upd = $state({ step: "idle" as Step, next: "", pct: 0 });
 
@@ -28,8 +31,8 @@ export async function check() {
       upd.next = v;
       upd.step = "ready";
     } else upd.step = "latest";
-  } catch {
-    upd.step = "checkFailed";
+  } catch (e) {
+    upd.step = errText(e) === PREPARING ? "preparing" : "checkFailed";
   }
 }
 

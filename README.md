@@ -6,8 +6,8 @@ computer to the other, encrypted end to end, with no server in between.
 This repo has two apps:
 
 - **YaKluu**: encrypted direct messages with names, profile pictures, replies,
-  reactions, every emoji, pins, edits, and photos, videos and files. Calls and
-  screen share come in later stages.
+  reactions, every emoji, pins, edits, photos, videos and files, and voice
+  calls between the two computers. Video and screen share come in a later stage.
 - **YaKluu Connection Test** (stage 0): a tiny app that checks whether your two
   computers can connect directly.
 
@@ -52,6 +52,25 @@ On a Mac, YaKluu asks for **Microphone** access, and push-to-talk needs
 **Input Monitoring** (System Settings → Privacy & Security). After an update,
 if either stops working even though it's switched on, switch YaKluu off and on
 again there. YaKluu tells you when it can't use one of them.
+
+### Calls
+
+Open a chat and press **📞** at the top. The other computer rings with a popup
+and a ringtone; they press **Accept** or **Decline** (Esc doesn't decline). Both
+apps must be running and on version 0.3.0 or newer; if theirs is older, YaKluu
+says so. During a call, the bar at the top of the chat shows the time, the
+connection, and **Mute**, **Deafen** and **Leave**. Your push-to-talk setting
+from Settings → Voice applies during calls.
+
+A call keeps going when you switch chats or close the window: while a call is
+ringing or on, closing the window minimizes it instead of hiding it. Quitting
+YaKluu ends the call. If the connection drops, YaKluu reconnects for up to 15
+seconds before it gives up. Each call leaves a line in the chat (kept on that
+computer only), and a missed call counts as unread. Phones can't take calls:
+they only get the "Incoming call" and "Missed call" notifications.
+
+If **Check for updates** says an update is being prepared, the new version was
+just published and its files are still being built. Try again in a few minutes.
 
 ### Add each other
 

@@ -1222,6 +1222,15 @@ test("update_installs_once", async ({ page }) => {
   expect(await calls(page, "install_update")).toHaveLength(1);
 });
 
+test("update_check_while_release_is_being_prepared", async ({ page }) => {
+  const box = await openUpdates(page, { update: "preparing" });
+  await box.getByRole("button", { name: "Check for updates" }).click();
+  const hint = box.locator(".hint", { hasText: "An update is being prepared. Try again in a few minutes." });
+  await expect(hint).toBeVisible();
+  await expect(box.locator(".error")).toHaveCount(0);
+  await expect(box.getByRole("button", { name: "Check for updates" })).toBeEnabled();
+});
+
 test("update_check_fails_then_retries", async ({ page }) => {
   const box = await openUpdates(page, { update: "error" });
   const check = box.getByRole("button", { name: "Check for updates" });

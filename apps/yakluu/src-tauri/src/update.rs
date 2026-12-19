@@ -38,6 +38,8 @@ impl<T> Default for Pending<T> {
 }
 
 const BUSY: &str = "An update is already being installed.";
+/// A release exists but its files (latest.json) aren't up yet: CI is still building.
+pub const PREPARING: &str = "An update is being prepared. Try again in a few minutes.";
 
 impl<T> Pending<T> {
     /// Keeps what a check found; refused while an update is being installed.
@@ -113,7 +115,10 @@ pub async fn find(builder: UpdaterBuilder, timeout: Duration) -> Result<Option<U
         .map_err(|e| e.to_string())?
         .check()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| match e {
+            tauri_plugin_updater::Error::ReleaseNotFound => PREPARING.to_string(),
+            e => e.to_string(),
+        })
 }
 
 #[tauri::command]
@@ -235,6 +240,37 @@ mod tests {
         assert!(found.is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(listener);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn check_says_preparing_when_latest_json_is_missing() {
+        // A release whose files are still being built: latest.json is a 404.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/latest.json", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let mut updater = conf()["plugins"]["updater"].clone();
+        updater["dangerousInsecureTransportProtocol"] = Value::Bool(true);
+        let mut ctx = tauri::test::mock_context(tauri::test::noop_assets());
+        ctx.config_mut().plugins.0.insert("updater".into(), updater);
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(ctx)
+            .unwrap();
+        let builder = app
+            .updater_builder()
+            .endpoints(vec![url.parse().unwrap()])
+            .unwrap();
+        let found = find(builder, Duration::from_secs(5)).await;
+        assert_eq!(found.err().as_deref(), Some(PREPARING));
     }
 
     const ENDPOINT: &str =

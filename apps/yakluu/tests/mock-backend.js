@@ -170,6 +170,7 @@
     check_update: () => {
       if (installing) throw "An update is already being installed.";
       if (update === "error") throw "error sending request";
+      if (update === "preparing") throw "An update is being prepared. Try again in a few minutes.";
       return update ? update.version : null;
     },
     install_update: async () => {
