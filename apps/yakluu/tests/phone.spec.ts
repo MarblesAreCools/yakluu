@@ -441,3 +441,42 @@ test("phone_shows_no_video_buttons", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Camera" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Video" })).toHaveCount(0);
 });
+
+test("phone_shows_link_card_and_no_gif_button", async ({ page }) => {
+  const card = {
+    url: "https://example.com/post", title: "A great post", description: "All about it", site: "Example",
+    image: null, width: null, height: null,
+  };
+  const msg = {
+    id: "m1", contact: SOFIA_KEY, from_me: false, ts: Date.now() - 1000, body: `look ${card.url}`, reply_to: null,
+    edited: false, pinned: false, status: "received", reactions: [], attachments: [], preview: card,
+  };
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: [msg] }, previews: { [card.url]: card } } });
+  await expect(page.getByRole("group", { name: "Link preview: A great post" })).toContainText("All about it");
+  await expect(page.getByRole("button", { name: "GIFs" })).toHaveCount(0);
+  // Phones don't fetch previews while typing.
+  await page.getByPlaceholder(/Message Sofía/).fill(`see ${card.url}`);
+  await page.waitForTimeout(900);
+  expect(await phoneCalls(page, "link_preview")).toHaveLength(0);
+});
+
+test("phone_plays_small_gifs_whole", async ({ page }) => {
+  const pic = (w: number) => {
+    const p = new PNG({ width: w, height: w });
+    p.data.fill(120);
+    return PNG.sync.write(p).toString("base64");
+  };
+  const gif = {
+    id: "g1", name: "party.gif", mime: "image/gif", size: 99, kind: "image", state: "done", has_thumb: true,
+    width: 40, height: 40, duration_ms: null,
+  };
+  const msg = {
+    id: "m1", contact: SOFIA_KEY, from_me: false, ts: Date.now() - 1000, body: "", reply_to: null, edited: false,
+    pinned: false, status: "received", reactions: [], attachments: [gif],
+  };
+  await open(page, {
+    cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: [msg] }, media: { g1: pic(40), "g1:thumb": pic(20) } },
+  });
+  const inline = page.getByRole("button", { name: "Open photo party.gif" }).locator("img");
+  await expect.poll(() => inline.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(40);
+});

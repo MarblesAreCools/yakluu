@@ -43,6 +43,10 @@
     "allow-save-attachment",
     "allow-retry-attachment",
     "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://*" }, { "url": "http://*" }]
+    },
     "allow-pair-start",
     "allow-pair-cancel",
     "allow-devices",

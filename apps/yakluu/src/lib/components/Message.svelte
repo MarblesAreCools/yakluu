@@ -2,7 +2,9 @@
   import { fade, fly, scale, slide } from "svelte/transition";
   import { d } from "../motion.svelte";
   import type { MessageView } from "../types";
+  import { openLink, pieces } from "../links";
   import Attachments from "./Attachments.svelte";
+  import LinkCard from "./LinkCard.svelte";
   import Avatar from "./Avatar.svelte";
 
   let {
@@ -84,7 +86,9 @@
     <div class="bub" class:pinned={m.pinned}>
       {#if replyText !== null}<div class="reply">↪ {replyText}</div>{/if}
       {#if hasAtts}<Attachments {m} {onopen} {onsave} {onretry} />{/if}
-      {#if m.body || !hasAtts}<span class="text">{m.body}</span>{/if}
+      {#if m.body || !hasAtts}<span class="text">{#each pieces(m.body) as piece, i (i)}{#if piece.url}<a href={piece.url}
+        onclick={(e) => { e.preventDefault(); openLink(piece.url).catch(() => {}); }}>{piece.text}</a>{:else}{piece.text}{/if}{/each}</span>{/if}
+      {#if m.preview}<LinkCard p={m.preview} />{/if}
     </div>
     {#if groups.length}
       <div class="reacts" transition:slide={{ duration: d(140) }}>
@@ -138,6 +142,8 @@
   .mine .bub { background: var(--accent2); border-top-left-radius: 14px; border-top-right-radius: 4px; }
   .bub.pinned { box-shadow: 0 0 0 1px rgba(242, 184, 75, 0.55); }
   .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .text a { color: #9db4ff; }
+  .mine .text a { color: #e6ecff; }
   .reply { border-left: 3px solid var(--accent); padding: 2px 8px; margin-bottom: 6px; color: var(--muted); font-size: 12px;
     max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mine .reply { border-color: #cdd8ff; color: #dbe3ff; }

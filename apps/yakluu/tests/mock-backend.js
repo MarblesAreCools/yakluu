@@ -100,8 +100,74 @@
   };
   const sniff = (b) => (b.startsWith("\x89PNG") ? "image/png" : b.startsWith("\xff\xd8") ? "image/jpeg" : "application/octet-stream");
 
+  // Link previews and GIFs.
+  const extras = { link_previews: cfg.link_previews ?? true, gif_search: cfg.gif_search ?? true, gif_available: cfg.gif_available ?? true };
+  const previews = structuredClone(cfg.previews || {});
+  const gifHits = structuredClone(cfg.gifs || []);
+  const savedGifs = { favorite: structuredClone(cfg.saved_favorites || []), upload: structuredClone(cfg.saved_uploads || []) };
+  const TINY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
+
   const handlers = {
     "plugin:dialog|open": () => structuredClone(pick),
+    "plugin:opener|open_url": ({ url }) => {
+      window.__mock.opened.push(url);
+      return null;
+    },
+    link_preview: ({ text }) => {
+      window.__mock.previewAsked.push(text);
+      return extras.link_previews ? structuredClone(previews[text] ?? null) : null;
+    },
+    extras_settings: () => structuredClone(extras),
+    set_extras_setting: ({ name, on }) => {
+      if (!["link_previews", "gif_search"].includes(name)) throw "Unknown setting.";
+      extras[name] = on;
+      return null;
+    },
+    gif_search: ({ query }) => {
+      if (!extras.gif_available) throw "GIF search isn't set up in this version.";
+      if (!extras.gif_search) throw "GIF search is off.";
+      window.__mock.gifQueries.push(query);
+      const q = query.trim().toLowerCase();
+      const results = gifHits
+        .filter((g) => !q || g.title.toLowerCase().includes(q))
+        .map((g) => ({ id: g.id, title: g.title, thumb: TINY_GIF, width: g.width ?? 100, height: g.height ?? 80 }));
+      return { results, next: null };
+    },
+    gif_pick: ({ id }) => {
+      const g = gifHits.find((x) => x.id === id);
+      if (!g) throw "That GIF is no longer available. Search again.";
+      return stage(`${g.title}.gif`, 4321, "image/gif");
+    },
+    gif_favorite_hit: ({ id }) => {
+      const g = gifHits.find((x) => x.id === id);
+      if (!g) throw "That GIF is no longer available. Search again.";
+      let s = savedGifs.favorite.find((x) => x.from === id);
+      if (!s) savedGifs.favorite.unshift((s = { id: hexId(), name: `${g.title}.gif`, width: 100, height: 80, from: id }));
+      return structuredClone(s);
+    },
+    gif_favorite_att: ({ msg, att }) => {
+      const a = (find(msg).attachments || []).find((x) => x.id === att);
+      if (!a || a.mime !== "image/gif") throw "Only GIFs can be added to favorites.";
+      const s = { id: hexId(), name: a.name, width: a.width, height: a.height };
+      savedGifs.favorite.unshift(s);
+      return structuredClone(s);
+    },
+    gif_upload: ({ paths }) => {
+      if (paths.some((p) => !p.toLowerCase().endsWith(".gif"))) throw "Only GIF files can be added here.";
+      const added = paths.map((p) => ({ id: hexId(), name: p.split("/").pop(), width: 50, height: 50 }));
+      savedGifs.upload.unshift(...added);
+      return structuredClone(added);
+    },
+    gif_saved: ({ kind }) => structuredClone(savedGifs[kind]),
+    gif_remove: ({ id }) => {
+      for (const k of ["favorite", "upload"]) savedGifs[k] = savedGifs[k].filter((x) => x.id !== id);
+      return null;
+    },
+    gif_send_saved: ({ id }) => {
+      const s = [...savedGifs.favorite, ...savedGifs.upload].find((x) => x.id === id);
+      if (!s) throw "That GIF is no longer saved.";
+      return stage(s.name, 4321, "image/gif");
+    },
     attach_paths: ({ paths }) => {
       const out = [];
       for (const p of paths) {
@@ -323,7 +389,7 @@
       const end = before ? list.findIndex((m) => m.id === before) : list.length;
       return structuredClone(list.slice(Math.max(0, end - 50), end));
     },
-    send: ({ contact, body, replyTo, attachments }) => {
+    send: ({ contact, body, replyTo, attachments, preview }) => {
       const ids = attachments ?? [];
       if (ids.some((id) => !staged[id])) throw "That file is no longer waiting to be sent. Add it again.";
       if (!body.trim() && !ids.length) throw "Message is empty.";
@@ -335,6 +401,7 @@
       const m = {
         id: hexId(), contact, from_me: true, ts: Date.now(), body: body.trim(),
         reply_to: replyTo ?? null, edited: false, pinned: false, status: "waiting", reactions: [], attachments: atts,
+        preview: preview && body.includes(preview) ? structuredClone(previews[preview] ?? null) : null,
       };
       (messages[contact] ||= []).push(m);
       return structuredClone(m);
@@ -387,6 +454,14 @@
 
   window.__mock = {
     calls,
+    /** Links opened in the browser. */
+    opened: [],
+    /** Text each link preview was asked for. */
+    previewAsked: [],
+    /** Each GIF search's words. */
+    gifQueries: [],
+    /** Saved GIFs, by kind. */
+    savedGifs,
     /** Byte length of each clip sent through voice_loopback. */
     loopbackBytes: [],
     /** What ptt_start answers next: "listening", "needs_permission" or "unsupported". */
@@ -471,10 +546,10 @@
     receiveMedia(contact, attachments, body = "") {
       return this.receive(contact, body, attachments);
     },
-    receive(contact, body, attachments = []) {
+    receive(contact, body, attachments = [], preview = null) {
       const m = {
         id: hexId(), contact, from_me: false, ts: Date.now(), body, reply_to: null,
-        edited: false, pinned: false, status: "received", reactions: [], attachments,
+        edited: false, pinned: false, status: "received", reactions: [], attachments, preview,
       };
       (messages[contact] ||= []).push(m);
       emit("ui-event", { type: "message", message: structuredClone(m) });

@@ -62,6 +62,49 @@ export interface MessageView {
   status: Status;
   reactions: Reaction[];
   attachments: AttachmentView[];
+  /** The card under a message with a link (made by the sender's computer). */
+  preview?: LinkPreviewView | null;
+}
+
+export interface LinkPreviewView {
+  url: string;
+  title: string;
+  description: string;
+  site: string;
+  /** A data URL. */
+  image: string | null;
+  width: number | null;
+  height: number | null;
+}
+
+/** Link previews and GIF search: what's on, and whether GIF search exists in this build. */
+export interface ExtrasSettings {
+  link_previews: boolean;
+  gif_search: boolean;
+  gif_available: boolean;
+}
+
+export interface GifResult {
+  id: string;
+  title: string;
+  /** A data URL of the small animated version. */
+  thumb: string;
+  width: number;
+  height: number;
+}
+
+export interface GifPage {
+  results: GifResult[];
+  next: string | null;
+}
+
+export type GifKind = "favorite" | "upload";
+
+export interface SavedGif {
+  id: string;
+  name: string;
+  width: number | null;
+  height: number | null;
 }
 
 export interface InitialState {

@@ -27,6 +27,11 @@ export function mediaUrl(msg: string, att: string, thumb = false): string {
   return `${base()}${msg}/${att}${thumb ? "?thumb" : ""}`;
 }
 
+/** A favorite or uploaded GIF, for the picker. */
+export function savedGifUrl(id: string): string {
+  return `${base()}saved/${id}`;
+}
+
 export function stagedUrl(id: string): string {
   return `${base()}staged/${id}`;
 }

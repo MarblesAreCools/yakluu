@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent, VideoKind, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, DeviceView, ExtrasSettings, GifKind, GifPage, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -15,8 +15,20 @@ export const api = {
     invoke<{ safety_number: string; contact: ContactView }>("add_contact", { code, nickname }),
   messages: (contact: string, before: string | null = null) =>
     invoke<MessageView[]>("messages", { contact, before }),
-  send: (contact: string, body: string, replyTo: string | null, attachments: string[] = []) =>
-    invoke<MessageView>("send", { contact, body, replyTo, attachments }),
+  /** `preview`: the address of a link preview fetched for this text, to send with it. */
+  send: (contact: string, body: string, replyTo: string | null, attachments: string[] = [], preview: string | null = null) =>
+    invoke<MessageView>("send", preview ? { contact, body, replyTo, attachments, preview } : { contact, body, replyTo, attachments }),
+  linkPreview: (text: string) => invoke<LinkPreviewView | null>("link_preview", { text }),
+  extrasSettings: () => invoke<ExtrasSettings>("extras_settings"),
+  setExtrasSetting: (name: "link_previews" | "gif_search", on: boolean) => invoke<null>("set_extras_setting", { name, on }),
+  gifSearch: (query: string, pos: string | null = null) => invoke<GifPage>("gif_search", { query, pos }),
+  gifPick: (id: string) => invoke<Staged>("gif_pick", { id }),
+  gifFavoriteHit: (id: string) => invoke<SavedGif>("gif_favorite_hit", { id }),
+  gifFavoriteAtt: (msg: string, att: string) => invoke<SavedGif>("gif_favorite_att", { msg, att }),
+  gifUpload: (paths: string[]) => invoke<SavedGif[]>("gif_upload", { paths }),
+  gifSaved: (kind: GifKind) => invoke<SavedGif[]>("gif_saved", { kind }),
+  gifRemove: (id: string) => invoke<null>("gif_remove", { id }),
+  gifSendSaved: (id: string) => invoke<Staged>("gif_send_saved", { id }),
   // Attachments.
   attachPaths: (paths: string[]) => invoke<Staged[]>("attach_paths", { paths }),
   uploadBegin: (name: string, size: number) => invoke<string>("upload_begin", { name, size }),

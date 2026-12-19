@@ -7,12 +7,14 @@
   import type { AttachmentView, MessageView } from "../types";
 
   let {
-    m, x, y, att = null, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact, onmore, onsave,
+    m, x, y, att = null, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact, onmore, onsave, onfavorite,
   }: {
     m: MessageView; x: number; y: number; onclose: () => void;
     /** The attachment the menu was opened on, if any: offers "Save as…". */
     att?: AttachmentView | null;
     onsave: (att: AttachmentView) => void;
+    /** Desktop: keeps a GIF in the GIF picker's favorites. */
+    onfavorite?: (att: AttachmentView) => void;
     onreply: () => void; onedit: () => void; onpin: () => void; oncopy: () => void; ondelete: () => void;
     onreact: (emoji: string, on: boolean) => void;
     /** "More reactions": the full emoji picker, from where the menu was. */
@@ -92,6 +94,9 @@
   </div>
   {#if att && present(att)}
     <button role="menuitem" onclick={pick(() => onsave(att))}><span>Save as…</span><span class="ic">⤓</span></button>
+    {#if onfavorite && att.mime === "image/gif"}
+      <button role="menuitem" onclick={pick(() => onfavorite(att))}><span>Add to favorite GIFs</span><span class="ic">⭐</span></button>
+    {/if}
   {/if}
   <button role="menuitem" onclick={pick(onreply)}><span>Reply</span><span class="ic">↪</span></button>
   {#if m.from_me}

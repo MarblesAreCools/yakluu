@@ -5,6 +5,7 @@
   import { avatarUrl, cropToAvatar } from "../avatar";
   import { d } from "../motion.svelte";
   import Avatar from "./Avatar.svelte";
+  import Extras from "./Extras.svelte";
   import Modal from "./Modal.svelte";
   import Phones from "./Phones.svelte";
   import Updates from "./Updates.svelte";
@@ -99,6 +100,7 @@
     {#if !isWeb}<Phones />{/if}
     {#if !isWeb}<Updates />{/if}
     {#if !isWeb}<Voice />{/if}
+    {#if !isWeb}<Extras />{/if}
 
     {#if app.autostart !== null}
       <div class="switchrow">

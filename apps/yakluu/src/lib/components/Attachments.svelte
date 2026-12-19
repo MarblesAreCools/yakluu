@@ -54,6 +54,8 @@
     const p = app.progress[a.id];
     return p && p.done < p.total ? Math.floor((p.done * 100) / Math.max(1, p.total)) : null;
   };
+  /** Phones read small GIFs whole, so they move (the small preview is a still). */
+  const wholeGif = (a: AttachmentView) => a.mime === "image/gif" && a.size <= 4 * 1024 * 1024;
   const inline = (a: AttachmentView) => a.kind !== "file" && !broken[a.id];
   const icon = (a: AttachmentView) => (a.kind === "image" ? "🖼" : a.kind === "video" ? "🎬" : "📄");
   const ratio = (a: AttachmentView) => (a.width && a.height ? `${a.width} / ${a.height}` : undefined);
@@ -74,7 +76,7 @@
       {:else if inline(a) && present(a) && a.kind === "image"}
         <button class="photo" aria-label="Open photo {a.name}" onclick={() => onopen(a.id)}>
           <!-- Phones show the small preview here; the whole photo is read when it's opened. -->
-          {#await source(m.id, a, isWeb && a.has_thumb) then src}
+          {#await source(m.id, a, isWeb && a.has_thumb && !wholeGif(a)) then src}
             <img {src} alt={a.name} style:aspect-ratio={ratio(a)} onerror={() => (broken[a.id] = true)} />
           {/await}
         </button>

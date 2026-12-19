@@ -7,12 +7,15 @@
   import { d, motion } from "../motion.svelte";
   import { addPoster, mediaPreview, saveFile, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
   import { isWeb } from "../transport";
-  import type { AttachmentView, CallLineView, ContactView, MessageView } from "../types";
+  import { pieces } from "../links";
+  import type { AttachmentView, CallLineView, ContactView, LinkPreviewView, MessageView, Staged } from "../types";
   import AttachChips, { type Chip } from "./AttachChips.svelte";
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
   import CallBar from "./CallBar.svelte";
   import ConfirmDelete from "./ConfirmDelete.svelte";
+  import GifPicker from "./GifPicker.svelte";
+  import LinkCard from "./LinkCard.svelte";
   import Message from "./Message.svelte";
   import MessageMenu from "./MessageMenu.svelte";
   import PinsPanel from "./PinsPanel.svelte";
@@ -67,8 +70,71 @@
       closePicker();
       return;
     }
-    if (await pickerReady()) picker = { x, y, react };
+    if (await pickerReady()) {
+      gifs = null;
+      picker = { x, y, react };
+    }
   }
+  /** The GIF picker (desktop), with its corner at (x, y). */
+  let gifs = $state<{ x: number; y: number } | null>(null);
+
+  function openGifs(e: MouseEvent) {
+    if (gifs) {
+      gifs = null;
+      return;
+    }
+    picker = null;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    gifs = { x: r.left, y: r.top - 6 };
+  }
+
+  /** Sends a GIF the picker staged, as its own message (replying, if a reply is set up). */
+  async function sendGif(s: Staged) {
+    const reply = editing ? null : replyTo;
+    try {
+      await app.send(contact.key, "", reply?.id ?? null, [s.id]);
+    } catch (e) {
+      api.discardStaged(s.id).catch(() => {});
+      throw e;
+    }
+    if (reply && replyTo === reply) replyTo = null;
+  }
+
+  async function favorite(m: MessageView, a: AttachmentView) {
+    error = null;
+    try {
+      await api.gifFavoriteAtt(m.id, a.id);
+      app.showToast("Added to favorite GIFs");
+    } catch (e) {
+      error = errText(e);
+    }
+  }
+
+  // The link preview for what's being typed (desktop): fetched by this computer
+  // a moment after a link appears, and sent with the message if still there.
+  const LINK_WAIT_MS = 600;
+  let card = $state<LinkPreviewView | null>(null);
+  /** A link whose preview was removed with ✕: not offered again for this message. */
+  let cardOff = $state<string | null>(null);
+  const firstLink = $derived(isWeb || editing ? null : (pieces(text).find((p) => p.url)?.url ?? null));
+  let cardSeq = 0;
+  $effect(() => {
+    const url = firstLink;
+    const n = ++cardSeq;
+    const shown = untrack(() => card);
+    if (shown && shown.url !== url) card = null;
+    if (!url || url === untrack(() => cardOff) || shown?.url === url) return;
+    const t = setTimeout(async () => {
+      try {
+        const p = await api.linkPreview(url);
+        if (n === cardSeq && firstLink === url && url !== cardOff) card = p;
+      } catch {
+        // No preview; the message goes without one.
+      }
+    }, LINK_WAIT_MS);
+    return () => clearTimeout(t);
+  });
+
   let confirming = $state<MessageView | null>(null);
   let loadingOlder = false;
   let atBottom = true;
@@ -353,14 +419,17 @@
     const draft = text;
     const target = editing;
     const reply = replyTo;
+    const preview = !target && card && body.includes(card.url) ? card.url : null;
     // Clear now, so a second Enter can't resend and typing during the send is kept.
     text = "";
+    card = null;
+    cardOff = null;
     editing = null;
     replyTo = null;
     try {
       if (target) app.upsert(await api.edit(target.id, body));
       else {
-        await app.send(contact.key, body, reply?.id ?? null, files.map((c) => c.id));
+        await app.send(contact.key, body, reply?.id ?? null, files.map((c) => c.id), preview);
         const sent = new Set(files.map((c) => c.id));
         for (const c of files) if (c.preview?.startsWith("blob:")) URL.revokeObjectURL(c.preview);
         chips = chips.filter((c) => !sent.has(c.id));
@@ -380,7 +449,7 @@
 
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || menu || picker || confirming || pinsOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || menu || picker || gifs || confirming || pinsOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     // Space presses whatever button has focus; it never starts a message.
     if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
@@ -488,6 +557,7 @@
   {@const m = menuMsg}
   {#key menu}
   <MessageMenu {m} x={menu.x} y={menu.y} att={menuAtt} onsave={(a) => save(m.id, a)} onclose={() => (menu = null)}
+    onfavorite={isWeb ? undefined : (a) => favorite(m, a)}
     onreply={() => reply(m)} onedit={() => startEdit(m)} onpin={() => act(() => api.pin(m.id, !m.pinned))}
     oncopy={() => copy(m)} ondelete={() => (confirming = m)}
     onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
@@ -500,6 +570,11 @@
   {#key picker}
     <EmojiPicker x={picker.x} y={picker.y} forReaction={!!target} onclose={closePicker}
       onpick={(e) => (target ? act(() => api.react(target, e, true)) : insertEmoji(e))} />
+  {/key}
+{/if}
+{#if gifs}
+  {#key gifs}
+    <GifPicker x={gifs.x} y={gifs.y} onsend={sendGif} onclose={() => (gifs = null)} />
   {/key}
 {/if}
 {#if viewing !== null && photos.length}
@@ -623,6 +698,14 @@
     {#if chips.length && !editing}
       <AttachChips {chips} onremove={removeChip} />
     {/if}
+    {#if card && !editing}
+      <div transition:slide={{ duration: d(140) }}>
+        <LinkCard p={card} onremove={() => {
+          cardOff = card?.url ?? null;
+          card = null;
+        }} />
+      </div>
+    {/if}
     <div class="row">
       <button class="attach" aria-label="Attach files" title="Attach files" disabled={chips.length >= MAX_FILES || !!editing}
         onclick={pickFiles}>📎</button>
@@ -636,6 +719,10 @@
           }} />
       {/if}
       <button class="emoji" aria-label="Emoji" title="Emoji" aria-expanded={!!picker && !picker.react} aria-haspopup="dialog" data-emoji-opener onclick={openPicker}>😊</button>
+      {#if !isWeb}
+        <button class="gifbtn" aria-label="GIFs" title="GIFs" aria-expanded={!!gifs} aria-haspopup="dialog" data-gif-opener
+          disabled={!!editing} onclick={openGifs}>GIF</button>
+      {/if}
       <textarea
         bind:this={box}
         bind:value={text}
@@ -663,6 +750,7 @@
     .main .compose { margin: 0 8px 10px; }
     .main .row { gap: 4px; padding: 6px; }
     .row .attach, .row .emoji { width: 30px; }
+    .row .gifbtn { width: 36px; }
   }
   .head { height: 58px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; padding: 0 18px; flex: none; }
   .who { flex: 1; min-width: 0; }
@@ -720,6 +808,10 @@
   .emoji { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; font-size: 20px; flex: none; opacity: 0.75;
     filter: grayscale(0.6); transition: opacity 0.12s, filter 0.12s; }
   .emoji:hover, .emoji[aria-expanded="true"] { opacity: 1; filter: none; background: var(--panel2); }
+  .gifbtn { height: 30px; padding: 0 6px; border-radius: 8px; border: 1.5px solid var(--muted); background: none; color: var(--muted);
+    font-size: 11px; font-weight: 800; letter-spacing: 0.04em; flex: none; margin: 0 2px; }
+  .gifbtn:hover:not(:disabled), .gifbtn[aria-expanded="true"] { color: var(--text); border-color: var(--text); background: var(--panel2); }
+  .gifbtn:disabled { opacity: 0.3; }
   textarea { flex: 1; resize: none; background: transparent; border: 0; outline: none; padding: 6px 0; max-height: 160px; field-sizing: content; min-width: 0; }
   textarea::placeholder { color: var(--dim); }
   .send { width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--accent2); color: #fff; flex: none;

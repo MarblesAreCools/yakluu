@@ -269,8 +269,8 @@ class AppState {
     this.toastTimer = setTimeout(() => (this.toast = null), TOAST_MS);
   }
 
-  async send(contact: string, body: string, replyTo: string | null, attachments: string[] = []) {
-    const m = await api.send(contact, body, replyTo, attachments);
+  async send(contact: string, body: string, replyTo: string | null, attachments: string[] = [], preview: string | null = null) {
+    const m = await api.send(contact, body, replyTo, attachments, preview);
     this.upsert(m);
   }
 

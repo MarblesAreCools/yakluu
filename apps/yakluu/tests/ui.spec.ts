@@ -2056,3 +2056,233 @@ test("screen_refusal_when_recording_is_allowed", async ({ page }) => {
     "This Mac didn't let YaKluu share the screen. Try again, or share a single window instead.",
   );
 });
+
+// ---- GIFs and link previews ------------------------------------------------
+
+const GIFS = [
+  { id: "g1", title: "Happy cat", width: 200, height: 150 },
+  { id: "g2", title: "Dancing dog", width: 100, height: 100 },
+];
+const CARD = {
+  url: "https://example.com/post",
+  title: "A great post",
+  description: "All about it",
+  site: "Example",
+  image: null,
+  width: null,
+  height: null,
+};
+
+async function withGifs(page: Page, cfg: Record<string, unknown> = {}) {
+  await withMedia(page, { gifs: GIFS, ...cfg });
+}
+
+test("gif_picker_searches_and_sends", async ({ page }) => {
+  await withGifs(page);
+  await page.getByRole("button", { name: "GIFs" }).click();
+  const picker = page.getByRole("dialog", { name: "GIFs" });
+  await expect(picker.getByRole("tab", { name: "Search" })).toHaveAttribute("aria-selected", "true");
+  await expect(picker).toContainText("Searches go to KLIPY");
+  await expect(picker.getByRole("button", { name: "Send GIF Happy cat" })).toBeVisible();
+  await picker.getByLabel("Search GIFs").fill("dog");
+  await expect(picker.getByRole("button", { name: "Send GIF Happy cat" })).toBeHidden();
+  expect(await page.evaluate(() => (window as any).__mock.gifQueries)).toEqual(["", "dog"]);
+  await shot(page, "gif_picker_search");
+  await picker.getByRole("button", { name: "Send GIF Dancing dog" }).click();
+  await expect(picker).toBeHidden();
+  const sent = await calls(page, "send");
+  expect(sent).toHaveLength(1);
+  expect(sent[0].args.body).toBe("");
+  expect(sent[0].args.attachments).toHaveLength(1);
+  await expect(page.locator(".msg").last()).toHaveAttribute("data-id", /.+/);
+  // The picker toggles, and closes with Escape.
+  await page.getByRole("button", { name: "GIFs" }).click();
+  await expect(picker).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+});
+
+test("gif_picker_hides_search_without_key", async ({ page }) => {
+  await withGifs(page, { gif_available: false, saved_favorites: [{ id: "f1", name: "wave.gif", width: 10, height: 10 }] });
+  await page.getByRole("button", { name: "GIFs" }).click();
+  const picker = page.getByRole("dialog", { name: "GIFs" });
+  await expect(picker.getByRole("tab", { name: /Favorites/ })).toHaveAttribute("aria-selected", "true");
+  await expect(picker.getByRole("tab", { name: "Search" })).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: "Send GIF wave.gif" })).toBeVisible();
+  expect(await calls(page, "gif_search")).toHaveLength(0);
+  await picker.getByRole("button", { name: "Send GIF wave.gif" }).click();
+  await expect(picker).toBeHidden();
+  expect(await calls(page, "gif_send_saved")).toHaveLength(1);
+  expect((await calls(page, "send"))[0].args.attachments).toHaveLength(1);
+});
+
+test("gif_search_off_in_settings_hides_search", async ({ page }) => {
+  await withGifs(page, { gif_search: false });
+  await page.getByRole("button", { name: "GIFs" }).click();
+  const picker = page.getByRole("dialog", { name: "GIFs" });
+  await expect(picker.getByRole("tab", { name: /Favorites/ })).toHaveAttribute("aria-selected", "true");
+  await expect(picker.getByRole("tab", { name: "Search" })).toHaveCount(0);
+  expect(await calls(page, "gif_search")).toHaveLength(0);
+});
+
+test("gif_star_from_search_shows_in_favorites", async ({ page }) => {
+  await withGifs(page);
+  await page.getByRole("button", { name: "GIFs" }).click();
+  const picker = page.getByRole("dialog", { name: "GIFs" });
+  await picker.getByRole("button", { name: "Send GIF Happy cat" }).hover();
+  await picker.getByRole("button", { name: "Add Happy cat to favorites" }).click();
+  await expect(picker.getByRole("button", { name: "Add Happy cat to favorites" })).toBeDisabled();
+  await picker.getByRole("tab", { name: /Favorites/ }).click();
+  await expect(picker.getByRole("button", { name: "Send GIF Happy cat.gif" })).toBeVisible();
+  await picker.getByRole("button", { name: "Send GIF Happy cat.gif" }).hover();
+  await picker.getByRole("button", { name: "Remove Happy cat.gif" }).click();
+  await expect(picker.getByRole("button", { name: "Send GIF Happy cat.gif" })).toBeHidden();
+  await expect(picker).toContainText("No favorites yet");
+});
+
+test("gif_favorite_from_chat_shows_in_favorites", async ({ page }) => {
+  await withGifs(page);
+  await page.evaluate((k) => (window as any).__mock.receiveMedia(k, [
+    { id: "a1".repeat(16), name: "party.gif", mime: "image/gif", size: 5000, kind: "image", state: "done", has_thumb: true, width: 40, height: 30, duration_ms: null },
+  ]), SOFIA_KEY);
+  await page.getByRole("button", { name: "Open photo party.gif" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Add to favorite GIFs" }).click();
+  await expect(page.getByRole("status")).toContainText("Added to favorite GIFs");
+  await page.getByRole("button", { name: "GIFs" }).click();
+  const picker = page.getByRole("dialog", { name: "GIFs" });
+  await picker.getByRole("tab", { name: /Favorites/ }).click();
+  await expect(picker.getByRole("button", { name: "Send GIF party.gif" })).toBeVisible();
+});
+
+test("gif_menu_item_only_for_gifs", async ({ page }) => {
+  await withGifs(page);
+  await page.evaluate((k) => (window as any).__mock.receiveMedia(k, [
+    { id: "a2".repeat(16), name: "photo.png", mime: "image/png", size: 5000, kind: "image", state: "done", has_thumb: true, width: 40, height: 30, duration_ms: null },
+  ]), SOFIA_KEY);
+  await page.getByRole("button", { name: "Open photo photo.png" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Save as…" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Add to favorite GIFs" })).toHaveCount(0);
+});
+
+test("gif_upload_and_remove", async ({ page }) => {
+  await withGifs(page, { pick: ["/home/u/dance.gif"] });
+  await page.getByRole("button", { name: "GIFs" }).click();
+  const picker = page.getByRole("dialog", { name: "GIFs" });
+  await picker.getByRole("tab", { name: "Uploads" }).click();
+  await expect(picker).toContainText("No uploads yet");
+  await picker.getByRole("button", { name: "Add GIF files" }).click();
+  await expect(picker.getByRole("button", { name: "Send GIF dance.gif" })).toBeVisible();
+  // Something that isn't a GIF is refused, with the reason.
+  await page.evaluate(() => (window as any).__mock.setPick(["/home/u/pic.png"]));
+  await picker.getByRole("button", { name: "Add GIF files" }).click();
+  await expect(picker.getByRole("alert")).toHaveText("Only GIF files can be added here.");
+  await picker.getByRole("button", { name: "Send GIF dance.gif" }).hover();
+  await picker.getByRole("button", { name: "Remove dance.gif" }).click();
+  await expect(picker.getByRole("button", { name: "Send GIF dance.gif" })).toBeHidden();
+  expect(await calls(page, "gif_remove")).toHaveLength(1);
+});
+
+test("link_preview_chip_appears_and_is_sent", async ({ page }) => {
+  await withGifs(page, { previews: { [CARD.url]: CARD } });
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill(`read this ${CARD.url}.`);
+  const draft = page.locator(".compose").getByRole("group", { name: "Link preview: A great post" });
+  await expect(draft).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__mock.previewAsked)).toEqual([CARD.url]);
+  await shot(page, "link_preview_draft");
+  await box.press("Enter");
+  const sent = await calls(page, "send");
+  expect(sent[0].args.preview).toBe(CARD.url);
+  await expect(draft).toBeHidden();
+  const msg = page.locator(".msg").last();
+  await expect(msg.getByRole("group", { name: "Link preview: A great post" })).toContainText("All about it");
+  // The link in the text and the card's title open in the browser, not in the window.
+  await msg.getByRole("link", { name: CARD.url }).click();
+  await msg.getByRole("link", { name: "A great post" }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__mock.opened)).toEqual([CARD.url, CARD.url]);
+  await expect(page).toHaveURL(/localhost/);
+});
+
+test("link_preview_chip_can_be_removed", async ({ page }) => {
+  await withGifs(page, { previews: { [CARD.url]: CARD } });
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill(`see ${CARD.url}`);
+  await page.getByRole("button", { name: "Remove link preview" }).click();
+  await expect(page.locator(".compose").getByRole("group", { name: /Link preview/ })).toBeHidden();
+  // Typing more, or editing the link and putting it back, doesn't bring it back.
+  await box.pressSequentially(" ok");
+  await page.waitForTimeout(800);
+  await box.fill(`see ${CARD.url.slice(0, -1)}`);
+  await page.waitForTimeout(800);
+  await box.fill(`see ${CARD.url} ok`);
+  await page.waitForTimeout(800);
+  await expect(page.locator(".compose").getByRole("group", { name: /Link preview/ })).toBeHidden();
+  await box.press("Enter");
+  expect((await calls(page, "send"))[0].args.preview).toBeUndefined();
+});
+
+test("stale_preview_is_ignored_after_text_changes", async ({ page }) => {
+  await withGifs(page, { previews: { [CARD.url]: CARD }, delay: { link_preview: 600 } });
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill(`see ${CARD.url}`);
+  // The link goes away while its preview is still being fetched.
+  await page.waitForTimeout(800);
+  await box.fill("never mind");
+  await page.waitForTimeout(900);
+  await expect(page.locator(".compose").getByRole("group", { name: /Link preview/ })).toBeHidden();
+  await box.press("Enter");
+  expect((await calls(page, "send"))[0].args.preview).toBeUndefined();
+});
+
+test("received_preview_card_shows", async ({ page }) => {
+  await withGifs(page);
+  await page.evaluate(
+    ({ k, c }) => (window as any).__mock.receive(k, `look ${c.url}`, [], c),
+    { k: SOFIA_KEY, c: { ...CARD, image: "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==", width: 1, height: 1 } },
+  );
+  const card = page.locator(".msg").last().getByRole("group", { name: "Link preview: A great post" });
+  await expect(card).toContainText("Example");
+  await expect(card).toContainText("All about it");
+  await expect(card.locator("img")).toHaveAttribute("src", /^data:image\/gif/);
+});
+
+test("youtube_card_loads_player_only_on_click", async ({ page }) => {
+  await withGifs(page);
+  const yt = { ...CARD, url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "A video", site: "YouTube" };
+  const asked: string[] = [];
+  page.on("request", (r) => {
+    if (/youtube/.test(r.url())) asked.push(r.url());
+  });
+  await page.route(/youtube-nocookie\.com/, (route) => route.fulfill({ contentType: "text/html", body: "<p>player</p>" }));
+  await page.evaluate(({ k, c }) => (window as any).__mock.receive(k, c.url, [], c), { k: SOFIA_KEY, c: yt });
+  const card = page.locator(".msg").last().getByRole("group", { name: "Link preview: A video" });
+  await expect(card.getByRole("button", { name: "Play video A video" })).toBeVisible();
+  await page.waitForTimeout(300);
+  expect(asked).toEqual([]);
+  await card.getByRole("button", { name: "Play video A video" }).click();
+  const frame = card.locator("iframe");
+  await expect(frame).toHaveAttribute("src", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1");
+  await expect.poll(() => asked.some((u) => u.startsWith("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"))).toBe(true);
+});
+
+test("link_previews_setting_off_fetches_nothing", async ({ page }) => {
+  await withGifs(page, { previews: { [CARD.url]: CARD } });
+  await page.getByRole("button", { name: "Settings" }).click();
+  const sw = page.getByRole("switch", { name: "Link previews" });
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("dialog", { name: "Settings" })).toContainText("that site sees your internet address");
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  expect((await calls(page, "set_extras_setting"))[0].args).toEqual({ name: "link_previews", on: false });
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByPlaceholder(/Message Sofía/).fill(`see ${CARD.url}`);
+  await page.waitForTimeout(900);
+  await expect(page.locator(".compose").getByRole("group", { name: /Link preview/ })).toBeHidden();
+});
+
+test("settings_hide_gif_switch_without_key", async ({ page }) => {
+  await withGifs(page, { gif_available: false });
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByRole("switch", { name: "Link previews" })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "GIF search" })).toHaveCount(0);
+});
