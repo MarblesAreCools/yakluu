@@ -131,6 +131,25 @@ starts when you log in; you can turn that off in your system's login items.
   Windows computer can show them.
 - Saved copies are ordinary files outside YaKluu: they stay until you delete them.
 
+### GIFs and link previews
+
+- Press **GIF** next to the emoji button. **Search** shows what's trending and
+  finds GIFs as you type; click one to send it. Hover a result and press **★** to
+  keep it in **Favorites**. **Uploads** keeps GIF files you add from your computer
+  (up to 10 MB each). Right-click a GIF in the chat for **Add to favorite GIFs**.
+- A GIF you send travels to the other person like a photo. Their app never
+  contacts the GIF service.
+- Type or paste a link and a preview card appears above the message box after a
+  moment. Press **✕** to send without it. Your computer makes the card, so the
+  other person's app never opens the link.
+- YouTube links get a **▶** button. Nothing loads from YouTube until it's pressed,
+  and then it uses youtube-nocookie.com.
+- **Settings** has a switch for each, both on to start with. Searching sends
+  what you type and your internet address to [KLIPY](https://klipy.com).
+  Previews let the linked site see your internet address.
+- GIF search needs a free KLIPY app key, built into the app. Without one, the
+  **Search** tab is hidden, and Favorites and Uploads still work.
+
 ### On your phone
 
 YaKluu also runs on your iPhone as a free Home Screen web app that connects to
@@ -200,6 +219,10 @@ cd apps/conntest && npm ci && npm run tauri dev   # run the connection test
 
 Linux needs `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev` to build.
 
+GIF search uses a free [KLIPY](https://klipy.com/developers) app key, read at
+build time from `YAKLUU_GIF_KEY`. CI takes it from the repository secret
+`KLIPY_KEY`, and builds without the key simply hide GIF search.
+
 ## Code signing policy
 
 Windows releases will be signed for free by [SignPath.io](https://about.signpath.io),
@@ -216,7 +239,9 @@ with a certificate from the [SignPath Foundation](https://signpath.org).
 
 YaKluu doesn't collect, send or store any data about you, except what you choose
 to send to your own contacts. There are no accounts, no analytics and no YaKluu
-servers. Messages go straight from your computer to your contact's computer,
+servers (GIF search and link previews, both optional, are described under
+[GIFs and link previews](#gifs-and-link-previews)). Messages go straight from
+your computer to your contact's computer,
 end-to-end encrypted. If a direct connection isn't possible, they pass through a
 free public relay run by [n0](https://n0.computer), which can see that two
 computers are connected but can't read anything. Your messages are stored only on
