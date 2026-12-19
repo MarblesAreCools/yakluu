@@ -71,6 +71,16 @@ impl VoiceDecoder {
         out.resize(FRAME_SAMPLES, 0);
         Ok(out)
     }
+
+    /// Rebuilds the frame lost just before `next` from the copy Opus keeps
+    /// inside `next` (in-band FEC).
+    pub fn decode_fec(&mut self, next: &[u8]) -> Result<Vec<i16>, CodecError> {
+        let mut out = vec![0i16; FRAME_SAMPLES];
+        let n = self.0.decode(next, &mut out, true)?;
+        out.truncate(n);
+        out.resize(FRAME_SAMPLES, 0);
+        Ok(out)
+    }
 }
 
 /// Sends a clip through the encoder and decoder, as a call would, and
@@ -159,6 +169,29 @@ mod tests {
     fn lost_packet_is_concealed() {
         let mut dec = VoiceDecoder::new().unwrap();
         assert_eq!(dec.decode(None).unwrap().len(), FRAME_SAMPLES);
+    }
+
+    #[test]
+    fn decode_fec_rebuilds_a_lost_frame() {
+        let pcm = tone(440.0, 10);
+        let mut enc = VoiceEncoder::new().unwrap();
+        let packets: Vec<Vec<u8>> = pcm
+            .chunks(FRAME_SAMPLES)
+            .map(|f| enc.encode(f).unwrap())
+            .collect();
+        let mut dec = VoiceDecoder::new().unwrap();
+        for p in &packets[..4] {
+            dec.decode(Some(p)).unwrap();
+        }
+        // Packet 4 is lost; packet 5 carries a copy of it.
+        let rebuilt = dec.decode_fec(&packets[5]).unwrap();
+        assert_eq!(rebuilt.len(), FRAME_SAMPLES);
+        let rms = |x: &[i16]| {
+            (x.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+        };
+        let want = rms(&pcm[4 * FRAME_SAMPLES..5 * FRAME_SAMPLES]);
+        let got = rms(&rebuilt);
+        assert!((got - want).abs() < want * 0.5, "rms {got} vs {want}");
     }
 
     #[test]
