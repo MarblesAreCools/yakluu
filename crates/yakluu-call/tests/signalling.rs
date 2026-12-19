@@ -105,6 +105,43 @@ async fn glare_merges() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn answered_call_outlives_the_ring_timeout() {
+    let (mut a, mut b) = pair().await;
+    let ring = std::time::Duration::from_millis(800);
+    a.calls
+        .set_timeouts_for_tests(ring, std::time::Duration::from_secs(15));
+    b.calls
+        .set_timeouts_for_tests(ring, std::time::Duration::from_secs(15));
+    a.calls.call(b.key).await.unwrap();
+    next_event(&mut b.rx, is_phase(Phase::Incoming)).await;
+    b.calls.accept().unwrap();
+    next_event(&mut a.rx, is_phase(Phase::Active)).await;
+    quiet(&mut a.rx, 1500, is_ended).await;
+    quiet(&mut b.rx, 1, is_ended).await;
+    assert_eq!(a.calls.view().phase, Phase::Active);
+    assert_eq!(b.calls.view().phase, Phase::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn glare_call_outlives_the_ring_timeout() {
+    let (mut a, mut b) = pair().await;
+    let ring = std::time::Duration::from_millis(800);
+    a.calls
+        .set_timeouts_for_tests(ring, std::time::Duration::from_secs(15));
+    b.calls
+        .set_timeouts_for_tests(ring, std::time::Duration::from_secs(15));
+    let (ra, rb) = tokio::join!(a.calls.call(b.key), b.calls.call(a.key));
+    ra.unwrap();
+    rb.unwrap();
+    next_event(&mut a.rx, is_phase(Phase::Active)).await;
+    next_event(&mut b.rx, is_phase(Phase::Active)).await;
+    quiet(&mut a.rx, 1500, is_ended).await;
+    quiet(&mut b.rx, 1, is_ended).await;
+    assert_eq!(a.calls.view().phase, Phase::Active);
+    assert_eq!(b.calls.view().phase, Phase::Active);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn busy_with_someone_else() {
     let (mut a, _b) = connected().await;
     let mut c = peer(3).await;

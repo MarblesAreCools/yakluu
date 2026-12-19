@@ -30,12 +30,26 @@ pub fn missed_call_body(name: &str) -> String {
 
 /// Shows an OS notification with just `body`.
 pub fn show(app: &AppHandle, body: &str) {
-    let _ = app
-        .notification()
-        .builder()
-        .title("YaKluu")
-        .body(body)
-        .show();
+    show_with(app, body, None);
+}
+
+/// The incoming-call notification's sound: a macOS system sound, so the ring is
+/// heard even when the page can't play its own. Windows toasts already sound.
+pub fn ring_sound() -> Option<&'static str> {
+    cfg!(target_os = "macos").then_some("Glass")
+}
+
+/// Shows the "Incoming call from …" notification, with a sound.
+pub fn show_ring(app: &AppHandle, body: &str) {
+    show_with(app, body, ring_sound());
+}
+
+fn show_with(app: &AppHandle, body: &str, sound: Option<&str>) {
+    let mut n = app.notification().builder().title("YaKluu").body(body);
+    if let Some(sound) = sound {
+        n = n.sound(sound);
+    }
+    let _ = n.show();
 }
 
 #[derive(Default)]
@@ -129,6 +143,17 @@ mod tests {
         UiEvent::Arrived {
             contact: [1; 32],
             id: [id; 16],
+        }
+    }
+
+    #[test]
+    fn incoming_call_rings_on_a_mac() {
+        // macOS notifications are silent unless given a sound; Windows toasts
+        // already play the default one.
+        if cfg!(target_os = "macos") {
+            assert_eq!(ring_sound(), Some("Glass"));
+        } else {
+            assert_eq!(ring_sound(), None);
         }
     }
 

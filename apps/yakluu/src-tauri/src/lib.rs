@@ -172,7 +172,7 @@ async fn call_loop(
                 Effect::Ring { peer } => {
                     tray::show_main(&handle);
                     let body = notify::incoming_call_body(&calls::name_of(&core, &peer));
-                    notify::show(&handle, &body);
+                    notify::show_ring(&handle, &body);
                     push_call(&core, peer, body);
                 }
                 Effect::Missed { peer } => {

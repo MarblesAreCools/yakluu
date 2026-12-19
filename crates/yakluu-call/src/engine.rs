@@ -15,7 +15,7 @@ use tokio::task::AbortHandle;
 use yakluu_net::{path_of, NetError, Node, PathKind};
 
 use crate::audio::{send_fitting, Faults, Rx, Tx};
-use crate::jitter::FRAME;
+use crate::jitter::{Pacer, FRAME};
 use crate::proto::{
     decode_packet, encode_packet, read_control, write_control, CallId, Control, CALL_ALPN,
 };
@@ -777,37 +777,45 @@ impl Shared {
         }
     }
 
-    /// Every 20 ms during a call: the next frame to play.
+    /// Every 20 ms during a call: the next frame to play. Paced from a fixed
+    /// start, so late wake-ups play the frames they missed.
     async fn playout_loop(self: Arc<Self>) {
         let mut tick = tokio::time::interval(FRAME);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut pacer = Pacer::new(Instant::now());
         loop {
             tick.tick().await;
-            let (call, deafened) = {
-                let st = self.lock();
-                match (st.phase, st.call) {
-                    (Phase::Active, Some(call)) => (call, st.deafened),
-                    _ => continue,
-                }
-            };
-            let (pcm, talk) = {
-                let mut rx = lock(&self.rx);
-                match rx.as_mut() {
-                    Some(r) if r.call() == call => r.tick(Instant::now()),
-                    _ => continue,
-                }
-            };
-            if let Some(t) = talk {
-                let mut st = self.lock();
-                if st.call == Some(call) && st.peer_talking != (t && !deafened) {
-                    st.peer_talking = t && !deafened;
-                    self.emit(&st);
-                }
+            for _ in 0..pacer.due(Instant::now()) {
+                self.play_one();
             }
-            let out = lock(&self.playback).clone();
-            if let (Some(pcm), Some(out), false) = (pcm, out, deafened) {
-                out(pcm);
+        }
+    }
+
+    fn play_one(&self) {
+        let (call, deafened) = {
+            let st = self.lock();
+            match (st.phase, st.call) {
+                (Phase::Active, Some(call)) => (call, st.deafened),
+                _ => return,
             }
+        };
+        let (pcm, talk) = {
+            let mut rx = lock(&self.rx);
+            match rx.as_mut() {
+                Some(r) if r.call() == call => r.tick(Instant::now()),
+                _ => return,
+            }
+        };
+        if let Some(t) = talk {
+            let mut st = self.lock();
+            if st.call == Some(call) && st.peer_talking != (t && !deafened) {
+                st.peer_talking = t && !deafened;
+                self.emit(&st);
+            }
+        }
+        let out = lock(&self.playback).clone();
+        if let (Some(pcm), Some(out), false) = (pcm, out, deafened) {
+            out(pcm);
         }
     }
 
@@ -843,6 +851,8 @@ impl Shared {
             (Phase::Outgoing, Control::Accept { dropped, .. }) => {
                 st.ignore_ring = dropped;
                 st.answered();
+                // Stops the ring timer, as accept() does on the other side.
+                st.gen += 1;
                 self.state_changed(&st);
             }
             (Phase::Outgoing, Control::Decline { .. }) => {

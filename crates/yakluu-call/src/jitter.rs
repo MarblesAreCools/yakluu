@@ -193,6 +193,31 @@ pub fn rms(pcm: &[i16]) -> f64 {
     (pcm.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / pcm.len() as f64).sqrt()
 }
 
+/// Most frames played on one wake-up; after a longer stall the rest are skipped.
+pub const PACER_MAX_BURST: u32 = 5;
+
+/// Counts playout frames against a fixed start time, so a timer that wakes late
+/// (Windows' default timer is about 15.6 ms) still plays 50 frames a second.
+pub struct Pacer {
+    start: Instant,
+    done: u64,
+}
+
+impl Pacer {
+    pub fn new(start: Instant) -> Self {
+        Pacer { start, done: 0 }
+    }
+
+    /// How many frames to play now.
+    pub fn due(&mut self, now: Instant) -> u32 {
+        let want =
+            (now.saturating_duration_since(self.start).as_micros() / FRAME.as_micros()) as u64;
+        let n = want.saturating_sub(self.done);
+        self.done = want.max(self.done);
+        n.min(u64::from(PACER_MAX_BURST)) as u32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,5 +405,27 @@ mod tests {
         assert_eq!(td.feed(&loud, at(t0, 20)), None);
         assert_eq!(td.feed(&quiet, at(t0, 300)), None);
         assert_eq!(td.feed(&quiet, at(t0, 340)), Some(false));
+    }
+
+    #[test]
+    fn pacer_keeps_50_frames_a_second_when_woken_late() {
+        // Windows' default timer wakes a 20 ms sleep after about 31 ms.
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        let mut played = 0;
+        let mut t = t0;
+        while t < t0 + Duration::from_secs(1) {
+            t += Duration::from_millis(31);
+            played += p.due(t);
+        }
+        assert!((49..=52).contains(&played), "{played}");
+    }
+
+    #[test]
+    fn pacer_skips_a_long_stall_instead_of_bursting() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(t0);
+        assert_eq!(p.due(t0 + Duration::from_secs(2)), PACER_MAX_BURST);
+        assert_eq!(p.due(t0 + Duration::from_millis(2020)), 1);
     }
 }
