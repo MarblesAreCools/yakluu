@@ -122,6 +122,11 @@ impl SendWindow {
         self.inflight.retain(|t| *t != token);
     }
 
+    /// A frame was lost before the window saw it: deltas wait for a keyframe.
+    pub fn break_chain(&mut self) {
+        self.broken = true;
+    }
+
     pub fn in_flight(&self) -> usize {
         self.inflight.len()
     }
@@ -159,9 +164,10 @@ impl Reorder {
                 Vec::new()
             }
             None => {
-                // Joined mid-stream: nothing decodes before a keyframe.
-                self.need_key = true;
-                self.next = Some(h.seq.wrapping_add(1));
+                // Nothing decodes before a keyframe, which may still be on
+                // its way (frames race on their own streams).
+                self.waiting.insert(h.seq, (h, data));
+                self.gap_since.get_or_insert(now);
                 Vec::new()
             }
             Some(n) if h.seq == n => {
@@ -281,6 +287,17 @@ mod tests {
     }
 
     #[test]
+    fn broken_chain_waits_for_a_key() {
+        let mut w = SendWindow::default();
+        assert!(w.admit(true).is_some());
+        w.break_chain();
+        assert!(w.admit(false).is_none());
+        let a = w.admit(true).expect("keys always go");
+        assert_eq!(a.seq, 1);
+        assert!(w.admit(false).is_some());
+    }
+
+    #[test]
     fn window_drops_deltas_not_keys() {
         let mut w = SendWindow::default();
         let a = w.admit(true).unwrap();
@@ -349,13 +366,24 @@ mod tests {
     fn deltas_after_skip_wait_for_key() {
         let t = Instant::now();
         let mut r = Reorder::default();
-        // Joining mid-stream.
+        // Joining mid-stream: the keyframe may still be on its way.
         assert!(r.push(h(5, false), vec![], t).is_empty());
-        assert!(r.tick(t).1);
-        assert!(r.push(h(6, false), vec![], t).is_empty());
-        assert_eq!(seqs(&r.push(h(7, true), vec![], t)), [7]);
-        assert_eq!(seqs(&r.push(h(8, false), vec![], t)), [8]);
+        assert!(!r.tick(t).1);
+        assert!(r.tick(t + GAP_WAIT).1);
+        assert!(r.push(h(6, false), vec![], t + GAP_WAIT).is_empty());
+        assert_eq!(seqs(&r.push(h(7, true), vec![], t + GAP_WAIT)), [7]);
+        assert_eq!(seqs(&r.push(h(8, false), vec![], t + GAP_WAIT)), [8]);
         assert!(!r.tick(t + ASK_EVERY * 3).1);
+    }
+
+    #[test]
+    fn first_frames_may_beat_the_key() {
+        let t = Instant::now();
+        let mut r = Reorder::default();
+        assert!(r.push(h(1, false), vec![], t).is_empty());
+        assert!(r.push(h(2, false), vec![], t).is_empty());
+        assert_eq!(seqs(&r.push(h(0, true), vec![], t)), [0, 1, 2]);
+        assert_eq!(r.tick(t + GAP_WAIT * 2), (vec![], false));
     }
 
     #[test]

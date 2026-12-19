@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use iroh::endpoint::{Connection, SendStream};
 use iroh::EndpointAddr;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 use yakluu_net::{path_of, NetError, Node, PathKind};
 
@@ -18,6 +18,10 @@ use crate::audio::{send_fitting, Faults, Rx, Tx};
 use crate::jitter::{Pacer, FRAME};
 use crate::proto::{
     decode_packet, encode_packet, read_control, write_control, CallId, Control, CALL_ALPN,
+};
+use crate::video::{
+    decode_header, encode_header, FrameHeader, Reorder, SendWindow, VideoKind, HEADER_LEN,
+    MAX_FRAME,
 };
 
 pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
@@ -33,6 +37,10 @@ const LAST_WORD: Duration = Duration::from_secs(1);
 /// How often playout looks for a call to start while none is on.
 const IDLE_POLL: Duration = Duration::from_millis(200);
 const PATH_POLL: Duration = Duration::from_secs(2);
+/// How often a gap in the peer's video is checked on.
+const VIDEO_TICK: Duration = Duration::from_millis(50);
+/// Longest codec string taken from the peer.
+const MAX_CODEC: usize = 64;
 const CLOSE_OK: u32 = 0;
 const GLARE: &[u8] = b"glare";
 
@@ -60,6 +68,23 @@ pub struct CallView {
     pub peer_deafened: bool,
     pub peer_talking: bool,
     pub path: PathKind,
+    /// We're sending this kind of video.
+    pub screen: bool,
+    pub camera: bool,
+    /// The peer is sending this kind of video, in this codec.
+    pub peer_screen: Option<String>,
+    pub peer_camera: Option<String>,
+}
+
+/// What became of a video frame handed to `push_video`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sent {
+    Sent,
+    /// The link is behind: make a keyframe soon.
+    Dropped,
+    /// No call, or this kind isn't on: stop sending.
+    Off,
 }
 
 /// How a call ended, from this side.
@@ -88,7 +113,14 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq)]
 pub enum CallEvent {
     Changed(CallView),
-    Ended { peer: Key, outcome: Outcome },
+    Ended {
+        peer: Key,
+        outcome: Outcome,
+    },
+    /// The peer lost frames: send a keyframe of this kind.
+    KeyframeWanted {
+        kind: VideoKind,
+    },
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -124,6 +156,11 @@ struct St {
     peer_deafened: bool,
     peer_talking: bool,
     path: PathKind,
+    /// Codecs of the video we send, and of what the peer sends.
+    screen: Option<String>,
+    camera: Option<String>,
+    peer_screen: Option<String>,
+    peer_camera: Option<String>,
     link: Option<Link>,
     /// A Ring the peer sent during glare, before taking our call instead.
     ignore_ring: Option<CallId>,
@@ -146,6 +183,10 @@ impl St {
             peer_deafened: false,
             peer_talking: false,
             path: PathKind::Unknown,
+            screen: None,
+            camera: None,
+            peer_screen: None,
+            peer_camera: None,
             link: None,
             ignore_ring: None,
             gen: 0,
@@ -163,7 +204,40 @@ impl St {
             peer_deafened: self.peer_deafened,
             peer_talking: self.peer_talking,
             path: self.path,
+            screen: self.screen.is_some(),
+            camera: self.camera.is_some(),
+            peer_screen: self.peer_screen.clone(),
+            peer_camera: self.peer_camera.clone(),
         }
+    }
+
+    fn ours(&mut self, kind: VideoKind) -> &mut Option<String> {
+        match kind {
+            VideoKind::Screen => &mut self.screen,
+            VideoKind::Camera => &mut self.camera,
+        }
+    }
+
+    fn theirs(&mut self, kind: VideoKind) -> &mut Option<String> {
+        match kind {
+            VideoKind::Screen => &mut self.peer_screen,
+            VideoKind::Camera => &mut self.peer_camera,
+        }
+    }
+
+    /// Our video, as announcements for the peer.
+    fn video_announcements(&self, call: CallId) -> Vec<Control> {
+        [
+            (VideoKind::Screen, &self.screen),
+            (VideoKind::Camera, &self.camera),
+        ]
+        .into_iter()
+        .map(|(kind, codec)| Control::Video {
+            call,
+            kind,
+            codec: codec.clone(),
+        })
+        .collect()
     }
 
     fn secs(&self) -> u64 {
@@ -213,9 +287,74 @@ pub(crate) struct Shared {
     /// `None`: open mic. `Some(down)`: push-to-talk, key held or not.
     ptt: Mutex<Option<bool>>,
     faults: Mutex<Faults>,
+    vtx: Mutex<VideoTx>,
+    vrx: Mutex<VideoRx>,
+    video_out: Mutex<Option<VideoOut>>,
+    /// Test hook: the frame with this sequence number is never sent.
+    drop_video_seq: Mutex<Option<u32>>,
 }
 
 type Playback = Arc<dyn Fn(Vec<i16>) + Send + Sync>;
+type VideoOut = Arc<dyn Fn(VideoKind, bool, u64, Vec<u8>) + Send + Sync>;
+
+fn ix(kind: VideoKind) -> usize {
+    kind.to_u8() as usize
+}
+
+/// Our video frames on their way, for one call.
+#[derive(Default)]
+struct VideoTx {
+    call: Option<CallId>,
+    win: [SendWindow; 2],
+    /// Frames in flight, by kind and token: send to cancel one.
+    cancel: HashMap<(usize, u64), oneshot::Sender<()>>,
+}
+
+/// The peer's video frames being put in order, for one call.
+#[derive(Default)]
+struct VideoRx {
+    call: Option<CallId>,
+    re: [Reorder; 2],
+}
+
+fn deliver(out: &Option<VideoOut>, frames: Vec<crate::video::Frame>) {
+    if let Some(out) = out {
+        for (h, data) in frames {
+            out(h.kind, h.key, h.ts_us, data);
+        }
+    }
+}
+
+/// Sends one frame on its own stream. In flight until the peer has it all,
+/// or until it's cancelled (then reset, so no half frame reaches the peer).
+async fn send_frame(
+    conn: Connection,
+    h: FrameHeader,
+    data: Vec<u8>,
+    mut cancel: oneshot::Receiver<()>,
+) {
+    let mut send = tokio::select! {
+        s = conn.open_uni() => match s { Ok(s) => s, Err(_) => return },
+        _ = &mut cancel => return,
+    };
+    let cancelled = {
+        let write = async {
+            send.write_all(&encode_header(&h)).await.ok()?;
+            send.write_all(&data).await.ok()?;
+            send.finish().ok()?;
+            send.stopped().await.ok()?;
+            Some(())
+        };
+        tokio::pin!(write);
+        tokio::select! {
+            _ = &mut write => false,
+            _ = &mut cancel => true,
+        }
+    };
+    if cancelled {
+        let _ = send.reset(0u32.into());
+    }
+}
 
 /// Runs calls in the background. Cheap to clone.
 #[derive(Clone)]
@@ -246,6 +385,10 @@ impl Calls {
             playback: Mutex::new(None),
             ptt: Mutex::new(None),
             faults: Mutex::new(Faults::default()),
+            vtx: Mutex::new(VideoTx::default()),
+            vrx: Mutex::new(VideoRx::default()),
+            video_out: Mutex::new(None),
+            drop_video_seq: Mutex::new(None),
         });
         s.spawn(s.clone().incoming_loop(incoming));
         s.spawn(s.clone().path_loop());
@@ -289,6 +432,131 @@ impl Calls {
     /// Where what we hear goes, one 20 ms frame at a time.
     pub fn set_playback(&self, out: Box<dyn Fn(Vec<i16>) + Send + Sync>) {
         *lock(&self.s.playback) = Some(Arc::from(out));
+    }
+
+    /// Starts (`codec` set) or stops (`None`) sending one kind of video.
+    pub fn set_video(&self, kind: VideoKind, codec: Option<String>) -> Result<(), CallError> {
+        let s = &self.s;
+        let mut st = s.lock();
+        let (Phase::Active | Phase::Reconnecting, Some(call)) = (st.phase, st.call) else {
+            return Err(CallError::NoCall);
+        };
+        *st.ours(kind) = codec.clone();
+        s.emit(&st);
+        if let (Phase::Active, Some(link)) = (st.phase, st.link.clone()) {
+            s.send_all(link, vec![Control::Video { call, kind, codec }]);
+        }
+        Ok(())
+    }
+
+    /// Sends one encoded frame of a kind that's on. `ts_us` is the frame's
+    /// capture time; the peer gets it back with the frame.
+    pub fn push_video(&self, kind: VideoKind, key: bool, ts_us: u64, data: Vec<u8>) -> Sent {
+        let s = &self.s;
+        let (call, conn) = {
+            let st = s.lock();
+            let on = match kind {
+                VideoKind::Screen => st.screen.is_some(),
+                VideoKind::Camera => st.camera.is_some(),
+            };
+            match (st.phase, st.call, on) {
+                (Phase::Active | Phase::Reconnecting, Some(call), true) => {
+                    let conn = st
+                        .link
+                        .as_ref()
+                        .filter(|_| st.phase == Phase::Active)
+                        .map(|l| l.conn.clone());
+                    (call, conn)
+                }
+                _ => return Sent::Off,
+            }
+        };
+        let mut vtx = lock(&s.vtx);
+        if vtx.call != Some(call) {
+            *vtx = VideoTx {
+                call: Some(call),
+                ..VideoTx::default()
+            };
+        }
+        let i = ix(kind);
+        let (Some(conn), true) = (conn, data.len() <= MAX_FRAME) else {
+            vtx.win[i].break_chain();
+            return Sent::Dropped;
+        };
+        let Some(admit) = vtx.win[i].admit(key) else {
+            return Sent::Dropped;
+        };
+        for t in admit.reset {
+            if let Some(c) = vtx.cancel.remove(&(i, t)) {
+                let _ = c.send(());
+            }
+        }
+        let token = admit.token;
+        if *lock(&s.drop_video_seq) == Some(admit.seq) {
+            vtx.win[i].done(token);
+            return Sent::Sent;
+        }
+        let (cancel, cancelled) = oneshot::channel();
+        vtx.cancel.insert((i, token), cancel);
+        drop(vtx);
+        let h = FrameHeader {
+            call,
+            kind,
+            key,
+            seq: admit.seq,
+            ts_us,
+        };
+        let s2 = s.clone();
+        s.spawn(async move {
+            send_frame(conn, h, data, cancelled).await;
+            let mut vtx = lock(&s2.vtx);
+            if vtx.call == Some(call) {
+                vtx.win[i].done(token);
+                vtx.cancel.remove(&(i, token));
+            }
+        });
+        Sent::Sent
+    }
+
+    /// Where the peer's video goes, one whole frame at a time, in order.
+    pub fn set_video_out(&self, out: Box<dyn Fn(VideoKind, bool, u64, Vec<u8>) + Send + Sync>) {
+        *lock(&self.s.video_out) = Some(Arc::from(out));
+    }
+
+    /// The frame with sequence number `seq` is never sent.
+    #[cfg(feature = "test-hooks")]
+    pub fn drop_video_seq_for_tests(&self, seq: Option<u32>) {
+        *lock(&self.s.drop_video_seq) = seq;
+    }
+
+    /// Sends a stream as a broken peer might: with a screen keyframe header
+    /// numbered `seq` if given, then `payload`.
+    #[cfg(feature = "test-hooks")]
+    pub async fn send_raw_video_for_tests(&self, seq: Option<u32>, payload: Vec<u8>) {
+        let (call, conn) = {
+            let st = self.s.lock();
+            match (st.call, st.link.as_ref()) {
+                (Some(c), Some(l)) => (c, l.conn.clone()),
+                _ => return,
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut send = conn.open_uni().await.ok()?;
+            if let Some(seq) = seq {
+                let h = FrameHeader {
+                    call,
+                    kind: VideoKind::Screen,
+                    key: true,
+                    seq,
+                    ts_us: 0,
+                };
+                send.write_all(&encode_header(&h)).await.ok()?;
+            }
+            send.write_all(&payload).await.ok()?;
+            send.finish().ok()?;
+            send.stopped().await.ok()
+        })
+        .await;
     }
 
     /// Drops every `drop_every`th packet and swaps pairs, before the jitter buffer.
@@ -766,18 +1034,98 @@ impl Shared {
         st.path = path_of(&link.conn);
         let gen = st.gen;
         self.emit(st);
-        let msg = Control::State {
+        let mut msgs = vec![Control::State {
             call,
             muted: st.muted,
             deafened: st.deafened,
-        };
-        self.send_all(link.clone(), vec![msg]);
+        }];
+        msgs.extend(st.video_announcements(call));
+        self.send_all(link.clone(), msgs);
         self.start_link(gen, link, recv);
     }
 
     fn start_link(self: &Arc<Self>, gen: u64, link: Link, recv: iroh::endpoint::RecvStream) {
         self.spawn(self.clone().datagram_loop(link.conn.clone()));
+        self.spawn(self.clone().video_loop(link.conn.clone()));
+        self.spawn(self.clone().video_tick(link.clone()));
         self.spawn(self.clone().read_loop(gen, link, recv));
+    }
+
+    /// Video from the peer: one frame per stream, read concurrently.
+    async fn video_loop(self: Arc<Self>, conn: Connection) {
+        while let Ok(mut recv) = conn.accept_uni().await {
+            let s = self.clone();
+            self.spawn(async move {
+                // Reading stops at the limit; dropping the stream stops the peer.
+                let Ok(mut b) = recv.read_to_end(HEADER_LEN + MAX_FRAME).await else {
+                    return;
+                };
+                let Some(h) = decode_header(&b) else { return };
+                let data = b.split_off(HEADER_LEN);
+                s.on_frame(h, data);
+            });
+        }
+    }
+
+    fn on_frame(&self, h: FrameHeader, data: Vec<u8>) {
+        {
+            let st = self.lock();
+            let on = matches!(st.phase, Phase::Active | Phase::Reconnecting);
+            if !on || st.call != Some(h.call) {
+                return;
+            }
+        }
+        let out = lock(&self.video_out).clone();
+        // Delivered under the lock, so frames read at once still go in order.
+        let mut vrx = lock(&self.vrx);
+        if vrx.call != Some(h.call) {
+            *vrx = VideoRx {
+                call: Some(h.call),
+                ..VideoRx::default()
+            };
+        }
+        let frames = vrx.re[ix(h.kind)].push(h, data, Instant::now());
+        deliver(&out, frames);
+    }
+
+    /// While `link` is the call's: gives up on old gaps in the peer's video
+    /// and asks for keyframes.
+    async fn video_tick(self: Arc<Self>, link: Link) {
+        loop {
+            tokio::time::sleep(VIDEO_TICK).await;
+            let call = {
+                let st = self.lock();
+                let current = st
+                    .link
+                    .as_ref()
+                    .is_some_and(|l| l.conn.stable_id() == link.conn.stable_id());
+                if !current {
+                    return;
+                }
+                match (st.phase, st.call) {
+                    (Phase::Active, Some(call)) => call,
+                    _ => continue,
+                }
+            };
+            let out = lock(&self.video_out).clone();
+            let mut asks = Vec::new();
+            {
+                let mut vrx = lock(&self.vrx);
+                if vrx.call != Some(call) {
+                    continue;
+                }
+                for kind in [VideoKind::Screen, VideoKind::Camera] {
+                    let (frames, ask) = vrx.re[ix(kind)].tick(Instant::now());
+                    deliver(&out, frames);
+                    if ask {
+                        asks.push(Control::Keyframe { call, kind });
+                    }
+                }
+            }
+            if !asks.is_empty() {
+                self.send_all(link.clone(), asks);
+            }
+        }
     }
 
     /// Audio from the peer into the jitter buffer.
@@ -909,6 +1257,13 @@ impl Shared {
                 st.peer_muted = muted;
                 st.peer_deafened = deafened;
                 self.emit(&st);
+            }
+            (Phase::Active, Control::Video { kind, codec, .. }) => {
+                *st.theirs(kind) = codec.filter(|c| c.len() <= MAX_CODEC);
+                self.emit(&st);
+            }
+            (Phase::Active, Control::Keyframe { kind, .. }) => {
+                let _ = self.events.send(CallEvent::KeyframeWanted { kind });
             }
             _ => {}
         }

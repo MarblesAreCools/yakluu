@@ -149,6 +149,8 @@ pub fn handle(core: &AppCore, ev: &CallEvent, last: &mut Phase) -> Vec<Effect> {
                 fx.push(Effect::Missed { peer: *peer });
             }
         }
+        // Reaches the page once screen share is wired up.
+        CallEvent::KeyframeWanted { .. } => {}
     }
     fx
 }
@@ -374,6 +376,10 @@ mod tests {
             peer_deafened: true,
             peer_talking: false,
             path: yakluu_net::PathKind::Relay,
+            screen: false,
+            camera: false,
+            peer_screen: None,
+            peer_camera: None,
         });
         let json = serde_json::to_value(&v).unwrap();
         assert_eq!(json["phase"], "active");
