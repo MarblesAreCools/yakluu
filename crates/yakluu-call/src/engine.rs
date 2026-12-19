@@ -14,7 +14,11 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use yakluu_net::{path_of, NetError, Node, PathKind};
 
-use crate::proto::{read_control, write_control, CallId, Control, CALL_ALPN};
+use crate::audio::{send_fitting, Faults, Rx, Tx};
+use crate::jitter::FRAME;
+use crate::proto::{
+    decode_packet, encode_packet, read_control, write_control, CallId, Control, CALL_ALPN,
+};
 
 pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
 pub const RECONNECT_WINDOW: Duration = Duration::from_secs(15);
@@ -181,6 +185,10 @@ impl St {
     }
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -197,7 +205,15 @@ pub(crate) struct Shared {
     timeouts: Mutex<(Duration, Duration)>,
     tasks: Mutex<Vec<AbortHandle>>,
     rt: tokio::runtime::Handle,
+    tx: Mutex<Option<Tx>>,
+    rx: Mutex<Option<Rx>>,
+    playback: Mutex<Option<Playback>>,
+    /// `None`: open mic. `Some(down)`: push-to-talk, key held or not.
+    ptt: Mutex<Option<bool>>,
+    faults: Mutex<Faults>,
 }
+
+type Playback = Arc<dyn Fn(Vec<i16>) + Send + Sync>;
 
 /// Runs calls in the background. Cheap to clone.
 #[derive(Clone)]
@@ -223,10 +239,67 @@ impl Calls {
             timeouts: Mutex::new((RING_TIMEOUT, RECONNECT_WINDOW)),
             tasks: Mutex::new(Vec::new()),
             rt: tokio::runtime::Handle::current(),
+            tx: Mutex::new(None),
+            rx: Mutex::new(None),
+            playback: Mutex::new(None),
+            ptt: Mutex::new(None),
+            faults: Mutex::new(Faults::default()),
         });
         s.spawn(s.clone().incoming_loop(incoming));
         s.spawn(s.clone().path_loop());
+        s.spawn(s.clone().playout_loop());
         (Calls { s }, rx)
+    }
+
+    /// Sends what the mic heard: whole 20 ms frames (a partial one at the end
+    /// is dropped). Nothing goes out unless a call is on and we may talk.
+    pub fn push_mic(&self, pcm: &[i16]) {
+        let s = &self.s;
+        let (call, allowed, conn) = {
+            let st = s.lock();
+            let (Phase::Active, Some(call), Some(link)) = (st.phase, st.call, st.link.as_ref())
+            else {
+                return;
+            };
+            let ptt = *lock(&s.ptt);
+            let allowed = !st.muted && !st.deafened && ptt != Some(false);
+            (call, allowed, link.conn.clone())
+        };
+        let mut tx = lock(&s.tx);
+        if tx.as_ref().is_none_or(|t| t.call() != call) {
+            *tx = Tx::new(call).ok();
+        }
+        let Some(tx) = tx.as_mut() else { return };
+        for frame in pcm.chunks_exact(yakluu_voice::FRAME_SAMPLES) {
+            if let Some(p) = tx.frame(frame, allowed) {
+                send_fitting(conn.max_datagram_size(), encode_packet(&p), &mut |b| {
+                    let _ = conn.send_datagram(b.into());
+                });
+            }
+        }
+    }
+
+    /// `None` for open mic; `Some(down)` for push-to-talk.
+    pub fn set_ptt(&self, ptt: Option<bool>) {
+        *lock(&self.s.ptt) = ptt;
+    }
+
+    /// Where what we hear goes, one 20 ms frame at a time.
+    pub fn set_playback(&self, out: Box<dyn Fn(Vec<i16>) + Send + Sync>) {
+        *lock(&self.s.playback) = Some(Arc::from(out));
+    }
+
+    /// Drops every `drop_every`th packet and swaps pairs, before the jitter buffer.
+    #[cfg(feature = "test-hooks")]
+    pub fn set_faults_for_tests(&self, drop_every: Option<u32>, reorder_pairs: bool) {
+        let f = Faults {
+            drop_every,
+            reorder_pairs,
+        };
+        *lock(&self.s.faults) = f;
+        if let Some(rx) = lock(&self.s.rx).as_mut() {
+            rx.set_faults(f);
+        }
     }
 
     pub fn view(&self) -> CallView {
@@ -291,7 +364,7 @@ impl Calls {
             st.link = Some(link.clone());
             st.path = path_of(&link.conn);
         }
-        s.spawn(s.clone().read_loop(gen, link, recv));
+        s.start_link(gen, link, recv);
         let ring = s.timeouts.lock().expect("timeouts").0;
         let s2 = s.clone();
         s.spawn(async move {
@@ -594,7 +667,7 @@ impl Shared {
                     ],
                 );
                 drop(st);
-                self.spawn(self.clone().read_loop(gen, link, recv));
+                self.start_link(gen, link, recv);
             }
             Phase::Idle => self.ring_here(st, peer, call, link, recv),
             // The same peer rings again: their old call is gone. Ring afresh.
@@ -625,7 +698,7 @@ impl Shared {
         let gen = st.gen;
         self.emit(&st);
         drop(st);
-        self.spawn(self.clone().read_loop(gen, link, recv));
+        self.start_link(gen, link, recv);
         let wait = self.timeouts.lock().expect("timeouts").0 + CALLEE_GRACE;
         let s = self.clone();
         self.spawn(async move {
@@ -676,7 +749,66 @@ impl Shared {
             deafened: st.deafened,
         };
         self.send_all(link.clone(), vec![msg]);
+        self.start_link(gen, link, recv);
+    }
+
+    fn start_link(self: &Arc<Self>, gen: u64, link: Link, recv: iroh::endpoint::RecvStream) {
+        self.spawn(self.clone().datagram_loop(link.conn.clone()));
         self.spawn(self.clone().read_loop(gen, link, recv));
+    }
+
+    /// Audio from the peer into the jitter buffer.
+    async fn datagram_loop(self: Arc<Self>, conn: Connection) {
+        while let Ok(b) = conn.read_datagram().await {
+            let Some(p) = decode_packet(&b) else { continue };
+            if self.lock().call != Some(p.call) {
+                continue;
+            }
+            let mut rx = lock(&self.rx);
+            if rx.as_ref().is_none_or(|r| r.call() != p.call) {
+                *rx = Rx::new(p.call).ok();
+                if let Some(r) = rx.as_mut() {
+                    r.set_faults(*lock(&self.faults));
+                }
+            }
+            if let Some(r) = rx.as_mut() {
+                r.receive(p, Instant::now());
+            }
+        }
+    }
+
+    /// Every 20 ms during a call: the next frame to play.
+    async fn playout_loop(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(FRAME);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let (call, deafened) = {
+                let st = self.lock();
+                match (st.phase, st.call) {
+                    (Phase::Active, Some(call)) => (call, st.deafened),
+                    _ => continue,
+                }
+            };
+            let (pcm, talk) = {
+                let mut rx = lock(&self.rx);
+                match rx.as_mut() {
+                    Some(r) if r.call() == call => r.tick(Instant::now()),
+                    _ => continue,
+                }
+            };
+            if let Some(t) = talk {
+                let mut st = self.lock();
+                if st.call == Some(call) && st.peer_talking != (t && !deafened) {
+                    st.peer_talking = t && !deafened;
+                    self.emit(&st);
+                }
+            }
+            let out = lock(&self.playback).clone();
+            if let (Some(pcm), Some(out), false) = (pcm, out, deafened) {
+                out(pcm);
+            }
+        }
     }
 
     /// Reads the peer's control frames until the link ends.
