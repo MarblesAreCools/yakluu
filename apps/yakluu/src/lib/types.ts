@@ -98,7 +98,8 @@ export interface CallView {
   peer_muted: boolean;
   peer_deafened: boolean;
   peer_talking: boolean;
-  path: "direct" | "relay";
+  /** "unknown" until the call's connection is known; "mixed" while it moves between paths. */
+  path: "direct" | "relay" | "mixed" | "unknown";
 }
 
 export type CallOutcome = "completed" | "lost" | "missed" | "refused" | "no_answer" | "declined" | "cancelled" | "busy";

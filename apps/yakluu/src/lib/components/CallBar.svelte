@@ -45,7 +45,7 @@
         <span class="warn">Reconnecting…</span>
       {:else if call.started_at}
         <span role="timer">{clock(now - call.started_at)}</span>
-        <Badge state={call.path} />
+        {#if call.path === "direct" || call.path === "relay"}<Badge state={call.path} />{/if}
       {/if}
     </div>
     {#if call && calls.micError}<div class="problem" role="status">{calls.micError}</div>{/if}

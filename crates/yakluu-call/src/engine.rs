@@ -30,6 +30,8 @@ const FIRST_FRAME: Duration = Duration::from_secs(10);
 const REDIAL: Duration = Duration::from_secs(1);
 /// Longest wait for a last frame (End, Decline, Busy) to reach the peer.
 const LAST_WORD: Duration = Duration::from_secs(1);
+/// How often playout looks for a call to start while none is on.
+const IDLE_POLL: Duration = Duration::from_millis(200);
 const PATH_POLL: Duration = Duration::from_secs(2);
 const CLOSE_OK: u32 = 0;
 const GLARE: &[u8] = b"glare";
@@ -464,21 +466,34 @@ impl Calls {
     }
 
     /// Ends any call (telling the peer, for at most a second) and stops.
-    pub async fn shutdown(&self) {
+    /// Returns who the call was with and how it ended here, so the caller can
+    /// keep its line (the event loop may not run again before the app exits).
+    pub async fn shutdown(&self) -> Option<(Key, Outcome)> {
         let s = &self.s;
-        let last = {
+        let (last, ended) = {
             let st = s.lock();
             let call = st.call.unwrap_or_default();
-            match (st.phase, st.link.clone()) {
+            let ended = st.peer.and_then(|peer| {
+                let outcome = match st.phase {
+                    Phase::Idle => return None,
+                    Phase::Incoming => Outcome::Refused,
+                    Phase::Outgoing => Outcome::Cancelled,
+                    Phase::Active | Phase::Reconnecting => Outcome::Completed { secs: st.secs() },
+                };
+                Some((peer, outcome))
+            });
+            let last = match (st.phase, st.link.clone()) {
                 (Phase::Incoming, Some(l)) => Some((l, Control::Decline { call })),
                 (Phase::Idle, _) | (_, None) => None,
                 (_, Some(l)) => Some((l, Control::End { call })),
-            }
+            };
+            (last, ended)
         };
         if let Some((link, msg)) = last {
             last_word(link, msg).await;
         }
         s.abort_all();
+        ended
     }
 
     pub fn set_timeouts_for_tests(&self, ring: Duration, reconnect: Duration) {
@@ -675,6 +690,14 @@ impl Shared {
                 if let Some(old) = st.link.take() {
                     old.conn.close(CLOSE_OK.into(), b"replaced");
                 }
+                // A call that was on still gets its line.
+                if matches!(st.phase, Phase::Active | Phase::Reconnecting) {
+                    let secs = st.secs();
+                    let _ = self.events.send(CallEvent::Ended {
+                        peer,
+                        outcome: Outcome::Lost { secs },
+                    });
+                }
                 self.ring_here(st, peer, call, link, recv)
             }
             _ => {
@@ -784,6 +807,12 @@ impl Shared {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut pacer = Pacer::new(Instant::now());
         loop {
+            // No call on: look again in a moment instead of every 20 ms.
+            if self.lock().phase != Phase::Active {
+                tokio::time::sleep(IDLE_POLL).await;
+                pacer = Pacer::new(Instant::now());
+                continue;
+            }
             tick.tick().await;
             for _ in 0..pacer.due(Instant::now()) {
                 self.play_one();

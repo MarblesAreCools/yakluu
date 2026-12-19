@@ -236,7 +236,10 @@ impl AppCore {
     /// Closes sessions and the network endpoint so the partner sees us go offline.
     pub async fn shutdown(&self) {
         if let Some(r) = &self.running {
-            r.calls.shutdown().await;
+            // The call loop may not run again before exit: keep the line here.
+            if let Some((peer, outcome)) = r.calls.shutdown().await {
+                crate::calls::save_line(self, peer, outcome);
+            }
             r.messenger.shutdown().await;
         }
     }

@@ -163,6 +163,9 @@ async fn stale_call_rings_again() {
     let mut b2 = engine(b.node.clone());
     introduce(&a, &b2).await;
     b2.calls.call(a.key).await.unwrap();
+    // The old call still gets its line: it ended as lost.
+    let ev = next_event(&mut a.rx, |e| is_ended(e) || is_phase(Phase::Incoming)(e)).await;
+    assert!(matches!(outcome(ev), Outcome::Lost { .. }));
     let ev = next_event(&mut a.rx, |e| is_ended(e) || is_phase(Phase::Incoming)(e)).await;
     assert!(
         matches!(ev, CallEvent::Changed(ref v) if v.phase == Phase::Incoming && v.peer == Some(b2.key)),
@@ -275,6 +278,25 @@ async fn shutdown_sends_end() {
     .await
     .expect("ended within 2 s");
     assert!(matches!(outcome(ended), Outcome::Completed { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_says_how_the_call_ended_here() {
+    let (a, b) = connected().await;
+    assert!(matches!(
+        a.calls.shutdown().await,
+        Some((k, Outcome::Completed { .. })) if k == b.key
+    ));
+    let (mut a, b) = pair().await;
+    a.calls.call(b.key).await.unwrap();
+    let _ = &mut a.rx;
+    assert_eq!(a.calls.shutdown().await, Some((b.key, Outcome::Cancelled)));
+    let (a, mut b) = pair().await;
+    a.calls.call(b.key).await.unwrap();
+    next_event(&mut b.rx, is_phase(Phase::Incoming)).await;
+    assert_eq!(b.calls.shutdown().await, Some((a.key, Outcome::Refused)));
+    let (a, _b) = pair().await;
+    assert_eq!(a.calls.shutdown().await, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

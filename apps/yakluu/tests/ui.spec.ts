@@ -1729,6 +1729,20 @@ test("call_bar_shows_mic_problem_and_keeps_the_call", async ({ page }) => {
   expect(await calls(page, "call_leave")).toHaveLength(0);
 });
 
+test("call_bar_says_when_sound_cant_start", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(AudioContext.prototype, "state", { get: () => "suspended" });
+    AudioContext.prototype.resume = () => Promise.reject(new DOMException("no", "NotAllowedError"));
+  });
+  await inCall(page, { call: { path: "unknown" } });
+  const bar = callBar(page);
+  await expect(bar).toContainText("The computer didn't start the sound system. Leave the call and call again.");
+  await expect(bar).not.toContainText("Settings");
+  // No connection badge until the path is known.
+  await expect(bar.locator(".badge")).toHaveCount(0);
+  expect(await calls(page, "call_leave")).toHaveLength(0);
+});
+
 test("call_bar_explains_push_to_talk_problem", async ({ page }) => {
   await inCall(page);
   await page.evaluate(() => (window as any).__mock.emit("call-ptt-problem", null));

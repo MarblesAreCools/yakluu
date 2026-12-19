@@ -75,9 +75,15 @@ async function output(ctx: AudioContext, speaker: string | null) {
   return { playback, speakerMissing };
 }
 
-async function running(ctx: AudioContext) {
-  if (ctx.state === "suspended") await ctx.resume();
-  if (ctx.state !== "running") throw new Error("The computer didn't start the sound system. Close Settings and try again.");
+/** The sound system itself didn't start (not a microphone problem). */
+export class SoundError extends Error {}
+
+const SETTINGS_HINT = "Close Settings and try again.";
+export const CALL_HINT = "Leave the call and call again.";
+
+async function running(ctx: AudioContext, hint: string) {
+  if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+  if (ctx.state !== "running") throw new SoundError(`The computer didn't start the sound system. ${hint}`);
 }
 
 /** Sound out with no microphone: a call keeps playing when the mic can't start. */
@@ -85,7 +91,7 @@ export async function openSpeaker(speaker: string | null): Promise<VoiceOut> {
   const ctx = new AudioContext({ sampleRate: RATE });
   try {
     const { playback, speakerMissing } = await output(ctx, speaker);
-    await running(ctx);
+    await running(ctx, CALL_HINT);
     return {
       speakerMissing,
       feed: (pcm) => playback.port.postMessage(pcm),
@@ -97,7 +103,7 @@ export async function openSpeaker(speaker: string | null): Promise<VoiceOut> {
   }
 }
 
-export async function openVoice(opts: { mic: string | null; speaker: string | null }): Promise<VoiceIo> {
+export async function openVoice(opts: { mic: string | null; speaker: string | null; hint?: string }): Promise<VoiceIo> {
   const { stream, missing } = await getMic(opts.mic);
   const ctx = new AudioContext({ sampleRate: RATE });
   try {
@@ -108,7 +114,7 @@ export async function openVoice(opts: { mic: string | null; speaker: string | nu
     const mute = ctx.createGain();
     mute.gain.value = 0;
     capture.connect(mute).connect(ctx.destination);
-    await running(ctx);
+    await running(ctx, opts.hint ?? SETTINGS_HINT);
 
     const levels: ((l: number) => void)[] = [];
     const frames = new Set<(f: Int16Array) => void>();

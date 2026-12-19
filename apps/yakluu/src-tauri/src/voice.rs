@@ -32,6 +32,22 @@ pub fn parse_settings(stored: Option<&str>) -> VoiceSettings {
         .unwrap_or_default()
 }
 
+/// The call mic's push-to-talk gate for these settings: closed (`Some(false)`)
+/// until the key goes down in push-to-talk mode, otherwise open (`None`).
+/// Kept set between calls too, so a call never starts with the mic open.
+pub fn call_ptt_gate(s: &VoiceSettings) -> Option<bool> {
+    (s.mode == InputMode::Ptt && s.ptt_key.is_some()).then_some(false)
+}
+
+/// The stored voice settings.
+pub fn stored_settings(core: &AppCore) -> VoiceSettings {
+    let stored = core
+        .running()
+        .ok()
+        .and_then(|r| r.store.setting(VOICE_SETTING).ok().flatten());
+    parse_settings(stored.as_deref())
+}
+
 pub fn check_settings(s: &VoiceSettings) -> Result<(), String> {
     for id in [&s.mic, &s.speaker].into_iter().flatten() {
         if id.len() > MAX_DEVICE_ID {
@@ -48,15 +64,12 @@ pub fn check_settings(s: &VoiceSettings) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_voice_settings(core: tauri::State<'_, AppCore>) -> VoiceSettings {
-    let stored = core
-        .running()
-        .ok()
-        .and_then(|r| r.store.setting(VOICE_SETTING).ok().flatten());
-    parse_settings(stored.as_deref())
+    stored_settings(&core)
 }
 
 #[tauri::command]
 pub fn set_voice_settings(
+    app: tauri::AppHandle,
     core: tauri::State<'_, AppCore>,
     settings: VoiceSettings,
 ) -> Result<VoiceSettings, String> {
@@ -66,6 +79,8 @@ pub fn set_voice_settings(
         .store
         .set_setting(VOICE_SETTING, &json)
         .map_err(|e| e.to_string())?;
+    // Switching push-to-talk on or off applies to a call that's on now, too.
+    crate::apply_call_ptt(&app, &core);
     Ok(settings)
 }
 
@@ -140,6 +155,19 @@ pub fn permission(kind: PermissionKind) -> PermissionResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_to_talk_keeps_the_call_mic_closed_until_the_key() {
+        let mut s = VoiceSettings::default();
+        assert_eq!(call_ptt_gate(&s), None);
+        s.mode = InputMode::Ptt;
+        // No key chosen yet: open mic, as in Settings.
+        assert_eq!(call_ptt_gate(&s), None);
+        s.ptt_key = Some("KeyV".into());
+        assert_eq!(call_ptt_gate(&s), Some(false));
+        s.mode = InputMode::Open;
+        assert_eq!(call_ptt_gate(&s), None);
+    }
 
     fn manifest_file(name: &str) -> String {
         std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name))

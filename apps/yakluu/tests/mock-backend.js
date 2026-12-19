@@ -61,7 +61,7 @@
   // Calls: the one call, its playback channel, and each chat's call lines.
   const IDLE_CALL = {
     phase: "idle", peer: null, started_at: null, muted: false, deafened: false,
-    peer_muted: false, peer_deafened: false, peer_talking: false, path: "direct",
+    peer_muted: false, peer_deafened: false, peer_talking: false, path: (cfg.call && cfg.call.path) || "direct",
   };
   let call = { ...IDLE_CALL, ...(cfg.call || {}) };
   let mutedBeforeDeafen = false;

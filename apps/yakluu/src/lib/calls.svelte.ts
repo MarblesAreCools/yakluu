@@ -9,7 +9,7 @@ const ENDED_MS = 4000;
 
 export const IDLE_CALL: CallView = {
   phase: "idle", peer: null, started_at: null, muted: false, deafened: false,
-  peer_muted: false, peer_deafened: false, peer_talking: false, path: "direct",
+  peer_muted: false, peer_deafened: false, peer_talking: false, path: "unknown",
 };
 
 export const PTT_PROBLEM = "Push-to-talk isn't working, so you're muted. Check Settings → Voice.";

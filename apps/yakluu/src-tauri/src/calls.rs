@@ -143,20 +143,7 @@ pub fn handle(core: &AppCore, ev: &CallEvent, last: &mut Phase) -> Vec<Effect> {
         }
         CallEvent::Ended { peer, outcome } => {
             core.publish(ended_event(*peer, *outcome));
-            if let (Some((kind, secs)), Ok(r)) = (line_for(*outcome), core.running()) {
-                let line = CallLine {
-                    id: rand::random(),
-                    contact: *peer,
-                    ts: now_ms(),
-                    kind,
-                    secs,
-                };
-                if r.store.add_call_line(&line).is_ok() {
-                    core.publish(UiEventView::CallLine {
-                        line: line_view(&line),
-                    });
-                }
-            }
+            save_line(core, *peer, *outcome);
             if *outcome == Outcome::Missed {
                 core.on_arrived(peer);
                 fx.push(Effect::Missed { peer: *peer });
@@ -164,6 +151,25 @@ pub fn handle(core: &AppCore, ev: &CallEvent, last: &mut Phase) -> Vec<Effect> {
         }
     }
     fx
+}
+
+/// Keeps the line for how a call with `peer` ended (if it gets one) and shows it.
+pub fn save_line(core: &AppCore, peer: Key, outcome: Outcome) {
+    let (Some((kind, secs)), Ok(r)) = (line_for(outcome), core.running()) else {
+        return;
+    };
+    let line = CallLine {
+        id: rand::random(),
+        contact: peer,
+        ts: now_ms(),
+        kind,
+        secs,
+    };
+    if r.store.add_call_line(&line).is_ok() {
+        core.publish(UiEventView::CallLine {
+            line: line_view(&line),
+        });
+    }
 }
 
 fn now_ms() -> i64 {

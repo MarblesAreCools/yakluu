@@ -185,31 +185,25 @@ async fn call_loop(
                     }
                     push_call(&core, peer, body);
                 }
-                Effect::Started => start_call_ptt(&handle, &core),
-                Effect::Stopped => {
-                    let _ = ptt::call_ptt(&handle, None, Box::new(|_| {}));
-                    if let Ok(r) = core.running() {
-                        r.calls.set_ptt(None);
-                    }
-                }
+                Effect::Started | Effect::Stopped => apply_call_ptt(&handle, &core),
             }
         }
     }
 }
 
-/// In push-to-talk mode, a call sends only while the key is held.
-fn start_call_ptt(handle: &AppHandle, core: &AppCore) {
+/// In push-to-talk mode, a call sends only while the key is held. The gate
+/// stays closed between calls, and the key is watched only during one.
+pub fn apply_call_ptt(handle: &AppHandle, core: &AppCore) {
     let Ok(r) = core.running() else { return };
-    let stored = r.store.setting(voice::VOICE_SETTING).ok().flatten();
-    let settings = voice::parse_settings(stored.as_deref());
-    let key = match (settings.mode, settings.ptt_key) {
-        (voice::InputMode::Ptt, Some(key)) => key,
-        _ => {
-            r.calls.set_ptt(None);
-            return;
-        }
+    let settings = voice::stored_settings(core);
+    let gate = voice::call_ptt_gate(&settings);
+    r.calls.set_ptt(gate);
+    let in_call = !matches!(r.calls.view().phase, yakluu_call::Phase::Idle);
+    let key = settings.ptt_key.filter(|_| gate.is_some() && in_call);
+    let Some(key) = key else {
+        let _ = ptt::call_ptt(handle, None, Box::new(|_| {}));
+        return;
     };
-    r.calls.set_ptt(Some(false));
     let calls = r.calls.clone();
     let status = ptt::call_ptt(
         handle,
@@ -325,6 +319,8 @@ pub fn run() {
                 .ok()
                 .and_then(|r| r.take_call_events())
             {
+                // Push-to-talk users never start a call with the mic open.
+                apply_call_ptt(app.handle(), &app.state::<AppCore>());
                 tauri::async_runtime::spawn(call_loop(app.handle().clone(), call_rx));
             }
 

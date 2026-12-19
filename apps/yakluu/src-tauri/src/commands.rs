@@ -976,7 +976,17 @@ mod tests {
         let lb = calls::lines_impl(&b, &ac.key).unwrap();
         assert_eq!(lb.last().unwrap().kind, yakluu_core::CallLineKind::Missed);
         assert_eq!(b.unread_total(), 1);
+
+        // Quitting mid-call still leaves this side's line.
+        calls::start_impl(&a, &bc.key).await.unwrap();
+        pump(&b, &mut b_rx, &mut b_last, phase(Phase::Incoming)).await;
+        calls::accept_impl(&b).unwrap();
+        pump(&a, &mut a_rx, &mut a_last, phase(Phase::Active)).await;
+        let before = calls::lines_impl(&a, &bc.key).unwrap().len();
         a.shutdown().await;
+        let la = calls::lines_impl(&a, &bc.key).unwrap();
+        assert_eq!(la.len(), before + 1);
+        assert_eq!(la.last().unwrap().kind, yakluu_core::CallLineKind::Call);
         b.shutdown().await;
     }
 
