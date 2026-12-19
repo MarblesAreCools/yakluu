@@ -7923,6 +7923,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "yakluu-call"
+version = "0.1.0"
+dependencies = [
+ "iroh",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "yakluu-net",
+ "yakluu-voice",
+]
+
+[[package]]
 name = "yakluu-client"
 version = "0.1.0"
 dependencies = [

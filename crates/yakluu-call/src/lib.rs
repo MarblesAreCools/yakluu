@@ -1,0 +1,5 @@
+//! Voice calls between two paired computers over `yakluu/call/1`.
+
+pub mod proto;
+
+pub use proto::*;
