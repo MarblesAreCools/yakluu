@@ -261,3 +261,32 @@ async fn side_route_gets_its_protocol_and_refuses_others() {
     );
     drop(conn);
 }
+
+#[tokio::test]
+async fn connect_to_app_without_alpn_says_no_protocol() {
+    let a = Node::start([1; 32], NetMode::LocalOnlyForTests)
+        .await
+        .unwrap();
+    let b = Node::start_with(
+        [2; 32],
+        NetMode::LocalOnlyForTests,
+        vec![yakluu_net::CHAT_ALPN.to_vec()],
+    )
+    .await
+    .unwrap();
+    let b_addr = b.local_addr_for_tests().await;
+    tokio::spawn({
+        let b = b.clone();
+        async move {
+            let _ = b.accept_known(|_| true).await;
+        }
+    });
+    let err = tokio::time::timeout(
+        Duration::from_secs(5),
+        a.connect_alpn(b.public_key(), Some(b_addr), b"yakluu/call/1"),
+    )
+    .await
+    .expect("fails fast")
+    .unwrap_err();
+    assert_eq!(err, NetError::NoProtocol);
+}

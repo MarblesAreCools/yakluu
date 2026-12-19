@@ -50,6 +50,8 @@ pub enum NetError {
     TooSlow,
     #[error("The connection was refused.")]
     Rejected,
+    #[error("The other app doesn't support this yet.")]
+    NoProtocol,
     #[error("{0}")]
     Io(String),
 }
@@ -159,7 +161,13 @@ impl Node {
         let conn = tokio::time::timeout(CONNECT_TIMEOUT, self.inner.endpoint.connect(addr, alpn))
             .await
             .map_err(|_| NetError::Timeout)?
-            .map_err(|_| NetError::Unreachable)?;
+            .map_err(|e| {
+                if refused_protocol(&e) {
+                    NetError::NoProtocol
+                } else {
+                    NetError::Unreachable
+                }
+            })?;
         self.remember(peer, &conn);
         Ok(conn)
     }
@@ -270,6 +278,24 @@ impl Node {
             .expect("conns lock")
             .insert(peer, conn.clone());
     }
+}
+
+/// TLS alert 120 (`no_application_protocol`): the peer's app doesn't speak the ALPN.
+const NO_APPLICATION_PROTOCOL: u8 = 120;
+
+/// Whether `e` means the peer refused the protocol, not that it couldn't be reached.
+fn refused_protocol(e: &iroh::endpoint::ConnectError) -> bool {
+    use iroh::endpoint::{ConnectError, ConnectingError, ConnectionError, TransportErrorCode};
+    let conn_err = match e {
+        ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => source,
+        ConnectError::Connection { source, .. } => source,
+        _ => return false,
+    };
+    matches!(conn_err, ConnectionError::ConnectionClosed(c)
+        if c.error_code == TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL))
 }
 
 /// How `conn` is currently carried, from its selected path.
