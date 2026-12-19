@@ -47,6 +47,16 @@
     "allow-os-name",
     "allow-open-privacy",
     "allow-ptt-start",
-    "allow-ptt-stop"
+    "allow-ptt-stop",
+    "allow-call-start",
+    "allow-call-accept",
+    "allow-call-decline",
+    "allow-call-leave",
+    "allow-call-mute",
+    "allow-call-deafen",
+    "allow-call-state",
+    "allow-call-audio",
+    "allow-call-listen",
+    "allow-call-lines"
   ]
 }

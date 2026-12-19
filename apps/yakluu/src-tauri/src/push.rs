@@ -36,9 +36,13 @@ pub struct PushPayload {
 }
 
 pub fn payload(name: &str, contact: &Key, total_unread: u32) -> Vec<u8> {
+    payload_with(&notification_body(name), contact, total_unread)
+}
+
+pub fn payload_with(body: &str, contact: &Key, total_unread: u32) -> Vec<u8> {
     let p = PushPayload {
         title: "YaKluu".into(),
-        body: notification_body(name),
+        body: body.into(),
         contact: hex::encode(contact),
         total_unread,
     };
@@ -144,7 +148,25 @@ impl Pusher {
     /// that chat). A phone whose subscription is gone stops getting pushes.
     pub async fn notify(&self, store: &Store, contact: &Key, name: &str, total: u32, now: Instant) {
         let body = payload(name, contact, total);
-        for (device, sub) in self.due(store, contact, now) {
+        let due = self.due(store, contact, now);
+        self.deliver(store, due, body).await;
+    }
+
+    /// Pushes a call notification (`body` is the whole text) to each phone
+    /// with notifications on, never held back by the quiet window.
+    pub async fn notify_call(&self, store: &Store, contact: &Key, body: &str, total: u32) {
+        let body = payload_with(body, contact, total);
+        let devices = store
+            .devices()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|d| Some((d.key, d.push?)))
+            .collect();
+        self.deliver(store, devices, body).await;
+    }
+
+    async fn deliver(&self, store: &Store, devices: Vec<(Key, String)>, body: Vec<u8>) {
+        for (device, sub) in devices {
             let Ok(builder) = serde_json::from_str::<WebPushBuilder>(&sub) else {
                 let _ = store.set_push(&device, None);
                 continue;
@@ -248,6 +270,29 @@ mod tests {
             .notify(&store, &PABLO, "Pablo", 5, t0 + Duration::from_secs(60))
             .await;
         assert_eq!(sent(&fake), 3);
+    }
+
+    #[tokio::test]
+    async fn notify_call_ignores_quiet_window() {
+        let (store, fake, pusher) = setup();
+        pusher
+            .notify(&store, &SOFIA, "Sofia", 1, Instant::now())
+            .await;
+        pusher
+            .notify_call(&store, &SOFIA, "Incoming call from Sofia", 1)
+            .await;
+        pusher
+            .notify_call(&store, &SOFIA, "Missed call from Sofia", 2)
+            .await;
+        assert_eq!(sent(&fake), 3, "calls are never held back");
+    }
+
+    #[test]
+    fn call_payload_carries_the_given_body() {
+        let v: serde_json::Value =
+            serde_json::from_slice(&payload_with("Missed call from Sofia", &SOFIA, 2)).unwrap();
+        assert_eq!(v["body"], "Missed call from Sofia");
+        assert_eq!(v["total_unread"], 2);
     }
 
     #[tokio::test]

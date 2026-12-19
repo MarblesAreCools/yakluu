@@ -2,6 +2,7 @@
 
 mod awake;
 mod badge;
+pub mod calls;
 pub mod commands;
 pub mod core;
 #[cfg(debug_assertions)]
@@ -144,6 +145,82 @@ fn push_arrival(core: &AppCore, running: &crate::core::Running, contact: &yakluu
     });
 }
 
+/// Tells paired phones about a call, in the background.
+fn push_call(core: &AppCore, contact: yakluu_core::Key, body: String) {
+    let Ok(running) = core.running() else { return };
+    let Some(pusher) = running.pusher.clone() else {
+        return;
+    };
+    let store = running.store.clone();
+    let total = core.unread_total();
+    tauri::async_runtime::spawn(async move {
+        pusher.notify_call(&store, &contact, &body, total).await;
+    });
+}
+
+/// Turns call events into screens, lines, notifications and push-to-talk.
+async fn call_loop(
+    handle: AppHandle,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<yakluu_call::CallEvent>,
+) {
+    use calls::Effect;
+    let mut last = yakluu_call::Phase::Idle;
+    while let Some(ev) = rx.recv().await {
+        let core = handle.state::<AppCore>();
+        for fx in calls::handle(&core, &ev, &mut last) {
+            match fx {
+                Effect::Ring { peer } => {
+                    tray::show_main(&handle);
+                    let body = notify::incoming_call_body(&calls::name_of(&core, &peer));
+                    notify::show(&handle, &body);
+                    push_call(&core, peer, body);
+                }
+                Effect::Missed { peer } => {
+                    let body = notify::missed_call_body(&calls::name_of(&core, &peer));
+                    let focused = handle.get_webview_window("main").is_some_and(|w| {
+                        w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
+                    });
+                    if !(focused && core.viewing() == Some(peer)) {
+                        notify::show(&handle, &body);
+                    }
+                    push_call(&core, peer, body);
+                }
+                Effect::Started => start_call_ptt(&handle, &core),
+                Effect::Stopped => {
+                    let _ = ptt::call_ptt(&handle, None, Box::new(|_| {}));
+                    if let Ok(r) = core.running() {
+                        r.calls.set_ptt(None);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// In push-to-talk mode, a call sends only while the key is held.
+fn start_call_ptt(handle: &AppHandle, core: &AppCore) {
+    let Ok(r) = core.running() else { return };
+    let stored = r.store.setting(voice::VOICE_SETTING).ok().flatten();
+    let settings = voice::parse_settings(stored.as_deref());
+    let key = match (settings.mode, settings.ptt_key) {
+        (voice::InputMode::Ptt, Some(key)) => key,
+        _ => {
+            r.calls.set_ptt(None);
+            return;
+        }
+    };
+    r.calls.set_ptt(Some(false));
+    let calls = r.calls.clone();
+    let status = ptt::call_ptt(
+        handle,
+        Some(&key),
+        Box::new(move |down| calls.set_ptt(Some(down))),
+    );
+    if !matches!(status, Ok(ptt::PttStatus::Listening)) {
+        let _ = handle.emit("call-ptt-problem", ());
+    }
+}
+
 /// Answers the `yakluu-media` scheme: attachments for the window, nothing else.
 fn media_response(app: &AppHandle, request: &http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
     let core = app.state::<AppCore>();
@@ -242,6 +319,15 @@ pub fn run() {
                 tray::show_main(app.handle());
             }
 
+            if let Some(call_rx) = app
+                .state::<AppCore>()
+                .running()
+                .ok()
+                .and_then(|r| r.take_call_events())
+            {
+                tauri::async_runtime::spawn(call_loop(app.handle().clone(), call_rx));
+            }
+
             if let Some(mut rx) = rx {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(remote::serve(CoreRef(handle.clone())));
@@ -287,7 +373,16 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
+                // During a call the page must keep running: minimize, don't hide.
+                let in_call = window
+                    .state::<AppCore>()
+                    .running()
+                    .is_ok_and(|r| calls::close_minimizes(r.calls.view().phase));
+                let _ = if in_call {
+                    window.minimize()
+                } else {
+                    window.hide()
+                };
                 api.prevent_close();
             }
         })
@@ -332,7 +427,17 @@ pub fn run() {
             voice::os_name,
             voice::open_privacy,
             ptt::ptt_start,
-            ptt::ptt_stop
+            ptt::ptt_stop,
+            calls::call_start,
+            calls::call_accept,
+            calls::call_decline,
+            calls::call_leave,
+            calls::call_mute,
+            calls::call_deafen,
+            calls::call_state,
+            calls::call_audio,
+            calls::call_listen,
+            calls::call_lines
         ])
         .build(tauri::generate_context!())
         .expect("error while building YaKluu");

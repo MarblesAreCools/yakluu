@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub mod keys;
 
@@ -39,8 +39,46 @@ struct PttState {
     down: bool,
 }
 
+/// The Settings test's listener, and the one a call uses.
 #[derive(Default)]
-pub struct Ptt(Mutex<Option<platform::Listener>>);
+pub struct Ptt {
+    settings: Mutex<Option<platform::Listener>>,
+    call: Mutex<Option<platform::Listener>>,
+}
+
+fn want_for(key: &str) -> Result<keys::Want, String> {
+    let input = keys::lookup(key).ok_or("That key can't be used for push-to-talk.")?;
+    Ok(match input {
+        keys::Input::Key { mac, win_scan } => keys::Want::Key(if cfg!(target_os = "macos") {
+            mac
+        } else {
+            win_scan
+        }),
+        keys::Input::Mouse(b) => keys::Want::Mouse(b),
+    })
+}
+
+/// Listens for `key` during a call: each press and release goes to the call
+/// (and to the page as `ptt-state`). `None` stops it.
+pub fn call_ptt(
+    app: &AppHandle,
+    key: Option<&str>,
+    on_change: Box<dyn Fn(bool) + Send + Sync>,
+) -> Result<PttStatus, String> {
+    let ptt = app.state::<Ptt>();
+    let mut held = ptt.call.lock().map_err(|e| e.to_string())?;
+    *held = None;
+    let Some(key) = key else {
+        return Ok(PttStatus::Listening);
+    };
+    let want = want_for(key)?;
+    let app = app.clone();
+    let both = Box::new(move |down: bool| {
+        let _ = app.emit("ptt-state", PttState { down });
+        on_change(down);
+    });
+    status(platform::listen(want, both).map(|l| *held = Some(l)))
+}
 
 fn status(result: Result<(), ListenError>) -> Result<PttStatus, String> {
     match result {
@@ -59,16 +97,8 @@ pub fn ptt_start(
     ptt: tauri::State<'_, Ptt>,
     key: String,
 ) -> Result<PttStatus, String> {
-    let input = keys::lookup(&key).ok_or("That key can't be used for push-to-talk.")?;
-    let want = match input {
-        keys::Input::Key { mac, win_scan } => keys::Want::Key(if cfg!(target_os = "macos") {
-            mac
-        } else {
-            win_scan
-        }),
-        keys::Input::Mouse(b) => keys::Want::Mouse(b),
-    };
-    let mut held = ptt.0.lock().map_err(|e| e.to_string())?;
+    let want = want_for(&key)?;
+    let mut held = ptt.settings.lock().map_err(|e| e.to_string())?;
     *held = None; // Stop the old one first.
     let on_change = Box::new(move |down: bool| {
         let _ = app.emit("ptt-state", PttState { down });
@@ -78,7 +108,7 @@ pub fn ptt_start(
 
 #[tauri::command]
 pub fn ptt_stop(ptt: tauri::State<'_, Ptt>) {
-    if let Ok(mut held) = ptt.0.lock() {
+    if let Ok(mut held) = ptt.settings.lock() {
         *held = None;
     }
 }

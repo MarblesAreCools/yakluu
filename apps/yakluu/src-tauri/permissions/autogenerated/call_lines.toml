@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-call-lines"
+description = "Enables the call_lines command without any pre-configured scope."
+commands.allow = ["call_lines"]
+
+[[permission]]
+identifier = "deny-call-lines"
+description = "Denies the call_lines command without any pre-configured scope."
+commands.deny = ["call_lines"]

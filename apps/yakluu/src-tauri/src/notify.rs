@@ -20,6 +20,24 @@ pub fn notification_body(name: &str) -> String {
     format!("New message from {name}")
 }
 
+pub fn incoming_call_body(name: &str) -> String {
+    format!("Incoming call from {name}")
+}
+
+pub fn missed_call_body(name: &str) -> String {
+    format!("Missed call from {name}")
+}
+
+/// Shows an OS notification with just `body`.
+pub fn show(app: &AppHandle, body: &str) {
+    let _ = app
+        .notification()
+        .builder()
+        .title("YaKluu")
+        .body(body)
+        .show();
+}
+
 #[derive(Default)]
 pub struct Notifier {
     seen: HashSet<MsgId>,
@@ -112,6 +130,12 @@ mod tests {
             contact: [1; 32],
             id: [id; 16],
         }
+    }
+
+    #[test]
+    fn call_bodies_say_only_the_name() {
+        assert_eq!(incoming_call_body("Sofía"), "Incoming call from Sofía");
+        assert_eq!(missed_call_body("Sofía"), "Missed call from Sofía");
     }
 
     #[test]

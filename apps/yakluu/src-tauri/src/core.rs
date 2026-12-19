@@ -6,6 +6,7 @@ use std::sync::Arc;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc::UnboundedReceiver};
+use yakluu_call::{CallEvent, Calls, CALL_ALPN};
 use yakluu_core::files::FILES_ALPN;
 use yakluu_core::media::MediaStore;
 use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
@@ -43,6 +44,9 @@ pub struct Running {
     pub pusher: Option<Arc<Pusher>>,
     pub media: Arc<MediaStore>,
     pub staging: Staging,
+    pub calls: Calls,
+    /// Taken once by the shell's call-event loop.
+    call_events: std::sync::Mutex<Option<UnboundedReceiver<CallEvent>>>,
 }
 
 pub struct AppCore {
@@ -127,6 +131,7 @@ impl AppCore {
             CHAT_ALPN.to_vec(),
             REMOTE_ALPN.to_vec(),
             FILES_ALPN.to_vec(),
+            CALL_ALPN.to_vec(),
         ];
         let node = Node::start_with(secret, mode, alpns)
             .await
@@ -135,6 +140,11 @@ impl AppCore {
         remote.listen(&node, store.clone());
         let (messenger, rx) = Messenger::start(node.clone(), store.clone()).await;
         messenger.enable_files(media.clone());
+        // Only stored contacts can ring this computer.
+        let known = store.clone();
+        let (calls, call_events) = Calls::start(node.clone(), move |k| {
+            known.contact(k).ok().flatten().is_some()
+        });
         let pusher = HttpSender::new()
             .and_then(|sender| Pusher::load(&store, Arc::new(sender)))
             .ok()
@@ -147,6 +157,8 @@ impl AppCore {
                 pusher,
                 media,
                 staging,
+                calls,
+                call_events: std::sync::Mutex::new(Some(call_events)),
             },
             rx,
         ))
@@ -224,6 +236,7 @@ impl AppCore {
     /// Closes sessions and the network endpoint so the partner sees us go offline.
     pub async fn shutdown(&self) {
         if let Some(r) = &self.running {
+            r.calls.shutdown().await;
             r.messenger.shutdown().await;
         }
     }
@@ -314,6 +327,14 @@ pub enum UiEventView {
         done: u64,
         total: u64,
     },
+    /// The call changed (ringing, answered, muted, ...).
+    Call {
+        call: crate::calls::CallViewDto,
+    },
+    /// A call left a line in a chat.
+    CallLine {
+        line: crate::calls::CallLineView,
+    },
 }
 
 pub fn b64(bytes: &Option<Vec<u8>>) -> Option<String> {
@@ -361,6 +382,11 @@ pub fn message_view(store: &Store, m: &Message) -> MessageView {
 }
 
 impl Running {
+    /// The call events, once (for the shell's loop or a test).
+    pub fn take_call_events(&self) -> Option<UnboundedReceiver<CallEvent>> {
+        self.call_events.lock().ok()?.take()
+    }
+
     pub fn message_view(&self, m: &Message) -> MessageView {
         message_view(&self.store, m)
     }

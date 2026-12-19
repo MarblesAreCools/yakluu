@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-call-listen"
+description = "Enables the call_listen command without any pre-configured scope."
+commands.allow = ["call_listen"]
+
+[[permission]]
+identifier = "deny-call-listen"
+description = "Denies the call_listen command without any pre-configured scope."
+commands.deny = ["call_listen"]

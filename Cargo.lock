@@ -7915,6 +7915,7 @@ dependencies = [
  "web-push-native",
  "webpki-roots",
  "windows-sys 0.61.2",
+ "yakluu-call",
  "yakluu-client",
  "yakluu-core",
  "yakluu-net",

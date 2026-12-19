@@ -886,6 +886,112 @@ mod tests {
         core.shutdown().await;
     }
 
+    /// Feeds `core`'s call events through the app's handling until `pred` is
+    /// seen (or 10 s pass). Returns the effects asked of the shell.
+    async fn pump(
+        core: &AppCore,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<yakluu_call::CallEvent>,
+        last: &mut yakluu_call::Phase,
+        pred: impl Fn(&yakluu_call::CallEvent) -> bool,
+    ) -> Vec<crate::calls::Effect> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut effects = Vec::new();
+            loop {
+                let ev = rx.recv().await.expect("call events");
+                effects.extend(crate::calls::handle(core, &ev, last));
+                if pred(&ev) {
+                    return effects;
+                }
+            }
+        })
+        .await
+        .expect("call event in time")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cold_start_calls_between_two_cores() {
+        use crate::calls::{self, Effect};
+        use yakluu_call::{CallEvent, Phase};
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let a = core_in(da.path()).await;
+        let b = core_in(db.path()).await;
+        let (ra, rb) = (a.running().unwrap(), b.running().unwrap());
+        let a_code = ra.node.my_code().encode();
+        let b_code = rb.node.my_code().encode();
+        let bc = add_contact_impl(&a, &b_code, Some("Sofía".into()))
+            .unwrap()
+            .contact;
+        let ac = add_contact_impl(&b, &a_code, Some("Pablo".into()))
+            .unwrap()
+            .contact;
+        let (bk, ak) = (rb.node.public_key(), ra.node.public_key());
+        let (a_addr, b_addr) = (
+            ra.node.local_addr_for_tests().await,
+            rb.node.local_addr_for_tests().await,
+        );
+        ra.calls.set_addr_hint_for_tests(bk, b_addr.clone());
+        rb.calls.set_addr_hint_for_tests(ak, a_addr.clone());
+        // Calls start only while the chat link is up.
+        ra.messenger.set_addr_hint_for_tests(bk, b_addr);
+        rb.messenger.set_addr_hint_for_tests(ak, a_addr);
+        ra.messenger.notify_outbox(&bk);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while ra.messenger.state(&bk) == yakluu_core::messenger::ConnState::Offline {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("chat link up");
+        let mut a_rx = ra.take_call_events().unwrap();
+        let mut b_rx = rb.take_call_events().unwrap();
+        let (mut a_last, mut b_last) = (Phase::Idle, Phase::Idle);
+        let phase =
+            |p: Phase| move |e: &CallEvent| matches!(e, CallEvent::Changed(v) if v.phase == p);
+
+        calls::start_impl(&a, &bc.key).await.unwrap();
+        let fx = pump(&b, &mut b_rx, &mut b_last, phase(Phase::Incoming)).await;
+        assert!(fx.contains(&Effect::Ring { peer: ak }), "{fx:?}");
+        calls::accept_impl(&b).unwrap();
+        let fx = pump(&a, &mut a_rx, &mut a_last, phase(Phase::Active)).await;
+        assert!(fx.contains(&Effect::Started), "{fx:?}");
+        pump(&b, &mut b_rx, &mut b_last, phase(Phase::Active)).await;
+        calls::leave_impl(&a);
+        let ended = |e: &CallEvent| matches!(e, CallEvent::Ended { .. });
+        let fx = pump(&a, &mut a_rx, &mut a_last, ended).await;
+        assert!(fx.contains(&Effect::Stopped), "{fx:?}");
+        pump(&b, &mut b_rx, &mut b_last, ended).await;
+        let la = calls::lines_impl(&a, &bc.key).unwrap();
+        let lb = calls::lines_impl(&b, &ac.key).unwrap();
+        assert_eq!(la.len(), 1);
+        assert_eq!(lb.len(), 1);
+        assert_eq!(la[0].kind, yakluu_core::CallLineKind::Call);
+        assert_eq!(lb[0].kind, yakluu_core::CallLineKind::Call);
+
+        // A missed call: a line, an unread, and the shell is told.
+        calls::start_impl(&a, &bc.key).await.unwrap();
+        pump(&b, &mut b_rx, &mut b_last, phase(Phase::Incoming)).await;
+        calls::leave_impl(&a);
+        let fx = pump(&b, &mut b_rx, &mut b_last, ended).await;
+        assert!(fx.contains(&Effect::Missed { peer: ak }), "{fx:?}");
+        let lb = calls::lines_impl(&b, &ac.key).unwrap();
+        assert_eq!(lb.last().unwrap().kind, yakluu_core::CallLineKind::Missed);
+        assert_eq!(b.unread_total(), 1);
+        a.shutdown().await;
+        b.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn call_start_says_who_is_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let c = add_contact_impl(&core, &other_code().await, Some("Sofía".into()))
+            .unwrap()
+            .contact;
+        let err = crate::calls::start_impl(&core, &c.key).await.unwrap_err();
+        assert_eq!(err, "Sofía is offline");
+        core.shutdown().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn ui_json_matches_frontend_types() {
         use crate::core::UiEventView;

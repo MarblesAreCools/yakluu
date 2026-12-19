@@ -40,6 +40,16 @@ const COMMANDS: &[&str] = &[
     "open_privacy",
     "ptt_start",
     "ptt_stop",
+    "call_start",
+    "call_accept",
+    "call_decline",
+    "call_leave",
+    "call_mute",
+    "call_deafen",
+    "call_state",
+    "call_audio",
+    "call_listen",
+    "call_lines",
 ];
 
 fn main() {

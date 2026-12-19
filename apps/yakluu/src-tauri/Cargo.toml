@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 yakluu-net = { path = "../../../crates/yakluu-net" }
 yakluu-core = { path = "../../../crates/yakluu-core" }
 yakluu-voice = { path = "../../../crates/yakluu-voice" }
+yakluu-call = { path = "../../../crates/yakluu-call" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-notification = "2"
@@ -51,6 +52,7 @@ core-foundation = "0.10"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader", "Win32_System_Threading"] }
 
 [dev-dependencies]
+yakluu-call = { path = "../../../crates/yakluu-call", features = ["test-hooks"] }
 tauri = { version = "2", features = ["test"] }
 yakluu-client = { path = "../../../crates/yakluu-client" }
 yakluu-net = { path = "../../../crates/yakluu-net", features = ["test-util"] }

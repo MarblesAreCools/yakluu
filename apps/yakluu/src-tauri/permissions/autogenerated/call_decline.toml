@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-call-decline"
+description = "Enables the call_decline command without any pre-configured scope."
+commands.allow = ["call_decline"]
+
+[[permission]]
+identifier = "deny-call-decline"
+description = "Denies the call_decline command without any pre-configured scope."
+commands.deny = ["call_decline"]

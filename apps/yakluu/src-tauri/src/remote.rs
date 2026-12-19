@@ -54,6 +54,7 @@ pub const ALLOWED: &[&str] = &[
     "discard_staged",
     "media_read",
     "retry_attachment",
+    "call_lines",
 ];
 
 const NOT_ALLOWED: &str = "YaKluu on your phone can't do that. Use your computer.";
