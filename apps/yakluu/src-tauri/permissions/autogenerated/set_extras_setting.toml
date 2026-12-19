@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-extras-setting"
+description = "Enables the set_extras_setting command without any pre-configured scope."
+commands.allow = ["set_extras_setting"]
+
+[[permission]]
+identifier = "deny-set-extras-setting"
+description = "Denies the set_extras_setting command without any pre-configured scope."
+commands.deny = ["set_extras_setting"]

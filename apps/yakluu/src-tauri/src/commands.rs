@@ -13,6 +13,8 @@ use yakluu_core::{new_id, now_ms, Contact, Event, EventBody, MsgId, Profile};
 use yakluu_net::{safety_number, ContactCode};
 
 use crate::core::{AppCore, ContactView, MeView, MessageView};
+use crate::extras::{self, ExtrasSettings};
+use crate::links::PreviewView;
 use crate::media::{att_from_hex, Staged};
 use crate::unread::ViewerId;
 
@@ -161,7 +163,23 @@ pub fn send_impl(
     reply_to: Option<String>,
     attachments: Vec<String>,
 ) -> Result<MessageView, String> {
+    send_with_preview_impl(core, contact, body, reply_to, attachments, None)
+}
+
+/// Sends, with the card fetched for `preview` (a link still in the text), if
+/// it's ready; otherwise the message goes without one.
+pub fn send_with_preview_impl(
+    core: &AppCore,
+    contact: &str,
+    body: &str,
+    reply_to: Option<String>,
+    attachments: Vec<String>,
+    preview: Option<String>,
+) -> Result<MessageView, String> {
     let r = core.running()?;
+    let card = preview
+        .filter(|url| body.contains(url.as_str()))
+        .and_then(|url| r.previews.get(&url));
     let key = key_from_hex(contact)?;
     let body = body.trim();
     let ids = attachments
@@ -191,7 +209,7 @@ pub fn send_impl(
         }
     }
     let sent = result
-        .and_then(|()| local_send_trimmed(&r.store, &key, body, reply_to, atts, None).map_err(err));
+        .and_then(|()| local_send_trimmed(&r.store, &key, body, reply_to, atts, card).map_err(err));
     let (m, dropped) = match sent {
         Ok(m) => m,
         Err(e) => {
@@ -382,14 +400,76 @@ pub fn send(
     body: String,
     reply_to: Option<String>,
     attachments: Option<Vec<String>>,
+    preview: Option<String>,
 ) -> Result<MessageView, String> {
-    send_impl(
+    send_with_preview_impl(
         &core,
         &contact,
         &body,
         reply_to,
         attachments.unwrap_or_default(),
+        preview,
     )
+}
+
+pub fn extras_settings_impl(core: &AppCore) -> Result<ExtrasSettings, String> {
+    let r = core.running()?;
+    Ok(ExtrasSettings {
+        link_previews: extras::is_on(&r.store, extras::LINK_PREVIEWS),
+        gif_search: extras::is_on(&r.store, extras::GIF_SEARCH),
+        gif_available: extras::built_in_gif_key().is_some(),
+    })
+}
+
+#[tauri::command]
+pub fn extras_settings(core: State<'_, AppCore>) -> Result<ExtrasSettings, String> {
+    extras_settings_impl(&core)
+}
+
+pub fn set_extras_setting_impl(core: &AppCore, name: &str, on: bool) -> Result<(), String> {
+    extras::set(&core.running()?.store, name, on)
+}
+
+#[tauri::command]
+pub fn set_extras_setting(core: State<'_, AppCore>, name: String, on: bool) -> Result<(), String> {
+    set_extras_setting_impl(&core, &name, on)
+}
+
+/// The card for the first link in a message being typed, or `None` (no link,
+/// previews off, nothing to show).
+pub async fn link_preview_impl(core: &AppCore, text: &str) -> Result<Option<PreviewView>, String> {
+    let r = core.running()?;
+    if !extras::is_on(&r.store, extras::LINK_PREVIEWS) {
+        return Ok(None);
+    }
+    let Some(url) = crate::links::first_link(text) else {
+        return Ok(None);
+    };
+    let url = url.as_str();
+    if let Some(p) = r.previews.get(url) {
+        return Ok(Some(PreviewView::from(&p)));
+    }
+    let fetch = r.fetcher();
+    let found = tokio::time::timeout(
+        2 * crate::net::FETCH_TIMEOUT,
+        crate::links::fetch_preview(fetch.as_ref(), url),
+    )
+    .await
+    .ok()
+    .flatten();
+    Ok(found.map(|p| {
+        let view = PreviewView::from(&p);
+        r.previews.put(p);
+        view
+    }))
+}
+
+#[tauri::command]
+pub async fn link_preview(
+    core: State<'_, AppCore>,
+    text: String,
+) -> Result<Option<PreviewView>, String> {
+    link_preview_impl(&core, &text).await
 }
 
 /// Runs blocking work (files, pictures) off the window's thread.
@@ -562,6 +642,7 @@ pub fn dismiss_first_run(core: State<'_, AppCore>) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::core::UiEventView;
+    use std::sync::Arc;
     use yakluu_net::{identity::FailingStore, ContactCode, MemoryStore, NetMode};
 
     async fn core_in(dir: &std::path::Path) -> AppCore {
@@ -803,6 +884,96 @@ mod tests {
         assert_eq!(std::fs::read(&db).unwrap(), b"existing encrypted data");
     }
 
+    fn fake_web(core: &AppCore) -> Arc<crate::net::tests::FakeFetch> {
+        let f = Arc::new(crate::net::tests::FakeFetch::default());
+        f.page(
+            "https://e.com/a",
+            "text/html",
+            r#"<meta property="og:title" content="A page"><meta name="description" content="About">"#,
+        );
+        core.running().unwrap().set_fetch(f.clone());
+        f
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn link_preview_respects_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let f = fake_web(&core);
+        assert!(extras_settings_impl(&core).unwrap().link_previews);
+        set_extras_setting_impl(&core, "link_previews", false).unwrap();
+        assert!(!extras_settings_impl(&core).unwrap().link_previews);
+        assert_eq!(
+            link_preview_impl(&core, "https://e.com/a").await.unwrap(),
+            None
+        );
+        assert!(f.asked.lock().unwrap().is_empty());
+        set_extras_setting_impl(&core, "link_previews", true).unwrap();
+        let p = link_preview_impl(&core, "https://e.com/a")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.title, "A page");
+        assert_eq!(p.description, "About");
+        assert!(set_extras_setting_impl(&core, "bogus", true).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_with_preview_url_attaches_cached_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        fake_web(&core);
+        let c = add_contact_impl(&core, &other_code().await, None)
+            .unwrap()
+            .contact;
+        link_preview_impl(&core, "https://e.com/a")
+            .await
+            .unwrap()
+            .unwrap();
+        let m = send_with_preview_impl(
+            &core,
+            &c.key,
+            "look https://e.com/a",
+            None,
+            vec![],
+            Some("https://e.com/a".into()),
+        )
+        .unwrap();
+        assert_eq!(m.preview.as_ref().unwrap().title, "A page");
+        let listed = messages_impl(&core, &c.key, None).unwrap();
+        assert_eq!(listed[0].preview, m.preview);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn send_with_unknown_or_stale_preview_sends_without() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        fake_web(&core);
+        let c = add_contact_impl(&core, &other_code().await, None)
+            .unwrap()
+            .contact;
+        let never = Some("https://never.fetched/".to_string());
+        let m =
+            send_with_preview_impl(&core, &c.key, "https://never.fetched/", None, vec![], never)
+                .unwrap();
+        assert_eq!(m.preview, None);
+        // Fetched, but the link was taken out of the text before sending.
+        link_preview_impl(&core, "https://e.com/a")
+            .await
+            .unwrap()
+            .unwrap();
+        let m = send_with_preview_impl(
+            &core,
+            &c.key,
+            "no link now",
+            None,
+            vec![],
+            Some("https://e.com/a".into()),
+        )
+        .unwrap();
+        assert_eq!(m.preview, None);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn send_then_messages_lists_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -1027,6 +1198,7 @@ mod tests {
                 "from_me",
                 "id",
                 "pinned",
+                "preview",
                 "reactions",
                 "reply_to",
                 "status",

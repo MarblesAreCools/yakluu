@@ -7912,6 +7912,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 0.8.23",
+ "url",
  "web-push-native",
  "webpki-roots",
  "windows-sys 0.61.2",

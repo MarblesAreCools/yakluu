@@ -291,6 +291,12 @@
           "markdownDescription": "Enables the edit command without any pre-configured scope."
         },
         {
+          "description": "Enables the extras_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-extras-settings",
+          "markdownDescription": "Enables the extras_settings command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_autostart command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-autostart",
@@ -319,6 +325,12 @@
           "type": "string",
           "const": "allow-install-update",
           "markdownDescription": "Enables the install_update command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the link_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-link-preview",
+          "markdownDescription": "Enables the link_preview command without any pre-configured scope."
         },
         {
           "description": "Enables the mark_read command without any pre-configured scope.",
@@ -427,6 +439,12 @@
           "type": "string",
           "const": "allow-set-badge",
           "markdownDescription": "Enables the set_badge command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the set_extras_setting command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-extras-setting",
+          "markdownDescription": "Enables the set_extras_setting command without any pre-configured scope."
         },
         {
           "description": "Enables the set_keep_awake command without any pre-configured scope.",
@@ -621,6 +639,12 @@
           "markdownDescription": "Denies the edit command without any pre-configured scope."
         },
         {
+          "description": "Denies the extras_settings command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-extras-settings",
+          "markdownDescription": "Denies the extras_settings command without any pre-configured scope."
+        },
+        {
           "description": "Denies the get_autostart command without any pre-configured scope.",
           "type": "string",
           "const": "deny-get-autostart",
@@ -649,6 +673,12 @@
           "type": "string",
           "const": "deny-install-update",
           "markdownDescription": "Denies the install_update command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the link_preview command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-link-preview",
+          "markdownDescription": "Denies the link_preview command without any pre-configured scope."
         },
         {
           "description": "Denies the mark_read command without any pre-configured scope.",
@@ -757,6 +787,12 @@
           "type": "string",
           "const": "deny-set-badge",
           "markdownDescription": "Denies the set_badge command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_extras_setting command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-extras-setting",
+          "markdownDescription": "Denies the set_extras_setting command without any pre-configured scope."
         },
         {
           "description": "Denies the set_keep_awake command without any pre-configured scope.",

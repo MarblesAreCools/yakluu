@@ -7,7 +7,10 @@ pub mod commands;
 pub mod core;
 #[cfg(debug_assertions)]
 mod dev;
+mod extras;
+mod links;
 pub mod media;
+mod net;
 mod notify;
 pub mod ptt;
 mod push;
@@ -392,6 +395,9 @@ pub fn run() {
             commands::messages,
             commands::pinned,
             commands::send,
+            commands::link_preview,
+            commands::extras_settings,
+            commands::set_extras_setting,
             commands::edit,
             commands::delete,
             commands::react,

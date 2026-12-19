@@ -61,17 +61,9 @@ pub struct HttpSender(reqwest::Client);
 
 impl HttpSender {
     pub fn new() -> Result<HttpSender, String> {
-        let roots =
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         // The same TLS stack iroh uses (ring); push payloads are end-to-end
         // encrypted to the phone anyway.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
-        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let tls = crate::net::tls_config()?;
         let client = reqwest::Client::builder()
             .use_preconfigured_tls(tls)
             .timeout(SEND_TIMEOUT)

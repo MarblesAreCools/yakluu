@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-extras-settings"
+description = "Enables the extras_settings command without any pre-configured scope."
+commands.allow = ["extras_settings"]
+
+[[permission]]
+identifier = "deny-extras-settings"
+description = "Denies the extras_settings command without any pre-configured scope."
+commands.deny = ["extras_settings"]

@@ -1,5 +1,7 @@
 //! App state: startup, the running messenger, and the shapes sent to the UI.
 
+use crate::links::{PreviewView, Previews};
+use crate::net::{Fetch, FetchFuture, HttpFetch};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -45,8 +47,22 @@ pub struct Running {
     pub media: Arc<MediaStore>,
     pub staging: Staging,
     pub calls: Calls,
+    /// Fetches from the web (link previews, GIFs).
+    fetch: std::sync::Mutex<Arc<dyn Fetch>>,
+    /// Link previews fetched lately, waiting to be sent.
+    pub previews: Previews,
     /// Taken once by the shell's call-event loop.
     call_events: std::sync::Mutex<Option<UnboundedReceiver<CallEvent>>>,
+}
+
+/// Stands in when the web fetcher couldn't be made: every fetch fails.
+struct NoFetch(String);
+
+impl Fetch for NoFetch {
+    fn get<'a>(&'a self, _url: &'a str, _max: usize) -> FetchFuture<'a> {
+        let e = self.0.clone();
+        Box::pin(async move { Err(e) })
+    }
 }
 
 pub struct AppCore {
@@ -145,6 +161,10 @@ impl AppCore {
         let (calls, call_events) = Calls::start(node.clone(), move |k| {
             known.contact(k).ok().flatten().is_some()
         });
+        let fetch: Arc<dyn Fetch> = match HttpFetch::new() {
+            Ok(f) => Arc::new(f),
+            Err(e) => Arc::new(NoFetch(e)),
+        };
         let pusher = HttpSender::new()
             .and_then(|sender| Pusher::load(&store, Arc::new(sender)))
             .ok()
@@ -158,6 +178,8 @@ impl AppCore {
                 media,
                 staging,
                 calls,
+                fetch: std::sync::Mutex::new(fetch),
+                previews: Previews::default(),
                 call_events: std::sync::Mutex::new(Some(call_events)),
             },
             rx,
@@ -293,6 +315,7 @@ pub struct MessageView {
     pub status: MessageStatus,
     pub reactions: Vec<ReactionView>,
     pub attachments: Vec<AttachmentView>,
+    pub preview: Option<PreviewView>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -390,6 +413,7 @@ pub fn message_view(store: &Store, m: &Message) -> MessageView {
             .iter()
             .map(|a| attachment_view(store, a, m.from_me))
             .collect(),
+        preview: m.preview.as_ref().map(PreviewView::from),
     }
 }
 
@@ -397,6 +421,16 @@ impl Running {
     /// The call events, once (for the shell's loop or a test).
     pub fn take_call_events(&self) -> Option<UnboundedReceiver<CallEvent>> {
         self.call_events.lock().ok()?.take()
+    }
+
+    /// The web fetcher.
+    pub fn fetcher(&self) -> Arc<dyn Fetch> {
+        self.fetch.lock().unwrap().clone()
+    }
+
+    /// Swaps the web fetcher (tests use a fake web).
+    pub fn set_fetch(&self, f: Arc<dyn Fetch>) {
+        *self.fetch.lock().unwrap() = f;
     }
 
     pub fn message_view(&self, m: &Message) -> MessageView {
