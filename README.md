@@ -6,8 +6,8 @@ computer to the other, encrypted end to end, with no server in between.
 This repo has two apps:
 
 - **YaKluu**: encrypted direct messages with names, profile pictures, replies,
-  reactions, every emoji, pins, edits, photos, videos and files, and voice
-  calls between the two computers. Video and screen share come in a later stage.
+  reactions, every emoji, pins, edits, photos, videos and files, and calls
+  between the two computers with voice, screen share and camera.
 - **YaKluu Connection Test** (stage 0): a tiny app that checks whether your two
   computers can connect directly.
 
@@ -68,6 +68,23 @@ YaKluu ends the call. If the connection drops, YaKluu reconnects for up to 15
 seconds before it gives up. Each call leaves a line in the chat (kept on that
 computer only), and a missed call counts as unread. Phones can't take calls:
 they only get the "Incoming call" and "Missed call" notifications.
+
+#### Screen share and camera
+
+During a call, **🖥️ Share screen** opens your computer's picker: share a whole
+display or a single window. **Stop sharing** ends it, and so does closing the
+shared window. **📷 Camera** turns your camera on and off. What the other person
+shares shows under the call bar; **⛶ Full screen** (or a double-click) fills the
+screen, and Esc leaves. Hanging up stops both.
+
+Settings → Voice → **Screen share quality** is **1080p60** (the default) or
+**720p30**. Over the backup relay, screen share is limited to 720p30 and the
+camera to 480p30, and quality drops for a moment when the connection is busy.
+Video goes over the same encrypted connection as the call.
+
+On a Mac, the first share asks for permission. If YaKluu isn't allowed, open
+System Settings → Privacy & Security → Screen & System Audio Recording, switch
+YaKluu on, then quit and reopen YaKluu. The camera asks the first time too.
 
 If **Check for updates** says an update is being prepared, the new version was
 just published and its files are still being built. Try again in a few minutes.
