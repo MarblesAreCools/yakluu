@@ -9,7 +9,9 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::model::{AttId, AttState, Contact, Device, Event, Key, Message, MsgId, Profile};
+use crate::model::{
+    AttId, AttState, CallLine, Contact, Device, Event, Key, Message, MsgId, Profile,
+};
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -56,6 +58,18 @@ CREATE TRIGGER IF NOT EXISTS attachments_follow_messages AFTER DELETE ON message
 PRAGMA user_version = 3;
 ";
 
+/// Version 4 (calls): call lines, local to this computer.
+const SCHEMA_V4: &str = "
+CREATE TABLE IF NOT EXISTS call_lines (
+    id BLOB PRIMARY KEY, contact BLOB NOT NULL, ts INTEGER NOT NULL,
+    kind TEXT NOT NULL, secs INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS call_lines_by_contact ON call_lines(contact, ts);
+PRAGMA user_version = 4;
+";
+
+/// Call lines kept per contact.
+pub const CALL_LINES_KEPT: usize = 500;
+
 pub struct Store {
     db: Mutex<Connection>,
     /// Held for the length of `atomically`, so two transactions can't nest.
@@ -86,6 +100,7 @@ impl Store {
         db.execute_batch(SCHEMA).map_err(io)?;
         db.execute_batch(SCHEMA_V2).map_err(io)?;
         db.execute_batch(SCHEMA_V3).map_err(io)?;
+        db.execute_batch(SCHEMA_V4).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
@@ -153,7 +168,64 @@ impl Store {
             .map_err(io)?;
         db.execute("DELETE FROM outbox WHERE contact = ?1", [&key[..]])
             .map_err(io)?;
+        db.execute("DELETE FROM call_lines WHERE contact = ?1", [&key[..]])
+            .map_err(io)?;
         Ok(())
+    }
+
+    /// Notes how a call went, keeping the newest `CALL_LINES_KEPT` per contact.
+    pub fn add_call_line(&self, line: &CallLine) -> Result<(), StoreError> {
+        let kind = serde_json::to_value(line.kind).map_err(io)?;
+        let kind = kind.as_str().unwrap_or_default().to_string();
+        let db = self.db();
+        db.execute(
+            "INSERT OR REPLACE INTO call_lines (id, contact, ts, kind, secs) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![&line.id[..], &line.contact[..], line.ts, kind, line.secs],
+        )
+        .map_err(io)?;
+        db.execute(
+            "DELETE FROM call_lines WHERE contact = ?1 AND id NOT IN (
+                 SELECT id FROM call_lines WHERE contact = ?1 ORDER BY ts DESC, id DESC LIMIT ?2)",
+            params![&line.contact[..], CALL_LINES_KEPT as i64],
+        )
+        .map_err(io)?;
+        Ok(())
+    }
+
+    /// A contact's call lines, oldest first.
+    pub fn call_lines(&self, contact: &Key) -> Result<Vec<CallLine>, StoreError> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT id, ts, kind, secs FROM call_lines WHERE contact = ?1 ORDER BY ts, id")
+            .map_err(io)?;
+        let rows = q
+            .query_map([&contact[..]], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, u32>(3)?,
+                ))
+            })
+            .map_err(io)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, ts, kind, secs) = row.map_err(io)?;
+            let (Ok(id), Ok(kind)) = (
+                <[u8; 16]>::try_from(id.as_slice()),
+                serde_json::from_value(serde_json::Value::String(kind)),
+            ) else {
+                continue;
+            };
+            out.push(CallLine {
+                id,
+                contact: *contact,
+                ts,
+                kind,
+                secs,
+            });
+        }
+        Ok(out)
     }
 
     /// Also notes each new attachment: `local` if I sent it, else `fetching`.
@@ -665,7 +737,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -696,7 +768,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -884,5 +956,100 @@ PRAGMA user_version = 1;
             .expect("write should wait for the lock");
         holder.join().unwrap();
         assert_eq!(store.contacts().unwrap().len(), 1);
+    }
+
+    fn line(contact: u8, ts: i64, kind: CallLineKind) -> CallLine {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&ts.to_le_bytes());
+        id[8] = contact;
+        CallLine {
+            id,
+            contact: [contact; 32],
+            ts,
+            kind,
+            secs: if kind == CallLineKind::Call { 60 } else { 0 },
+        }
+    }
+
+    #[test]
+    fn call_lines_round_trip_oldest_first() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        let a = line(2, 300, CallLineKind::Call);
+        let b = line(2, 100, CallLineKind::Missed);
+        let other = line(3, 200, CallLineKind::NoAnswer);
+        for l in [&a, &b, &other] {
+            s.add_call_line(l).unwrap();
+        }
+        assert_eq!(s.call_lines(&[2; 32]).unwrap(), vec![b, a]);
+        assert_eq!(s.call_lines(&[3; 32]).unwrap(), vec![other]);
+    }
+
+    #[test]
+    fn call_lines_cap_500() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        for ts in 0..505 {
+            s.add_call_line(&line(2, ts, CallLineKind::Missed)).unwrap();
+        }
+        let lines = s.call_lines(&[2; 32]).unwrap();
+        assert_eq!(lines.len(), 500);
+        assert_eq!(lines[0].ts, 5);
+        assert_eq!(lines[499].ts, 504);
+    }
+
+    #[test]
+    fn remove_contact_drops_call_lines() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        s.add_call_line(&line(2, 1, CallLineKind::Refused)).unwrap();
+        s.add_call_line(&line(3, 1, CallLineKind::Cancelled))
+            .unwrap();
+        s.remove_contact(&[2; 32]).unwrap();
+        assert!(s.call_lines(&[2; 32]).unwrap().is_empty());
+        assert_eq!(s.call_lines(&[3; 32]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn call_lines_not_counted_as_messages() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        for ts in 0..20 {
+            s.add_call_line(&line(2, ts, CallLineKind::Declined))
+                .unwrap();
+        }
+        assert!(s.messages(&[2; 32], 50, None).unwrap().is_empty());
+        crate::apply::trim(&s, &[2; 32], 10_000_000_000, true).unwrap();
+        assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 20);
+    }
+
+    #[test]
+    fn migrates_v3_to_v4() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let m = msg(2, 100, "from the photos stage");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(K1)))
+                .unwrap();
+            db.execute_batch(SCHEMA_V1).unwrap();
+            db.execute_batch(SCHEMA_V2).unwrap();
+            db.execute_batch(SCHEMA_V3).unwrap();
+            db.execute(
+                "INSERT INTO messages (id, contact, ts, pinned, json) VALUES (?1, ?2, ?3, 0, ?4)",
+                params![
+                    &m.id[..],
+                    &m.contact[..],
+                    m.ts,
+                    serde_json::to_string(&m).unwrap()
+                ],
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path, &K1).unwrap();
+        assert_eq!(s.message(&m.id).unwrap(), Some(m));
+        let v: i64 = s
+            .db()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 4);
+        s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
+        assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
     }
 }

@@ -240,3 +240,32 @@ pub struct Device {
     /// Its Web Push subscription (JSON), once it turned notifications on.
     pub push: Option<String>,
 }
+
+/// How a call went, as the small line in a chat says it. Local to this
+/// computer: never synced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallLineKind {
+    /// A call that was answered (`secs` long, at least 1).
+    Call,
+    /// It rang here and nobody answered.
+    Missed,
+    /// It rang here and we declined.
+    Refused,
+    /// We called; nobody answered.
+    NoAnswer,
+    /// We called; they declined.
+    Declined,
+    /// We called and hung up first.
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallLine {
+    pub id: [u8; 16],
+    pub contact: Key,
+    /// Unix ms.
+    pub ts: i64,
+    pub kind: CallLineKind,
+    pub secs: u32,
+}
