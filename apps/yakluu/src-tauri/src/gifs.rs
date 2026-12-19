@@ -6,7 +6,9 @@ use std::sync::Mutex;
 
 use base64::Engine;
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
+
+use crate::commands::blocking;
 use yakluu_core::media::MediaStore;
 use yakluu_core::{now_ms, AttId, Attachment, GifKind, SavedGif, Store};
 
@@ -318,9 +320,13 @@ pub async fn pick_impl(core: &AppCore, id: &str) -> Result<Staged, String> {
         .stage_bytes(&file_name(&hit.title), &bytes)
 }
 
+/// One save at a time, so two saves of the same GIF can't both miss each other.
+static KEEPING: Mutex<()> = Mutex::new(());
+
 /// Keeps a GIF for the picker (once per kind: the same bytes give the same one).
 fn keep(core: &AppCore, kind: GifKind, name: &str, bytes: &[u8]) -> Result<SavedGifView, String> {
     let r = core.running()?;
+    let _one = KEEPING.lock().unwrap_or_else(|e| e.into_inner());
     let hash = *blake3::hash(bytes).as_bytes();
     let err = |e: yakluu_core::store::StoreError| e.to_string();
     if let Some(g) = r.store.saved_gif_by_hash(kind, &hash).map_err(err)? {
@@ -499,21 +505,19 @@ pub async fn gif_favorite_hit(
     favorite_hit_impl(&core, &id).await
 }
 
+// These read and write whole files: off the window's thread.
 #[tauri::command]
-pub fn gif_favorite_att(
-    core: State<'_, AppCore>,
+pub async fn gif_favorite_att(
+    app: AppHandle,
     msg: String,
     att: String,
 ) -> Result<SavedGifView, String> {
-    favorite_att_impl(&core, &msg, &att)
+    blocking(app, move |core| favorite_att_impl(core, &msg, &att)).await
 }
 
 #[tauri::command]
-pub fn gif_upload(
-    core: State<'_, AppCore>,
-    paths: Vec<String>,
-) -> Result<Vec<SavedGifView>, String> {
-    upload_impl(&core, &paths)
+pub async fn gif_upload(app: AppHandle, paths: Vec<String>) -> Result<Vec<SavedGifView>, String> {
+    blocking(app, move |core| upload_impl(core, &paths)).await
 }
 
 #[tauri::command]
@@ -522,13 +526,13 @@ pub fn gif_saved(core: State<'_, AppCore>, kind: String) -> Result<Vec<SavedGifV
 }
 
 #[tauri::command]
-pub fn gif_remove(core: State<'_, AppCore>, id: String) -> Result<(), String> {
-    remove_impl(&core, &id)
+pub async fn gif_remove(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |core| remove_impl(core, &id)).await
 }
 
 #[tauri::command]
-pub fn gif_send_saved(core: State<'_, AppCore>, id: String) -> Result<Staged, String> {
-    send_saved_impl(&core, &id)
+pub async fn gif_send_saved(app: AppHandle, id: String) -> Result<Staged, String> {
+    blocking(app, move |core| send_saved_impl(core, &id)).await
 }
 
 #[cfg(test)]
@@ -722,6 +726,21 @@ mod tests {
         remove_impl(&core, &a.id).unwrap();
         assert!(saved_impl(&core, "favorite").unwrap().is_empty());
         assert!(r.gif_files.len(&id).is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn favorite_twice_at_once_keeps_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path()).await;
+        let bytes = gif_bytes(30, 30);
+        let ids: Vec<String> = std::thread::scope(|s| {
+            let tasks: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| keep(&core, GifKind::Favorite, "x.gif", &bytes).unwrap().id))
+                .collect();
+            tasks.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert!(ids.iter().all(|i| *i == ids[0]));
+        assert_eq!(saved_impl(&core, "favorite").unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

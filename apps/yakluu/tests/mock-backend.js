@@ -105,6 +105,13 @@
   const previews = structuredClone(cfg.previews || {});
   const gifHits = structuredClone(cfg.gifs || []);
   const savedGifs = { favorite: structuredClone(cfg.saved_favorites || []), upload: structuredClone(cfg.saved_uploads || []) };
+  /** Sent cards' pictures, by message (messages carry only has_image). */
+  const previewImages = { ...(cfg.preview_images || {}) };
+  const keepCard = (id, card) => {
+    if (!card) return null;
+    if (card.image) previewImages[id] = card.image;
+    return { ...card, image: null, has_image: !!card.image };
+  };
   const TINY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
 
   const handlers = {
@@ -112,6 +119,10 @@
     "plugin:opener|open_url": ({ url }) => {
       window.__mock.opened.push(url);
       return null;
+    },
+    preview_image: ({ msg }) => {
+      if (!previewImages[msg]) throw "That picture isn't here.";
+      return previewImages[msg];
     },
     link_preview: ({ text }) => {
       window.__mock.previewAsked.push(text);
@@ -401,8 +412,8 @@
       const m = {
         id: hexId(), contact, from_me: true, ts: Date.now(), body: body.trim(),
         reply_to: replyTo ?? null, edited: false, pinned: false, status: "waiting", reactions: [], attachments: atts,
-        preview: preview && body.includes(preview) ? structuredClone(previews[preview] ?? null) : null,
       };
+      m.preview = keepCard(m.id, preview && body.includes(preview) ? structuredClone(previews[preview] ?? null) : null);
       (messages[contact] ||= []).push(m);
       return structuredClone(m);
     },
@@ -549,8 +560,9 @@
     receive(contact, body, attachments = [], preview = null) {
       const m = {
         id: hexId(), contact, from_me: false, ts: Date.now(), body, reply_to: null,
-        edited: false, pinned: false, status: "received", reactions: [], attachments, preview,
+        edited: false, pinned: false, status: "received", reactions: [], attachments,
       };
+      m.preview = keepCard(m.id, preview);
       (messages[contact] ||= []).push(m);
       emit("ui-event", { type: "message", message: structuredClone(m) });
       emit("ui-event", { type: "arrived", contact, id: m.id });

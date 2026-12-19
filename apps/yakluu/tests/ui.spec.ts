@@ -2069,6 +2069,7 @@ const CARD = {
   description: "All about it",
   site: "Example",
   image: null,
+  has_image: false,
   width: null,
   height: null,
 };
@@ -2262,6 +2263,10 @@ test("youtube_card_loads_player_only_on_click", async ({ page }) => {
   await card.getByRole("button", { name: "Play video A video" }).click();
   const frame = card.locator("iframe");
   await expect(frame).toHaveAttribute("src", "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1");
+  // The player can't navigate YaKluu's own window.
+  const sandbox = (await frame.getAttribute("sandbox")) ?? "";
+  expect(sandbox).toContain("allow-scripts");
+  expect(sandbox).not.toContain("allow-top-navigation");
   await expect.poll(() => asked.some((u) => u.startsWith("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"))).toBe(true);
 });
 
@@ -2285,4 +2290,16 @@ test("settings_hide_gif_switch_without_key", async ({ page }) => {
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("switch", { name: "Link previews" })).toBeVisible();
   await expect(page.getByRole("switch", { name: "GIF search" })).toHaveCount(0);
+});
+
+test("gif_star_is_disabled_while_saving", async ({ page }) => {
+  await withGifs(page, { delay: { gif_favorite_hit: 400 } });
+  await page.getByRole("button", { name: "GIFs" }).click();
+  const picker = page.getByRole("dialog", { name: "GIFs" });
+  await picker.getByRole("button", { name: "Send GIF Happy cat" }).hover();
+  const star = picker.getByRole("button", { name: "Add Happy cat to favorites" });
+  await star.click();
+  await star.click({ force: true, timeout: 200 }).catch(() => {});
+  await page.waitForTimeout(600);
+  expect(await calls(page, "gif_favorite_hit")).toHaveLength(1);
 });

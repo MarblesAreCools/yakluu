@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "messages",
     "pinned",
     "send",
+    "preview_image",
     "gif_search",
     "gif_pick",
     "gif_favorite_hit",

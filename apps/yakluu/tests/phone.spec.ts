@@ -445,14 +445,19 @@ test("phone_shows_no_video_buttons", async ({ page }) => {
 test("phone_shows_link_card_and_no_gif_button", async ({ page }) => {
   const card = {
     url: "https://example.com/post", title: "A great post", description: "All about it", site: "Example",
-    image: null, width: null, height: null,
+    image: null, has_image: true, width: 1, height: 1,
   };
+  const pic = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
   const msg = {
     id: "m1", contact: SOFIA_KEY, from_me: false, ts: Date.now() - 1000, body: `look ${card.url}`, reply_to: null,
     edited: false, pinned: false, status: "received", reactions: [], attachments: [], preview: card,
   };
-  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: [msg] }, previews: { [card.url]: card } } });
-  await expect(page.getByRole("group", { name: "Link preview: A great post" })).toContainText("All about it");
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: [msg] }, previews: { [card.url]: card }, preview_images: { m1: pic } } });
+  const shown = page.getByRole("group", { name: "Link preview: A great post" });
+  await expect(shown).toContainText("All about it");
+  // The picture comes on its own, not inside the message list.
+  await expect(shown.locator("img")).toHaveAttribute("src", pic);
+  expect(await phoneCalls(page, "preview_image")).toHaveLength(1);
   await expect(page.getByRole("button", { name: "GIFs" })).toHaveCount(0);
   // Phones don't fetch previews while typing.
   await page.getByPlaceholder(/Message Sofía/).fill(`see ${card.url}`);

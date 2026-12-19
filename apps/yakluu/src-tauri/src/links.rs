@@ -66,7 +66,11 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let semi = rest[..rest.len().min(12)].find(';');
+        let semi = rest
+            .char_indices()
+            .take(12)
+            .find(|(_, c)| *c == ';')
+            .map(|(i, _)| i);
         let decoded = semi.and_then(|end| {
             let name = &rest[1..end];
             let c = match name {
@@ -336,31 +340,50 @@ pub struct PreviewView {
     pub title: String,
     pub description: String,
     pub site: String,
+    /// Only for a card being written; a sent card's picture is read with `preview_image`.
     pub image: Option<String>,
+    pub has_image: bool,
     pub width: Option<u32>,
     pub height: Option<u32>,
 }
 
+/// A picture as a data URL.
+pub fn image_data_url(i: &[u8]) -> Option<String> {
+    is_preview_image(i).then(|| {
+        let mime = if i.starts_with(&[0xFF, 0xD8]) {
+            "image/jpeg"
+        } else if i.starts_with(&[0x89]) {
+            "image/png"
+        } else {
+            "image/webp"
+        };
+        format!(
+            "data:{mime};base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(i)
+        )
+    })
+}
+
+impl PreviewView {
+    /// A sent card: without its picture, so a page of messages stays small (phones
+    /// get each reply in one frame of at most 1 MiB).
+    pub fn in_message(p: &LinkPreview) -> PreviewView {
+        PreviewView {
+            image: None,
+            ..PreviewView::from(p)
+        }
+    }
+}
+
 impl From<&LinkPreview> for PreviewView {
     fn from(p: &LinkPreview) -> PreviewView {
-        let image = p.image.as_ref().filter(|i| is_preview_image(i)).map(|i| {
-            let mime = if i.starts_with(&[0xFF, 0xD8]) {
-                "image/jpeg"
-            } else if i.starts_with(&[0x89]) {
-                "image/png"
-            } else {
-                "image/webp"
-            };
-            format!(
-                "data:{mime};base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(i)
-            )
-        });
+        let image = p.image.as_deref().and_then(image_data_url);
         PreviewView {
             url: p.url.clone(),
             title: p.title.clone(),
             description: p.description.clone(),
             site: p.site.clone(),
+            has_image: image.is_some(),
             image,
             width: p.width,
             height: p.height,
@@ -447,6 +470,57 @@ mod tests {
         let m = parse_meta(html, "https://e.com/dir/page");
         assert_eq!(m.title, "It's & done");
         assert_eq!(m.image.as_deref(), Some("https://e.com/img/a.png"));
+    }
+
+    #[test]
+    fn decode_entities_survives_non_ascii_after_ampersand() {
+        assert_eq!(decode_entities("東京&大阪の天気"), "東京&大阪の天気");
+        assert_eq!(decode_entities("&аналитика"), "&аналитика");
+        assert_eq!(
+            decode_entities("Tom&Jérôme &amp; café"),
+            "Tom&Jérôme & café"
+        );
+        assert_eq!(
+            parse_meta("<title>東京&大阪の天気</title>", "https://e.com/").title,
+            "東京&大阪の天気"
+        );
+        // Random mixes of markup and multi-byte text never panic.
+        let bits = [
+            "&",
+            ";",
+            "<",
+            ">",
+            "#",
+            "x",
+            "<meta ",
+            "<title>",
+            "</title>",
+            "content=",
+            "'",
+            "\"",
+            "=",
+            "東",
+            "京",
+            "é",
+            "а",
+            "😀",
+            " ",
+            "http://",
+            "https://e.com",
+            ")",
+            "(",
+            "&#",
+            "&amp",
+        ];
+        for _ in 0..3000 {
+            let n = rand::random_range(0..40);
+            let s: String = (0..n)
+                .map(|_| bits[rand::random_range(0..bits.len())])
+                .collect();
+            decode_entities(&s);
+            parse_meta(&s, "https://e.com/");
+            first_link(&s);
+        }
     }
 
     #[test]

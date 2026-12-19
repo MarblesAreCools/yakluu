@@ -435,6 +435,23 @@ pub fn set_extras_setting(core: State<'_, AppCore>, name: String, on: bool) -> R
     set_extras_setting_impl(&core, &name, on)
 }
 
+/// The picture of a sent message's link card, as a data URL.
+pub fn preview_image_impl(core: &AppCore, msg: &str) -> Result<String, String> {
+    let r = core.running()?;
+    r.store
+        .message(&id_from_hex(msg)?)
+        .map_err(|e| e.to_string())?
+        .and_then(|m| m.preview?.image)
+        .as_deref()
+        .and_then(crate::links::image_data_url)
+        .ok_or_else(|| "That picture isn't here.".to_string())
+}
+
+#[tauri::command]
+pub fn preview_image(core: State<'_, AppCore>, msg: String) -> Result<String, String> {
+    preview_image_impl(&core, &msg)
+}
+
 /// The card for the first link in a message being typed, or `None` (no link,
 /// previews off, nothing to show).
 pub async fn link_preview_impl(core: &AppCore, text: &str) -> Result<Option<PreviewView>, String> {
@@ -473,7 +490,7 @@ pub async fn link_preview(
 }
 
 /// Runs blocking work (files, pictures) off the window's thread.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     app: AppHandle,
     f: impl FnOnce(&AppCore) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -942,6 +959,48 @@ mod tests {
         assert_eq!(m.preview.as_ref().unwrap().title, "A page");
         let listed = messages_impl(&core, &c.key, None).unwrap();
         assert_eq!(listed[0].preview, m.preview);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn messages_with_big_previews_fit_a_phone_frame() {
+        use yakluu_core::model::{LinkPreview, MAX_PREVIEW_DESC, MAX_PREVIEW_TITLE, MAX_THUMB};
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(dir.path()).await;
+        let c = add_contact_impl(&core, &other_code().await, None)
+            .unwrap()
+            .contact;
+        let r = core.running().unwrap();
+        let mut image = vec![0xFF, 0xD8, 0xFF];
+        image.resize(MAX_THUMB, 7);
+        let mut first = None;
+        for i in 0..50 {
+            let url = format!("https://e.com/{i}");
+            r.previews.put(LinkPreview {
+                url: url.clone(),
+                title: "t".repeat(MAX_PREVIEW_TITLE),
+                description: "d".repeat(MAX_PREVIEW_DESC),
+                site: "s".into(),
+                image: Some(image.clone()),
+                width: Some(1),
+                height: Some(1),
+            });
+            let m = send_with_preview_impl(&core, &c.key, &url, None, vec![], Some(url.clone()))
+                .unwrap();
+            first.get_or_insert(m.id);
+        }
+        let page = messages_impl(&core, &c.key, None).unwrap();
+        assert_eq!(page.len(), 50);
+        let frame = serde_json::to_vec(&page).unwrap();
+        assert!(
+            frame.len() < yakluu_remote::MAX_FRAME / 2,
+            "{} bytes",
+            frame.len()
+        );
+        let p = page[0].preview.as_ref().unwrap();
+        assert!(p.has_image && p.image.is_none());
+        // The picture is read on its own, when shown.
+        let img = preview_image_impl(&core, &first.unwrap()).unwrap();
+        assert!(img.starts_with("data:image/jpeg;base64,/9j/"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

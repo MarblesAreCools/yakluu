@@ -18,6 +18,7 @@ export const api = {
   /** `preview`: the address of a link preview fetched for this text, to send with it. */
   send: (contact: string, body: string, replyTo: string | null, attachments: string[] = [], preview: string | null = null) =>
     invoke<MessageView>("send", preview ? { contact, body, replyTo, attachments, preview } : { contact, body, replyTo, attachments }),
+  previewImage: (msg: string) => invoke<string>("preview_image", { msg }),
   linkPreview: (text: string) => invoke<LinkPreviewView | null>("link_preview", { text }),
   extrasSettings: () => invoke<ExtrasSettings>("extras_settings"),
   setExtrasSetting: (name: "link_previews" | "gif_search", on: boolean) => invoke<null>("set_extras_setting", { name, on }),

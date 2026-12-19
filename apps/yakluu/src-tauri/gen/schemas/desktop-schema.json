@@ -597,6 +597,12 @@
           "markdownDescription": "Enables the pinned command without any pre-configured scope."
         },
         {
+          "description": "Enables the preview_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-preview-image",
+          "markdownDescription": "Enables the preview_image command without any pre-configured scope."
+        },
+        {
           "description": "Enables the ptt_start command without any pre-configured scope.",
           "type": "string",
           "const": "allow-ptt-start",
@@ -991,6 +997,12 @@
           "type": "string",
           "const": "deny-pinned",
           "markdownDescription": "Denies the pinned command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the preview_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-preview-image",
+          "markdownDescription": "Denies the preview_image command without any pre-configured scope."
         },
         {
           "description": "Denies the ptt_start command without any pre-configured scope.",

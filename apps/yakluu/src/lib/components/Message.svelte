@@ -88,7 +88,7 @@
       {#if hasAtts}<Attachments {m} {onopen} {onsave} {onretry} />{/if}
       {#if m.body || !hasAtts}<span class="text">{#each pieces(m.body) as piece, i (i)}{#if piece.url}<a href={piece.url}
         onclick={(e) => { e.preventDefault(); openLink(piece.url).catch(() => {}); }}>{piece.text}</a>{:else}{piece.text}{/if}{/each}</span>{/if}
-      {#if m.preview}<LinkCard p={m.preview} />{/if}
+      {#if m.preview}<LinkCard p={m.preview} msg={m.id} />{/if}
     </div>
     {#if groups.length}
       <div class="reacts" transition:slide={{ duration: d(140) }}>

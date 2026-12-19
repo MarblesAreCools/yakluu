@@ -11,6 +11,7 @@
     "allow-messages",
     "allow-pinned",
     "allow-send",
+    "allow-preview-image",
     "allow-gif-search",
     "allow-gif-pick",
     "allow-gif-favorite-hit",

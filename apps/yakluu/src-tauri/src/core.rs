@@ -425,7 +425,7 @@ pub fn message_view(store: &Store, m: &Message) -> MessageView {
             .iter()
             .map(|a| attachment_view(store, a, m.from_me))
             .collect(),
-        preview: m.preview.as_ref().map(PreviewView::from),
+        preview: m.preview.as_ref().map(PreviewView::in_message),
     }
 }
 

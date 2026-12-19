@@ -399,6 +399,7 @@ pub fn run() {
             commands::messages,
             commands::pinned,
             commands::send,
+            commands::preview_image,
             gifs::gif_search,
             gifs::gif_pick,
             gifs::gif_favorite_hit,

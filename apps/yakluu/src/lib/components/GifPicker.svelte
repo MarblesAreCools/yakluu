@@ -33,6 +33,8 @@
   let busy = $state<string | null>(null);
   /** Search results starred this time. */
   let starred = $state<Record<string, boolean>>({});
+  /** Search results being saved now. */
+  let starring = $state<Record<string, boolean>>({});
 
   // Only the latest search's answer is shown.
   let seq = 0;
@@ -89,12 +91,16 @@
   }
 
   async function star(r: GifResult) {
+    if (starring[r.id] || starred[r.id]) return;
     error = null;
+    starring[r.id] = true;
     try {
       await api.gifFavoriteHit(r.id);
       starred[r.id] = true;
     } catch (e) {
       error = errText(e);
+    } finally {
+      starring[r.id] = false;
     }
   }
 
@@ -196,7 +202,7 @@
               {#if busy === r.id}<span class="wait">Sending…</span>{/if}
             </button>
             <button class="corner" class:on={starred[r.id]} aria-label="Add {r.title} to favorites"
-              title={starred[r.id] ? "In favorites" : "Add to favorites"} disabled={starred[r.id]} onclick={() => star(r)}>★</button>
+              title={starred[r.id] ? "In favorites" : "Add to favorites"} disabled={starred[r.id] || starring[r.id]} onclick={() => star(r)}>★</button>
           </div>
         {/each}
       </div>

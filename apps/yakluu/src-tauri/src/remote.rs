@@ -53,6 +53,7 @@ pub const ALLOWED: &[&str] = &[
     "set_poster",
     "discard_staged",
     "media_read",
+    "preview_image",
     "retry_attachment",
     "call_lines",
 ];
@@ -256,6 +257,11 @@ struct EditArgs {
 }
 
 #[derive(Deserialize)]
+struct MsgArg {
+    msg: String,
+}
+
+#[derive(Deserialize)]
 struct IdArg {
     id: String,
 }
@@ -431,6 +437,10 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
             out(commands::media_read_impl(
                 core, &x.msg, &x.att, x.offset, x.len, x.thumb,
             )?)
+        }
+        "preview_image" => {
+            let x: MsgArg = args(a)?;
+            out(commands::preview_image_impl(core, &x.msg)?)
         }
         "retry_attachment" => {
             let x: AttArgs = args(a)?;

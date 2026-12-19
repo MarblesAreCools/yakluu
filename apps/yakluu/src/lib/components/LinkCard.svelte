@@ -1,10 +1,23 @@
 <script lang="ts">
+  import { api } from "../api";
   import { openLink, youtubeId } from "../links";
   import { isWeb } from "../transport";
   import type { LinkPreviewView } from "../types";
 
   // A link's card: under a message, or above the message box (with ✕ to leave it out).
-  let { p, onremove }: { p: LinkPreviewView; onremove?: () => void } = $props();
+  // `msg`: the message it's under, whose picture is read when shown.
+  let { p, msg, onremove }: { p: LinkPreviewView; msg?: string; onremove?: () => void } = $props();
+
+  let loaded = $state<string | null>(null);
+  $effect(() => {
+    if (p.image || !p.has_image || !msg) return;
+    let gone = false;
+    api.previewImage(msg).then((u) => !gone && (loaded = u)).catch(() => {});
+    return () => {
+      gone = true;
+    };
+  });
+  const image = $derived(p.image ?? loaded);
 
   const video = $derived(youtubeId(p.url));
   /** The YouTube player loads only once asked for (nothing reaches YouTube before). */
@@ -37,16 +50,17 @@
   {#if video && playing}
     <iframe class="player" title={p.title || "YouTube video"} allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
       referrerpolicy="strict-origin-when-cross-origin" allowfullscreen
+      sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
       src="https://www.youtube-nocookie.com/embed/{video}?autoplay=1"></iframe>
   {:else if video && !onremove}
     <button class="play" aria-label="Play video{p.title ? ` ${p.title}` : ''}"
       title={isWeb ? "Opens YouTube" : "Loads the player from YouTube"}
       onclick={() => (isWeb ? openLink(p.url).catch(() => {}) : (playing = true))}>
-      {#if p.image}<img src={p.image} alt="" />{/if}
+      {#if image}<img src={image} alt="" />{/if}
       <span class="tri">▶</span>
     </button>
-  {:else if p.image}
-    <img class="pic" src={p.image} alt="" style:aspect-ratio={p.width && p.height ? `${p.width} / ${p.height}` : undefined} />
+  {:else if image}
+    <img class="pic" src={image} alt="" style:aspect-ratio={p.width && p.height ? `${p.width} / ${p.height}` : undefined} />
   {/if}
   {#if onremove}
     <button class="x" aria-label="Remove link preview" title="Send without the preview" onclick={onremove}>✕</button>

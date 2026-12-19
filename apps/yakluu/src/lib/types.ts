@@ -71,8 +71,9 @@ export interface LinkPreviewView {
   title: string;
   description: string;
   site: string;
-  /** A data URL. */
+  /** A data URL: only for a card being written (a sent card's picture is read with previewImage). */
   image: string | null;
+  has_image: boolean;
   width: number | null;
   height: number | null;
 }
