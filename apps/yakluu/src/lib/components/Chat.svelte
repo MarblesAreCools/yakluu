@@ -3,13 +3,15 @@
   import { fly, slide } from "svelte/transition";
   import { api, errText, RETAIN } from "../api";
   import { app } from "../app.svelte";
+  import { callLineText, calls } from "../calls.svelte";
   import { d, motion } from "../motion.svelte";
   import { addPoster, mediaPreview, saveFile, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
   import { isWeb } from "../transport";
-  import type { AttachmentView, ContactView, MessageView } from "../types";
+  import type { AttachmentView, CallLineView, ContactView, MessageView } from "../types";
   import AttachChips, { type Chip } from "./AttachChips.svelte";
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
+  import CallBar from "./CallBar.svelte";
   import ConfirmDelete from "./ConfirmDelete.svelte";
   import Message from "./Message.svelte";
   import MessageMenu from "./MessageMenu.svelte";
@@ -71,6 +73,29 @@
   let atBottom = true;
 
   const msgs = $derived(app.messages[contact.key] ?? []);
+  // Call lines sit among the messages by time. With older messages not loaded yet,
+  // only lines from the loaded stretch show, so they don't pile up at the top.
+  type Row = { m: MessageView; line?: undefined; ts: number; key: string } | { line: CallLineView; m?: undefined; ts: number; key: string };
+  const rows = $derived.by<Row[]>(() => {
+    const from = app.hasOlder[contact.key] && msgs.length ? msgs[0].ts : -Infinity;
+    const lines = (calls.lines[contact.key] ?? []).filter((l) => l.ts >= from);
+    const out: Row[] = msgs.map((m) => ({ m, ts: m.ts, key: m.id }));
+    for (const line of lines) out.push({ line, ts: line.ts, key: `call-${line.id}` });
+    return lines.length ? out.sort((a, b) => a.ts - b.ts) : out;
+  });
+  const lineTime = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const call = $derived(calls.with(contact.key));
+  const ended = $derived(calls.ended?.contact === contact.key ? calls.ended.text : null);
+  const cantCall = $derived(calls.cantCall(contact));
+
+  async function startCall() {
+    error = null;
+    try {
+      await calls.start(contact.key);
+    } catch (e) {
+      error = errText(e);
+    }
+  }
   // Every pin in this chat, however old, most recently pinned first.
   const pinned = $derived(app.pins[contact.key] ?? []);
   let pinsOpen = $state(false);
@@ -500,8 +525,15 @@
       aria-expanded={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)}>
       📌{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
     </button>
+    {#if !isWeb}
+      <button class="callbtn" aria-label="Call" title={cantCall ?? `Call ${contact.name}`} disabled={!!cantCall}
+        onclick={startCall}>📞</button>
+    {/if}
     <Badge state={contact.state} />
   </header>
+  {#if (call && call.phase !== "incoming") || ended}
+    <CallBar {contact} call={call && call.phase !== "incoming" ? call : null} {ended} />
+  {/if}
   {#if pinsOpen}
     <PinsPanel pins={pinned} name={contact.name} avatar={contact.avatar_b64}
       myName={app.me?.name ?? "You"} myAvatar={app.me?.avatar_b64 ?? null}
@@ -529,17 +561,21 @@
 
   <div class="msgwrap">
     <div class="msgs" bind:this={list} {onscroll} onwheel={() => (menu = null)} role="list">
-      {#if msgs.length === 0}
+      {#if rows.length === 0}
         <div class="empty" in:fly={{ y: 8, duration: d(220) }}>
           <Avatar name={contact.name} src={contact.avatar_b64} size={64} />
           <p>This is the start of your chat with <b>{contact.name}</b>.</p>
           <p class="hint">Only the two of you can read it.</p>
         </div>
       {/if}
-      {#each msgs as m, i (m.id)}
-        {#if i === 0 || dayLabel(msgs[i - 1].ts) !== dayLabel(m.ts)}
-          <div class="day">{dayLabel(m.ts)}</div>
+      {#each rows as row, i (row.key)}
+        {#if i === 0 || dayLabel(rows[i - 1].ts) !== dayLabel(row.ts)}
+          <div class="day">{dayLabel(row.ts)}</div>
         {/if}
+        {#if row.line}
+          <div class="callline" role="listitem">{callLineText(row.line, contact.name, lineTime(row.ts))}</div>
+        {:else}
+        {@const m = row.m}
         <Message
           {m}
           name={contact.name}
@@ -560,6 +596,7 @@
           onpicker={(x, y) => showPicker(x, y, m.id)}
           flash={flash === m.id}
         />
+        {/if}
       {/each}
     </div>
     {#if pill}
@@ -647,6 +684,12 @@
   .more { flex: none; }
   .msgwrap { flex: 1; position: relative; min-height: 0; display: flex; }
   .msgs { flex: 1; overflow-y: auto; overflow-x: clip; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .callline { align-self: center; color: var(--muted); font-size: 12px; background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 999px; padding: 3px 12px; flex: none; }
+  .callbtn { background: none; border: 1px solid transparent; border-radius: 8px; padding: 5px 9px; font-size: 15px; color: var(--text);
+    transition: background-color 120ms ease; }
+  .callbtn:hover:not(:disabled) { background: var(--panel2); border-color: var(--line); }
+  .callbtn:disabled { opacity: 0.4; cursor: default; }
   .day { align-self: center; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; margin: 4px 0; flex: none; }
   .empty { margin: auto; text-align: center; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .empty p { margin: 8px 0 0; }

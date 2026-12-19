@@ -2,6 +2,7 @@
   import { flip } from "svelte/animate";
   import { fly, scale } from "svelte/transition";
   import { app } from "../app.svelte";
+  import { calls } from "../calls.svelte";
   import { d } from "../motion.svelte";
   import type { ContactView } from "../types";
   import Avatar from "./Avatar.svelte";
@@ -57,7 +58,11 @@
         animate:flip={{ duration: d(220) }} in:fly={{ x: -16, duration: d(200) }}>
         <Avatar name={c.name} src={c.avatar_b64} presence={c.state} />
         <div class="t">
-          <div class="row"><span class="n">{c.name}</span><Badge state={c.state} /></div>
+          <div class="row">
+            <span class="n">{c.name}</span>
+            {#if calls.with(c.key)}<span class="incall" role="img" aria-label="In a call" title="In a call">📞</span>{/if}
+            <Badge state={c.state} />
+          </div>
           <div class="row">
             <span class="sub">{preview(c)}</span>
             {#if unread > 0}
@@ -85,6 +90,7 @@
 </aside>
 
 <style>
+  .incall { font-size: 12px; background: rgba(63, 207, 142, 0.18); border-radius: 999px; padding: 0 6px; flex: none; }
   .side { width: 248px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; flex: none; min-height: 0; }
   .brand { padding: 16px; font-weight: 700; letter-spacing: 0.3px; display: flex; align-items: center; gap: 8px; }
   .lock { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, var(--accent), #b28cff); display: grid; place-items: center; font-size: 12px; }

@@ -1529,3 +1529,235 @@ test("voice_unplugged_mic_mid_recording_says_so", async ({ page }) => {
   await expect(box).not.toContainText("Recording… speak now");
   await expect(box.getByRole("button", { name: "Record and play back" })).toBeEnabled();
 });
+
+// ---- Calls ------------------------------------------------------------------
+
+const tone = (page: Page) => page.evaluate(() => document.documentElement.dataset.tone ?? "");
+const callBar = (page: Page) => page.getByRole("region", { name: "Call", exact: true });
+const popup = (page: Page) => page.getByRole("dialog", { name: "Incoming call" });
+
+/** Counts frames the page queues for playback (in the page, not the worklet). */
+function countFed() {
+  (window as any).__fed = 0;
+  const post = MessagePort.prototype.postMessage;
+  MessagePort.prototype.postMessage = function (this: MessagePort, m: unknown, ...rest: any[]) {
+    if (m instanceof Int16Array) (window as any).__fed++;
+    return (post as any).call(this, m, ...rest);
+  };
+}
+
+/** Sofía calls; we answer. */
+async function inCall(page: Page, cfg: Record<string, unknown> = {}) {
+  await open(page, { first_run: false, contacts: [sofia()], ...cfg });
+  await page.getByRole("button", { name: /Sofía/ }).first().click();
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  await popup(page).getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(callBar(page)).toBeVisible();
+}
+
+test("call_button_disabled_when_offline", async ({ page }) => {
+  await withSofia(page, "offline");
+  const btn = page.getByRole("button", { name: "Call", exact: true });
+  await expect(btn).toBeDisabled();
+  await expect(btn).toHaveAttribute("title", "Sofía is offline");
+});
+
+test("call_button_says_needs_update", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia()], call_error: "Sofía needs to update YaKluu" });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await page.getByRole("button", { name: "Call", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Sofía needs to update YaKluu");
+  const btn = page.getByRole("button", { name: "Call", exact: true });
+  await expect(btn).toBeDisabled();
+  await expect(btn).toHaveAttribute("title", "Sofía needs to update YaKluu");
+});
+
+test("outgoing_call_rings_back_and_cancels", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Call", exact: true }).click();
+  await expect(callBar(page)).toContainText("Calling Sofía…");
+  await expect.poll(() => tone(page)).toBe("ringback");
+  await callBar(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await calls(page, "call_leave")).toHaveLength(1);
+  await expect.poll(() => tone(page)).toBe("");
+  await expect(page.getByRole("list")).toContainText("📞 Cancelled call");
+});
+
+test("outgoing_call_no_answer_says_so", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Call", exact: true }).click();
+  await page.evaluate(() => (window as any).__mock.endCall("no_answer", "no_answer"));
+  await expect(callBar(page)).toContainText("No answer");
+  await expect(page.getByRole("list")).toContainText("📞 No answer");
+  await expect.poll(() => tone(page)).toBe("");
+});
+
+test("outgoing_call_busy_says_so", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Call", exact: true }).click();
+  await page.evaluate(() => (window as any).__mock.endCall("busy", null));
+  await expect(callBar(page)).toContainText("Sofía is in another call");
+});
+
+test("incoming_call_popup_accept_starts_timer", async ({ page }) => {
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  const dlg = popup(page);
+  await expect(dlg).toContainText("Sofía");
+  await expect(dlg).toContainText("Incoming call");
+  await expect.poll(() => tone(page)).toBe("ring");
+  await shot(page, "call_incoming_popup");
+  await dlg.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(dlg).toBeHidden();
+  await expect.poll(() => tone(page)).toBe("");
+  await expect(callBar(page).getByRole("timer")).toHaveText(/^0:0\d$/);
+  await shot(page, "call_bar");
+});
+
+test("incoming_call_escape_does_not_decline", async ({ page }) => {
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  await expect(popup(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(10, 10);
+  await expect(popup(page)).toBeVisible();
+  expect(await calls(page, "call_decline")).toHaveLength(0);
+  await popup(page).getByRole("button", { name: "Decline", exact: true }).click();
+  await expect(popup(page)).toBeHidden();
+  expect(await calls(page, "call_decline")).toHaveLength(1);
+  await expect(page.getByRole("list")).toContainText("📞 Declined call from Sofía");
+});
+
+test("incoming_call_shows_popup_even_when_audio_is_locked", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(AudioContext.prototype, "state", { get: () => "suspended" });
+    AudioContext.prototype.resume = () => Promise.reject(new DOMException("no", "NotAllowedError"));
+  });
+  await withSofia(page);
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  await expect(popup(page)).toBeVisible();
+  await expect(popup(page).getByRole("button", { name: "Accept", exact: true })).toBeEnabled();
+});
+
+test("incoming_call_shows_over_settings", async ({ page }) => {
+  await withSofia(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  await expect(popup(page)).toBeVisible();
+  await popup(page).getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(popup(page)).toBeHidden();
+});
+
+test("call_mute_deafen_leave", async ({ page }) => {
+  await inCall(page);
+  const bar = callBar(page);
+  await bar.getByRole("button", { name: "Mute", exact: true }).click();
+  await expect(bar.getByRole("button", { name: "Unmute", exact: true })).toBeVisible();
+  await bar.getByRole("button", { name: "Deafen", exact: true }).click();
+  await expect(bar.getByRole("button", { name: "Undeafen", exact: true })).toBeVisible();
+  await bar.getByRole("button", { name: "Undeafen", exact: true }).click();
+  // Muted before deafening: still muted.
+  await expect(bar.getByRole("button", { name: "Unmute", exact: true })).toBeVisible();
+  expect((await calls(page, "call_mute")).map((c: any) => c.args.on)).toEqual([true]);
+  expect((await calls(page, "call_deafen")).map((c: any) => c.args.on)).toEqual([true, false]);
+  await bar.getByRole("button", { name: "Leave", exact: true }).click();
+  await expect(bar).toBeHidden();
+  await expect(page.getByRole("list")).toContainText(/📞 Call · 1 min/);
+});
+
+test("call_shows_peer_talking_and_mute", async ({ page }) => {
+  await inCall(page);
+  await page.evaluate(() => (window as any).__mock.callEvent({ peer_talking: true, peer_muted: true, peer_deafened: true }));
+  const bar = callBar(page);
+  await expect(bar.locator(".talking")).toHaveCount(1);
+  await expect(bar.getByLabel("Sofía is muted")).toBeVisible();
+  await expect(bar.getByLabel("Sofía is deafened")).toBeVisible();
+  await page.evaluate(() => (window as any).__mock.callEvent({ peer_talking: false }));
+  await expect(bar.locator(".talking")).toHaveCount(0);
+});
+
+test("call_reconnecting_then_lost", async ({ page }) => {
+  await inCall(page);
+  await page.evaluate(() => (window as any).__mock.callEvent({ phase: "reconnecting" }));
+  await expect(callBar(page)).toContainText("Reconnecting…");
+  await page.evaluate(() => (window as any).__mock.endCall("lost", "call", 90));
+  await expect(callBar(page)).toContainText("Call lost");
+  await expect(page.getByRole("list")).toContainText("📞 Call · 2 min");
+});
+
+test("call_keeps_going_across_chats", async ({ page }) => {
+  await inCall(page, { contacts: [sofia(), pablo()] });
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await expect(callBar(page)).toBeHidden();
+  const row = page.getByRole("button", { name: /Sofía/ });
+  await expect(row.getByLabel("In a call")).toBeVisible();
+  expect(await calls(page, "call_leave")).toHaveLength(0);
+  await row.click();
+  await expect(callBar(page)).toBeVisible();
+});
+
+test("call_streams_mic_and_plays_what_comes_back", async ({ page }) => {
+  await page.addInitScript(countFed);
+  await inCall(page);
+  await expect.poll(async () => (await page.evaluate(() => (window as any).__mock.callAudioBytes)).length).toBeGreaterThan(2);
+  const sizes: number[] = await page.evaluate(() => (window as any).__mock.callAudioBytes);
+  expect(new Set(sizes)).toEqual(new Set([3840]));
+  const before = await page.evaluate(() => (window as any).__fed);
+  await page.evaluate(() => (window as any).__mock.pushCallPcm(5));
+  await expect.poll(() => page.evaluate(() => (window as any).__fed)).toBeGreaterThanOrEqual(before + 5);
+  await callBar(page).getByRole("button", { name: "Leave", exact: true }).click();
+  const n = (await page.evaluate(() => (window as any).__mock.callAudioBytes)).length;
+  await page.waitForTimeout(300);
+  expect((await page.evaluate(() => (window as any).__mock.callAudioBytes)).length).toBeLessThanOrEqual(n + 1);
+});
+
+test("call_bar_shows_mic_problem_and_keeps_the_call", async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("denied", "NotAllowedError"));
+  });
+  await inCall(page);
+  await expect(callBar(page)).toContainText("isn't allowed to use the microphone");
+  expect(await calls(page, "call_leave")).toHaveLength(0);
+});
+
+test("call_bar_explains_push_to_talk_problem", async ({ page }) => {
+  await inCall(page);
+  await page.evaluate(() => (window as any).__mock.emit("call-ptt-problem", null));
+  await expect(callBar(page)).toContainText("Push-to-talk isn't working");
+});
+
+test("call_lines_render_in_order", async ({ page }) => {
+  const t = new Date(2026, 11, 18, 21, 41).getTime();
+  const msg = (id: string, ts: number, body: string) => ({
+    id, contact: SOFIA_KEY, from_me: false, ts, body, reply_to: null, edited: false, pinned: false,
+    status: "received", reactions: [], attachments: [],
+  });
+  await open(page, {
+    first_run: false,
+    contacts: [sofia()],
+    messages: { [SOFIA_KEY]: [msg("01", t - 60_000, "before"), msg("02", t + 60_000, "after")] },
+    call_lines: {
+      [SOFIA_KEY]: [
+        { id: "c1", contact: SOFIA_KEY, ts: t, kind: "missed", secs: 0 },
+        { id: "c2", contact: SOFIA_KEY, ts: t + 120_000, kind: "call", secs: 1380 },
+      ],
+    },
+  });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const list = page.getByRole("list");
+  await expect(list).toContainText("📞 Missed call from Sofía · 9:41 PM");
+  await expect(list).toContainText("📞 Call · 23 min");
+  const text = await list.innerText();
+  const order = ["before", "Missed call", "after", "Call · 23 min"].map((s) => text.indexOf(s));
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(order.every((i) => i >= 0)).toBe(true);
+});
+
+test("missed_call_raises_unread", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()] });
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await page.evaluate((k) => (window as any).__mock.missed(k), SOFIA_KEY);
+  await expect(page.getByLabel("1 unread")).toBeVisible();
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.getByRole("list")).toContainText("📞 Missed call from Sofía");
+});

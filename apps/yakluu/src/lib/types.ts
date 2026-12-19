@@ -80,7 +80,39 @@ export type UiEvent =
   | { type: "connection"; contact: string; state: ConnState }
   | { type: "unread"; contact: string; count: number }
   | { type: "devices" }
-  | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number };
+  | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number }
+  | { type: "call"; call: CallView }
+  | { type: "call_line"; line: CallLineView }
+  | { type: "call_ended"; contact: string; outcome: CallOutcome };
+
+export type CallPhase = "idle" | "outgoing" | "incoming" | "active" | "reconnecting";
+
+/** The one call (or none), as the core sees it. */
+export interface CallView {
+  phase: CallPhase;
+  peer: string | null;
+  /** When it was answered (ms since 1970). */
+  started_at: number | null;
+  muted: boolean;
+  deafened: boolean;
+  peer_muted: boolean;
+  peer_deafened: boolean;
+  peer_talking: boolean;
+  path: "direct" | "relay";
+}
+
+export type CallOutcome = "completed" | "lost" | "missed" | "refused" | "no_answer" | "declined" | "cancelled" | "busy";
+
+export type CallLineKind = "call" | "missed" | "refused" | "no_answer" | "declined" | "cancelled";
+
+/** A call's line in a chat (kept on this computer only). */
+export interface CallLineView {
+  id: string;
+  contact: string;
+  ts: number;
+  kind: CallLineKind;
+  secs: number;
+}
 
 /** A pairing offer for a phone: the code in the QR, valid until `expires_at` (Unix ms). */
 export interface PairOffer {

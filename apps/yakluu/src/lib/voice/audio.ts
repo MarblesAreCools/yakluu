@@ -13,11 +13,18 @@ export const CAPTURE = {
   channelCount: 1,
 };
 
-export interface VoiceIo {
-  /** The chosen microphone wasn't there, so the default one is used. */
-  micMissing: boolean;
+/** Sound out only. */
+export interface VoiceOut {
   /** The chosen speaker wasn't there, so the default one is used. */
   speakerMissing: boolean;
+  /** Queues live call audio without waiting; at most 300 ms stays queued. */
+  feed(pcm: Int16Array): void;
+  close(): void;
+}
+
+export interface VoiceIo extends VoiceOut {
+  /** The chosen microphone wasn't there, so the default one is used. */
+  micMissing: boolean;
   onLevel(cb: (level: number) => void): void;
   /** Each 20 ms frame of the mic; returns a function that stops listening. */
   onFrame(cb: (f: Int16Array) => void): () => void;
@@ -25,7 +32,6 @@ export interface VoiceIo {
   onLost(cb: (reason: "disconnected" | "closed") => void): void;
   /** Plays a clip; resolves once it has finished. */
   play(pcm: Int16Array): Promise<void>;
-  close(): void;
 }
 
 export const canPickSpeaker = typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
@@ -53,29 +59,56 @@ async function getMic(mic: string | null): Promise<{ stream: MediaStream; missin
   return { stream, missing: !!mic };
 }
 
+/** Picks the speaker, loads the worklets and connects the playback node. */
+async function output(ctx: AudioContext, speaker: string | null) {
+  let speakerMissing = false;
+  if (speaker && canPickSpeaker) {
+    try {
+      await (ctx as any).setSinkId(speaker);
+    } catch {
+      speakerMissing = true;
+    }
+  }
+  await ctx.audioWorklet.addModule(workletUrl);
+  const playback = new AudioWorkletNode(ctx, "yk-playback", { numberOfInputs: 0, outputChannelCount: [2] });
+  playback.connect(ctx.destination);
+  return { playback, speakerMissing };
+}
+
+async function running(ctx: AudioContext) {
+  if (ctx.state === "suspended") await ctx.resume();
+  if (ctx.state !== "running") throw new Error("The computer didn't start the sound system. Close Settings and try again.");
+}
+
+/** Sound out with no microphone: a call keeps playing when the mic can't start. */
+export async function openSpeaker(speaker: string | null): Promise<VoiceOut> {
+  const ctx = new AudioContext({ sampleRate: RATE });
+  try {
+    const { playback, speakerMissing } = await output(ctx, speaker);
+    await running(ctx);
+    return {
+      speakerMissing,
+      feed: (pcm) => playback.port.postMessage(pcm),
+      close: () => void ctx.close(),
+    };
+  } catch (err) {
+    void ctx.close();
+    throw err;
+  }
+}
+
 export async function openVoice(opts: { mic: string | null; speaker: string | null }): Promise<VoiceIo> {
   const { stream, missing } = await getMic(opts.mic);
   const ctx = new AudioContext({ sampleRate: RATE });
   try {
-    let speakerMissing = false;
-    if (opts.speaker && canPickSpeaker) {
-      try {
-        await (ctx as any).setSinkId(opts.speaker);
-      } catch {
-        speakerMissing = true;
-      }
-    }
-    await ctx.audioWorklet.addModule(workletUrl);
+    const { playback, speakerMissing } = await output(ctx, opts.speaker);
     const capture = new AudioWorkletNode(ctx, "yk-capture", { numberOfOutputs: 1 });
     ctx.createMediaStreamSource(stream).connect(capture);
     // A silent path to the speakers, so every engine keeps pulling the capture node.
     const mute = ctx.createGain();
     mute.gain.value = 0;
     capture.connect(mute).connect(ctx.destination);
-    const playback = new AudioWorkletNode(ctx, "yk-playback", { numberOfInputs: 0, outputChannelCount: [2] });
-    playback.connect(ctx.destination);
-    if (ctx.state === "suspended") await ctx.resume();
-    if (ctx.state !== "running") throw new Error("The computer didn't start the sound system. Close Settings and try again.");
+    await running(ctx);
 
     const levels: ((l: number) => void)[] = [];
     const frames = new Set<(f: Int16Array) => void>();
@@ -105,9 +138,10 @@ export async function openVoice(opts: { mic: string | null; speaker: string | nu
         else lost.push(cb);
       },
       play(pcm) {
-        for (let i = 0; i < pcm.length; i += FRAME) playback.port.postMessage(pcm.slice(i, i + FRAME));
+        for (let i = 0; i < pcm.length; i += FRAME) playback.port.postMessage({ clip: pcm.slice(i, i + FRAME) });
         return new Promise((r) => setTimeout(r, (pcm.length / RATE) * 1000 + 150));
       },
+      feed: (pcm) => playback.port.postMessage(pcm),
       close() {
         for (const t of stream.getTracks()) t.stop();
         capture.port.onmessage = null;

@@ -58,6 +58,30 @@
   let ptt = cfg.ptt ?? "listening";
   let voiceSettings = cfg.voice ?? { mode: "open", ptt_key: null, mic: null, speaker: null };
   const media = {};
+  // Calls: the one call, its playback channel, and each chat's call lines.
+  const IDLE_CALL = {
+    phase: "idle", peer: null, started_at: null, muted: false, deafened: false,
+    peer_muted: false, peer_deafened: false, peer_talking: false, path: "direct",
+  };
+  let call = { ...IDLE_CALL, ...(cfg.call || {}) };
+  let mutedBeforeDeafen = false;
+  let listenChannel = null;
+  let pcmIndex = 0;
+  const callLines = structuredClone(cfg.call_lines || {});
+  const emitCall = () => emit("ui-event", { type: "call", call: structuredClone(call) });
+  const addLine = (contact, kind, secs = 0) => {
+    const line = { id: hexId(), contact, ts: Date.now(), kind, secs };
+    (callLines[contact] ||= []).push(line);
+    emit("ui-event", { type: "call_line", line });
+  };
+  /** The call is over: idle, its line, and how it ended. */
+  const endCall = (outcome, kind, secs = 0) => {
+    const peer = call.peer;
+    call = { ...IDLE_CALL };
+    emitCall();
+    emit("ui-event", { type: "call_ended", contact: peer, outcome });
+    if (kind) addLine(peer, kind, secs);
+  };
   for (const [k, b64] of Object.entries(cfg.media || {})) media[k] = atob(b64);
   const kindOf = (mime) =>
     ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(mime) ? "image"
@@ -170,6 +194,53 @@
     open_privacy: () => null,
     ptt_start: () => ptt,
     ptt_stop: () => null,
+    call_start: ({ contact }) => {
+      if (cfg.call_error) throw cfg.call_error;
+      if (call.phase !== "idle") throw "You're already in a call.";
+      call = { ...IDLE_CALL, phase: "outgoing", peer: contact };
+      emitCall();
+      return null;
+    },
+    call_accept: () => {
+      call.phase = "active";
+      call.started_at = Date.now();
+      emitCall();
+      return null;
+    },
+    call_decline: () => {
+      if (call.phase === "incoming") endCall("refused", "refused");
+      return null;
+    },
+    call_leave: () => {
+      if (call.phase === "outgoing") endCall("cancelled", "cancelled");
+      else if (call.phase === "incoming") endCall("refused", "refused");
+      else if (call.phase !== "idle") endCall("completed", "call", Math.max(1, Math.round((Date.now() - call.started_at) / 1000)));
+      return null;
+    },
+    call_mute: ({ on }) => {
+      call.muted = on;
+      emitCall();
+      return null;
+    },
+    call_deafen: ({ on }) => {
+      if (on) {
+        mutedBeforeDeafen = call.muted;
+        call.muted = true;
+      } else call.muted = mutedBeforeDeafen;
+      call.deafened = on;
+      emitCall();
+      return null;
+    },
+    call_state: () => structuredClone(call),
+    call_audio: (bytes) => {
+      window.__mock.callAudioBytes.push(bytes.byteLength);
+      return null;
+    },
+    call_listen: ({ channel }) => {
+      listenChannel = channel.id;
+      return null;
+    },
+    call_lines: ({ contact }) => structuredClone(callLines[contact] || []),
     get_keep_awake: () => keepAwake,
     set_keep_awake: ({ on }) => {
       keepAwake = on;
@@ -289,6 +360,33 @@
     /** What ptt_start answers next: "listening", "needs_permission" or "unsupported". */
     setPtt(status) {
       ptt = status;
+    },
+    /** Byte length of each batch of mic audio sent to the call. */
+    callAudioBytes: [],
+    /** Changes the call as the core would, and tells the page. */
+    callEvent(patch) {
+      Object.assign(call, patch);
+      emitCall();
+    },
+    /** `from` calls this computer. */
+    ring(from) {
+      call = { ...IDLE_CALL, phase: "incoming", peer: from };
+      emitCall();
+    },
+    /** The call ends without anyone here pressing anything. */
+    endCall(outcome, kind, secs) {
+      endCall(outcome, kind, secs);
+    },
+    /** A missed call from `from`: its line and an unread. */
+    missed(from) {
+      call = { ...IDLE_CALL, phase: "incoming", peer: from };
+      endCall("missed", "missed");
+      if (viewing !== from) setUnread(from, (unread[from] ?? 0) + 1);
+    },
+    /** Sends `n` frames of what the other person said to the page. */
+    pushCallPcm(n) {
+      for (let i = 0; i < n; i++)
+        callbacks[listenChannel]?.({ message: new Int16Array(960).fill(1000).buffer, index: pcmIndex++ });
     },
     /** The push-to-talk key went down or up. */
     pttState(down) {

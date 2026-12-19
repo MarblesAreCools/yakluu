@@ -335,6 +335,11 @@ pub enum UiEventView {
     CallLine {
         line: crate::calls::CallLineView,
     },
+    /// How a call ended, so the call bar can say why ("No answer", ...).
+    CallEnded {
+        contact: String,
+        outcome: &'static str,
+    },
 }
 
 pub fn b64(bytes: &Option<Vec<u8>>) -> Option<String> {

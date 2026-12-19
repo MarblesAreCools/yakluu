@@ -79,6 +79,24 @@ pub fn line_for(outcome: Outcome) -> Option<(CallLineKind, u32)> {
     })
 }
 
+/// Tells the page how a call ended.
+pub fn ended_event(peer: [u8; 32], outcome: Outcome) -> UiEventView {
+    let outcome = match outcome {
+        Outcome::Completed { .. } => "completed",
+        Outcome::Lost { .. } => "lost",
+        Outcome::Missed => "missed",
+        Outcome::Refused => "refused",
+        Outcome::NoAnswer => "no_answer",
+        Outcome::Declined => "declined",
+        Outcome::Cancelled => "cancelled",
+        Outcome::Busy => "busy",
+    };
+    UiEventView::CallEnded {
+        contact: hex::encode(peer),
+        outcome,
+    }
+}
+
 /// While a call is ringing or on, closing the window minimizes it instead of
 /// hiding it, so the page keeps capturing and playing.
 pub fn close_minimizes(phase: Phase) -> bool {
@@ -124,6 +142,7 @@ pub fn handle(core: &AppCore, ev: &CallEvent, last: &mut Phase) -> Vec<Effect> {
             }
         }
         CallEvent::Ended { peer, outcome } => {
+            core.publish(ended_event(*peer, *outcome));
             if let (Some((kind, secs)), Ok(r)) = (line_for(*outcome), core.running()) {
                 let line = CallLine {
                     id: rand::random(),
@@ -292,6 +311,27 @@ mod tests {
         assert_eq!(line_for(Outcome::Declined), Some((K::Declined, 0)));
         assert_eq!(line_for(Outcome::Cancelled), Some((K::Cancelled, 0)));
         assert_eq!(line_for(Outcome::Busy), None);
+    }
+
+    #[test]
+    fn call_ended_json_names_the_outcome() {
+        let names = [
+            (Outcome::Completed { secs: 3 }, "completed"),
+            (Outcome::Lost { secs: 3 }, "lost"),
+            (Outcome::Missed, "missed"),
+            (Outcome::Refused, "refused"),
+            (Outcome::NoAnswer, "no_answer"),
+            (Outcome::Declined, "declined"),
+            (Outcome::Cancelled, "cancelled"),
+            (Outcome::Busy, "busy"),
+        ];
+        for (o, name) in names {
+            let ev = ended_event([7; 32], o);
+            assert_eq!(
+                serde_json::to_value(&ev).unwrap(),
+                serde_json::json!({"type": "call_ended", "contact": hex::encode([7u8; 32]), "outcome": name})
+            );
+        }
     }
 
     #[test]

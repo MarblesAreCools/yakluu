@@ -1,7 +1,8 @@
 // Typed wrappers around the Rust commands. Errors arrive as plain strings.
+import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent, VoiceSettings } from "./types";
 
 const invoke = <T>(cmd: string, args?: InvokeArgs) => transport.invoke<T>(cmd, args);
 
@@ -68,6 +69,26 @@ export const api = {
   pttStart: (key: string) => invoke<"listening" | "needs_permission" | "unsupported">("ptt_start", { key }),
   pttStop: () => invoke<null>("ptt_stop"),
   onPttState: (cb: (down: boolean) => void) => listen<{ down: boolean }>("ptt-state", (e) => cb(e.payload.down)),
+  // Calls (desktop only, except the lines).
+  callStart: (contact: string) => invoke<null>("call_start", { contact }),
+  callAccept: () => invoke<null>("call_accept"),
+  callDecline: () => invoke<null>("call_decline"),
+  callLeave: () => invoke<null>("call_leave"),
+  callMute: (on: boolean) => invoke<null>("call_mute", { on }),
+  callDeafen: (on: boolean) => invoke<null>("call_deafen", { on }),
+  callState: () => invoke<CallView>("call_state"),
+  /** Whole 20 ms frames of the mic, as 16-bit little-endian samples. */
+  callAudio: (bytes: Uint8Array) => invoke<null>("call_audio", bytes),
+  /** What the other person says, one 20 ms frame at a time, until the next callListen. */
+  callListen: async (cb: (pcm: Int16Array) => void) => {
+    const channel = new Channel<ArrayBuffer>();
+    channel.onmessage = (buf) => cb(new Int16Array(buf));
+    await invoke<null>("call_listen", { channel });
+    return channel;
+  },
+  callLines: (contact: string) => invoke<CallLineView[]>("call_lines", { contact }),
+  /** The push-to-talk key couldn't be watched during a call, so the mic stays off. */
+  onCallPttProblem: (cb: () => void) => listen("call-ptt-problem", () => cb()),
   // Phones (desktop only).
   pairStart: () => invoke<PairOffer>("pair_start"),
   pairCancel: () => invoke<null>("pair_cancel"),

@@ -413,3 +413,20 @@ test("phone_has_no_voice_section", async ({ page }) => {
   await expect(dlg).toBeVisible();
   await expect(dlg.getByRole("group", { name: "Voice" })).toHaveCount(0);
 });
+
+test("phone_shows_call_lines_no_call_button", async ({ page }) => {
+  const h = history(SOFIA_KEY, 2);
+  await open(page, {
+    cfg: {
+      contacts: [contact(SOFIA_KEY, "Sofía")],
+      messages: { [SOFIA_KEY]: h },
+      call_lines: { [SOFIA_KEY]: [{ id: "c1", contact: SOFIA_KEY, ts: h[1].ts + 1000, kind: "missed", secs: 0 }] },
+    },
+  });
+  await expect(page.getByRole("list")).toContainText("📞 Missed call from Sofía");
+  await expect(page.getByRole("button", { name: "Call", exact: true })).toHaveCount(0);
+  // Rings are for computers: a call event changes nothing here.
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("dialog", { name: "Incoming call" })).toHaveCount(0);
+});

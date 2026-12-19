@@ -1,5 +1,6 @@
 // App-wide state, kept in sync with the backend through `ui-event`.
 import { api, errText, PAGE, RETAIN } from "./api";
+import { calls } from "./calls.svelte";
 import { isWeb } from "./transport";
 import type { ContactView, DeviceView, Me, MessageView, RemoteState, UiEvent } from "./types";
 
@@ -65,7 +66,8 @@ class AppState {
       if (!s.startup_error) {
         await api.onUiEvent((ev) => this.onEvent(ev));
         // A few contacts at most: load each chat's latest page for previews and order.
-        await Promise.all(s.contacts.map((c) => this.loadHistory(c.key)));
+        await Promise.all(s.contacts.flatMap((c) => [this.loadHistory(c.key), calls.loadLines(c.key)]));
+        await calls.init();
         // Tapping a phone notification opens its chat.
         const linked = isWeb ? new URLSearchParams(location.search).get("chat") : null;
         if (linked && this.contact(linked)) await this.select(linked);
@@ -210,6 +212,7 @@ class AppState {
   }
 
   onEvent(ev: UiEvent) {
+    if (calls.onEvent(ev, (key) => this.contact(key)?.name ?? "They")) return;
     switch (ev.type) {
       case "message":
         this.upsert(ev.message);
@@ -283,6 +286,7 @@ class AppState {
   addContact(c: ContactView) {
     if (!this.contact(c.key)) this.contacts.push(c);
     this.messages[c.key] ??= [];
+    calls.lines[c.key] ??= [];
     this.history[c.key] ??= Promise.resolve();
   }
 

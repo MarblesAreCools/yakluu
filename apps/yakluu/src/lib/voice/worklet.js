@@ -1,8 +1,12 @@
-// Audio worklets for Settings → Voice (and, later, calls).
+// Audio worklets for Settings → Voice and calls.
 // yk-capture: cuts the mic into 20 ms frames (960 samples at 48 kHz) of
 // 16-bit PCM and posts each one with its loudness.
 // yk-playback: plays queued 16-bit frames; silence when there are none.
+// A clip ({ clip: Int16Array }) is always played whole. Live call audio (a bare
+// Int16Array) keeps at most 300 ms queued: beyond that the oldest is dropped,
+// so a stall never turns into a growing delay.
 const FRAME = 960;
+const LIVE_MAX = 14400;
 
 class Capture extends AudioWorkletProcessor {
   constructor() {
@@ -35,7 +39,17 @@ class Playback extends AudioWorkletProcessor {
     super();
     this.queue = [];
     this.pos = 0;
-    this.port.onmessage = (e) => this.queue.push(e.data);
+    this.queued = 0;
+    this.port.onmessage = (e) => {
+      const live = e.data instanceof Int16Array;
+      const pcm = live ? e.data : e.data.clip;
+      this.queue.push(pcm);
+      this.queued += pcm.length;
+      while (live && this.queued > LIVE_MAX && this.queue.length > 1) {
+        this.queued -= this.queue.shift().length - this.pos;
+        this.pos = 0;
+      }
+    };
   }
   process(_inputs, outputs) {
     const out = outputs[0][0];
@@ -46,6 +60,7 @@ class Playback extends AudioWorkletProcessor {
         continue;
       }
       out[i] = cur[this.pos++] / 0x8000;
+      this.queued--;
       if (this.pos >= cur.length) {
         this.queue.shift();
         this.pos = 0;

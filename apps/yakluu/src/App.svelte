@@ -4,10 +4,12 @@
   import { api } from "./lib/api";
   import { isWeb } from "./lib/transport";
   import { app } from "./lib/app.svelte";
+  import { calls } from "./lib/calls.svelte";
   import { d } from "./lib/motion.svelte";
   import AddContact from "./lib/components/AddContact.svelte";
   import Chat from "./lib/components/Chat.svelte";
   import HowItWorks from "./lib/components/HowItWorks.svelte";
+  import IncomingCall from "./lib/components/IncomingCall.svelte";
   import Settings from "./lib/components/Settings.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import StartupError from "./lib/components/StartupError.svelte";
@@ -78,6 +80,9 @@
   {#if app.modal === "add"}<AddContact />
   {:else if app.modal === "settings"}<Settings />
   {:else if app.modal === "how"}<HowItWorks />{/if}
+  {#if calls.call.phase === "incoming" && calls.call.peer && app.contact(calls.call.peer)}
+    <IncomingCall contact={app.contact(calls.call.peer)!} />
+  {/if}
 {/if}
 
 <style>
