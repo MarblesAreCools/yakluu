@@ -42,6 +42,17 @@ pub enum Control {
         muted: bool,
         deafened: bool,
     },
+    /// We started (`codec` set) or stopped (`None`) sending this kind of video.
+    Video {
+        call: CallId,
+        kind: crate::video::VideoKind,
+        codec: Option<String>,
+    },
+    /// Please send a keyframe of this kind: frames were lost.
+    Keyframe {
+        call: CallId,
+        kind: crate::video::VideoKind,
+    },
 }
 
 /// Writes one frame: a u16 big-endian length, then the JSON.

@@ -4,6 +4,7 @@ mod audio;
 pub mod engine;
 pub mod jitter;
 pub mod proto;
+pub mod video;
 
 pub use engine::*;
 pub use proto::*;
