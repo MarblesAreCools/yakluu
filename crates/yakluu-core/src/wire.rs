@@ -10,6 +10,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 1 << 20;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // Frames are short-lived; boxing buys nothing.
 pub enum Frame {
     Hello { version: u32 },
     Event(Event),
