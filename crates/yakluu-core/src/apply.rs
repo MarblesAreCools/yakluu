@@ -2,8 +2,8 @@
 
 use crate::avatar::validate_avatar;
 use crate::model::{
-    clean_file_name, new_id, now_ms, Attachment, Event, EventBody, Key, Message, MessageStatus,
-    MsgId, Profile, Snapshot, MAX_ATTACHMENTS, MAX_FILE, MAX_THUMB,
+    clean_file_name, new_id, now_ms, Attachment, Event, EventBody, Key, LinkPreview, Message,
+    MessageStatus, MsgId, Profile, Snapshot, MAX_ATTACHMENTS, MAX_FILE, MAX_THUMB,
 };
 use crate::store::{Store, StoreError};
 
@@ -98,6 +98,13 @@ fn check_attachments(store: &Store, atts: &[Attachment]) -> Result<Vec<Attachmen
     Ok(out)
 }
 
+fn check_preview(p: &Option<LinkPreview>) -> Result<(), ApplyError> {
+    match p {
+        Some(p) if !p.valid() => Err(ApplyError::Invalid),
+        _ => Ok(()),
+    }
+}
+
 fn check_emoji(emoji: &str) -> Result<(), ApplyError> {
     if emoji.is_empty() || emoji.len() > MAX_EMOJI {
         return Err(ApplyError::Invalid);
@@ -135,7 +142,7 @@ pub fn local_send(
     reply_to: Option<MsgId>,
     attachments: Vec<Attachment>,
 ) -> Result<Message, ApplyError> {
-    local_send_trimmed(store, contact, body, reply_to, attachments).map(|(m, _)| m)
+    local_send_trimmed(store, contact, body, reply_to, attachments, None).map(|(m, _)| m)
 }
 
 /// `local_send`, also giving the old messages it dropped to stay within the limit
@@ -146,6 +153,7 @@ pub fn local_send_trimmed(
     body: &str,
     reply_to: Option<MsgId>,
     attachments: Vec<Attachment>,
+    preview: Option<LinkPreview>,
 ) -> Result<(Message, Vec<MsgId>), ApplyError> {
     check_body(body)?;
     if body.trim().is_empty() && attachments.is_empty() {
@@ -169,6 +177,7 @@ pub fn local_send_trimmed(
         status: MessageStatus::Waiting,
         reactions: vec![],
         attachments,
+        preview: preview.and_then(LinkPreview::trimmed),
     };
     store.atomically(|| {
         store.upsert_message(&m)?;
@@ -182,6 +191,7 @@ pub fn local_send_trimmed(
                     body: m.body.clone(),
                     reply_to,
                     attachments: m.attachments.clone(),
+                    preview: m.preview.clone(),
                 },
             },
         )?;
@@ -279,6 +289,7 @@ fn local_pin_inner(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, A
         body: m.body.clone(),
         reply_to: m.reply_to,
         attachments: m.attachments.clone(),
+        preview: m.preview.clone(),
     });
     queue(
         store,
@@ -376,8 +387,10 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
             body,
             reply_to,
             attachments,
+            preview,
         } => {
             check_body(body)?;
+            check_preview(preview)?;
             if store.message(id)?.is_some() {
                 return Ok(out);
             }
@@ -397,6 +410,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                 status: MessageStatus::Received,
                 reactions: vec![],
                 attachments,
+                preview: preview.clone(),
             })?;
             out.inserted.push(*id);
             out.changed.push(*id);
@@ -459,6 +473,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                     gone_for_good,
                 ) {
                     check_body(&snap.body)?;
+                    check_preview(&snap.preview)?;
                     let attachments = check_attachments(store, &snap.attachments)?;
                     store.upsert_message(&Message {
                         id: *id,
@@ -475,6 +490,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                         status: MessageStatus::Received,
                         reactions: vec![],
                         attachments,
+                        preview: snap.preview.clone(),
                     })?;
                     out.changed.push(*id);
                 }
@@ -543,6 +559,7 @@ mod tests {
                 body: body.into(),
                 reply_to: None,
                 attachments: vec![],
+                preview: None,
             },
         }
     }
@@ -739,6 +756,7 @@ mod tests {
             body: "keep me".into(),
             reply_to: None,
             attachments: vec![],
+            preview: None,
         };
         let r = apply_remote(
             &s,
@@ -850,6 +868,7 @@ mod tests {
                     body: "oops".into(),
                     reply_to: None,
                     attachments: vec![],
+                    preview: None,
                 }),
             },
         );
@@ -976,6 +995,7 @@ mod tests {
                     body: "I owe you $500".into(),
                     reply_to: None,
                     attachments: vec![],
+                    preview: None,
                 }),
             },
         );
@@ -1000,6 +1020,7 @@ mod tests {
                     body: "remember this".into(),
                     reply_to: None,
                     attachments: vec![],
+                    preview: None,
                 }),
             },
         );
@@ -1022,6 +1043,7 @@ mod tests {
                     body: format!("spam {i}"),
                     reply_to: None,
                     attachments: vec![],
+                    preview: None,
                 },
             };
             apply_remote(&s, &ME_PEER, &e).unwrap();
@@ -1108,6 +1130,7 @@ mod tests {
                 body: body.into(),
                 reply_to: None,
                 attachments: atts,
+                preview: None,
             },
         }
     }
@@ -1238,6 +1261,7 @@ mod tests {
                     body: "".into(),
                     reply_to: None,
                     attachments: vec![att(4, 10)],
+                    preview: None,
                 }),
             },
         );
@@ -1293,5 +1317,176 @@ mod tests {
         assert_eq!(preview(&file), "📎 plan.pdf");
         let captioned = local_send(&s, &ME_PEER, "look!", None, vec![att(5, 1)]).unwrap();
         assert_eq!(preview(&captioned), "look!");
+    }
+
+    // ---- Link previews ------------------------------------------------------
+
+    const JPEG: [u8; 4] = [0xFF, 0xD8, 0xFF, 0xE0];
+
+    fn card() -> LinkPreview {
+        LinkPreview {
+            url: "https://example.com/a".into(),
+            title: "A page".into(),
+            description: "About it".into(),
+            site: "Example".into(),
+            image: Some(JPEG.to_vec()),
+            width: Some(10),
+            height: Some(5),
+        }
+    }
+
+    fn remote_preview(ts: i64, p: LinkPreview) -> Event {
+        let id = new_id(ts);
+        Event {
+            id,
+            ts,
+            body: EventBody::Msg {
+                id,
+                body: "see https://example.com/a".into(),
+                reply_to: None,
+                attachments: vec![],
+                preview: Some(p),
+            },
+        }
+    }
+
+    #[test]
+    fn remote_msg_keeps_its_preview() {
+        let s = store();
+        let e = remote_preview(10, card());
+        apply_remote(&s, &ME_PEER, &e).unwrap();
+        let m = s.message(&e.id).unwrap().unwrap();
+        assert_eq!(m.preview, Some(card()));
+    }
+
+    #[test]
+    fn remote_preview_with_long_title_is_refused() {
+        let s = store();
+        let p = LinkPreview {
+            title: "x".repeat(MAX_PREVIEW_TITLE + 1),
+            ..card()
+        };
+        assert_eq!(
+            apply_remote(&s, &ME_PEER, &remote_preview(10, p)),
+            Err(ApplyError::Invalid)
+        );
+        let p = LinkPreview {
+            description: "x".repeat(MAX_PREVIEW_DESC + 1),
+            ..card()
+        };
+        assert_eq!(
+            apply_remote(&s, &ME_PEER, &remote_preview(11, p)),
+            Err(ApplyError::Invalid)
+        );
+        let p = LinkPreview {
+            site: "x".repeat(MAX_PREVIEW_SITE + 1),
+            ..card()
+        };
+        assert_eq!(
+            apply_remote(&s, &ME_PEER, &remote_preview(12, p)),
+            Err(ApplyError::Invalid)
+        );
+    }
+
+    #[test]
+    fn remote_preview_with_non_image_is_refused() {
+        let s = store();
+        for (i, image) in [b"<svg/>".to_vec(), {
+            let mut big = JPEG.to_vec();
+            big.resize(MAX_THUMB + 1, 0);
+            big
+        }]
+        .into_iter()
+        .enumerate()
+        {
+            let p = LinkPreview {
+                image: Some(image),
+                ..card()
+            };
+            assert_eq!(
+                apply_remote(&s, &ME_PEER, &remote_preview(10 + i as i64, p)),
+                Err(ApplyError::Invalid),
+                "case {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_preview_with_file_url_is_refused() {
+        let s = store();
+        for (i, url) in [
+            "file:///etc/passwd".to_string(),
+            "javascript:alert(1)".into(),
+            format!("https://e.com/{}", "a".repeat(MAX_PREVIEW_URL)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let p = LinkPreview { url, ..card() };
+            assert_eq!(
+                apply_remote(&s, &ME_PEER, &remote_preview(10 + i as i64, p)),
+                Err(ApplyError::Invalid),
+                "case {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn old_msg_without_preview_still_parses() {
+        let json = r#"{"Msg":{"id":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16],"body":"hi","reply_to":null}}"#;
+        let body: EventBody = serde_json::from_str(json).unwrap();
+        let EventBody::Msg { preview, .. } = body else {
+            panic!("expected a message")
+        };
+        assert_eq!(preview, None);
+    }
+
+    #[test]
+    fn local_send_keeps_preview() {
+        let s = store();
+        let (m, _) =
+            local_send_trimmed(&s, &ME_PEER, "see it", None, vec![], Some(card())).unwrap();
+        assert_eq!(m.preview, Some(card()));
+        let pending = s.pending(&ME_PEER).unwrap();
+        let EventBody::Msg { preview, .. } = &pending.last().unwrap().body else {
+            panic!("expected the message")
+        };
+        assert_eq!(preview, &Some(card()));
+    }
+
+    #[test]
+    fn local_send_trims_long_preview_text() {
+        let s = store();
+        let p = LinkPreview {
+            title: "t".repeat(MAX_PREVIEW_TITLE + 50),
+            image: Some(b"not an image".to_vec()),
+            ..card()
+        };
+        let (m, _) = local_send_trimmed(&s, &ME_PEER, "x", None, vec![], Some(p)).unwrap();
+        let got = m.preview.unwrap();
+        assert_eq!(got.title.chars().count(), MAX_PREVIEW_TITLE);
+        assert_eq!(got.image, None);
+        let bad = LinkPreview {
+            url: "ftp://x".into(),
+            ..card()
+        };
+        let (m, _) = local_send_trimmed(&s, &ME_PEER, "y", None, vec![], Some(bad)).unwrap();
+        assert_eq!(m.preview, None);
+    }
+
+    #[test]
+    fn pin_snapshot_carries_preview() {
+        let s = store();
+        let (m, _) = local_send_trimmed(&s, &ME_PEER, "see", None, vec![], Some(card())).unwrap();
+        local_pin(&s, &m.id, true).unwrap();
+        let pending = s.pending(&ME_PEER).unwrap();
+        let EventBody::Pin {
+            snapshot: Some(snap),
+            ..
+        } = &pending.last().unwrap().body
+        else {
+            panic!("expected a pin with a snapshot")
+        };
+        assert_eq!(snap.preview, Some(card()));
     }
 }

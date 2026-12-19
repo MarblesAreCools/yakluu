@@ -63,6 +63,81 @@ pub type AttId = [u8; 16];
 pub const MAX_ATTACHMENTS: usize = 10;
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 pub const MAX_THUMB: usize = 32 * 1024;
+
+/// Most bytes in a link preview's address.
+pub const MAX_PREVIEW_URL: usize = 2048;
+/// Most characters in a link preview's title, description and site name.
+pub const MAX_PREVIEW_TITLE: usize = 300;
+pub const MAX_PREVIEW_DESC: usize = 1000;
+pub const MAX_PREVIEW_SITE: usize = 100;
+
+/// The card under a message with a link, made by the sender's computer (the
+/// receiver never opens the link).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LinkPreview {
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub site: String,
+    /// A small JPEG, PNG or WebP (at most `MAX_THUMB` bytes).
+    #[serde(with = "b64", default)]
+    pub image: Option<Vec<u8>>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+/// True for the picture formats a preview may carry.
+pub fn is_preview_image(b: &[u8]) -> bool {
+    b.starts_with(&[0xFF, 0xD8, 0xFF])
+        || b.starts_with(&[0x89, b'P', b'N', b'G'])
+        || (b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP")
+}
+
+fn web_url(url: &str) -> bool {
+    let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && url.len() <= MAX_PREVIEW_URL
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+impl LinkPreview {
+    /// True if it keeps within every limit.
+    pub fn valid(&self) -> bool {
+        web_url(&self.url)
+            && self.title.chars().count() <= MAX_PREVIEW_TITLE
+            && self.description.chars().count() <= MAX_PREVIEW_DESC
+            && self.site.chars().count() <= MAX_PREVIEW_SITE
+            && self
+                .image
+                .as_ref()
+                .is_none_or(|i| i.len() <= MAX_THUMB && is_preview_image(i))
+    }
+
+    /// Cut down to the limits (for one of mine), or `None` if the address is unusable.
+    pub fn trimmed(self) -> Option<LinkPreview> {
+        if !web_url(&self.url) {
+            return None;
+        }
+        let cut = |s: String, n: usize| s.chars().take(n).collect::<String>();
+        let image = self
+            .image
+            .filter(|i| i.len() <= MAX_THUMB && is_preview_image(i));
+        Some(LinkPreview {
+            title: cut(self.title, MAX_PREVIEW_TITLE),
+            description: cut(self.description, MAX_PREVIEW_DESC),
+            site: cut(self.site, MAX_PREVIEW_SITE),
+            width: image.as_ref().and(self.width),
+            height: image.as_ref().and(self.height),
+            image,
+            url: self.url,
+        })
+    }
+}
 pub const MAX_FILE_NAME: usize = 200;
 
 /// A file sent with a message. The bytes travel separately (`yakluu/files/1`).
@@ -170,6 +245,8 @@ pub struct Message {
     pub reactions: Vec<(String, bool)>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub preview: Option<LinkPreview>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -189,6 +266,8 @@ pub struct Snapshot {
     pub reply_to: Option<MsgId>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub preview: Option<LinkPreview>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -199,6 +278,8 @@ pub enum EventBody {
         reply_to: Option<MsgId>,
         #[serde(default)]
         attachments: Vec<Attachment>,
+        #[serde(default)]
+        preview: Option<LinkPreview>,
     },
     Edit {
         id: MsgId,

@@ -190,8 +190,8 @@ pub fn send_impl(
             }
         }
     }
-    let sent =
-        result.and_then(|()| local_send_trimmed(&r.store, &key, body, reply_to, atts).map_err(err));
+    let sent = result
+        .and_then(|()| local_send_trimmed(&r.store, &key, body, reply_to, atts, None).map_err(err));
     let (m, dropped) = match sent {
         Ok(m) => m,
         Err(e) => {

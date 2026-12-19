@@ -424,6 +424,7 @@ async fn unknown_event_is_acked_and_queue_continues() {
             body: "after".into(),
             reply_to: None,
             attachments: vec![],
+            preview: None,
         },
     };
     tx.write_all(&encode(&Frame::Event(ev)).unwrap())

@@ -189,6 +189,7 @@ mod tests {
             status: MessageStatus::Received,
             reactions: vec![],
             attachments: vec![],
+            preview: None,
         });
         assert_eq!(n.arrived(&changed), None);
     }

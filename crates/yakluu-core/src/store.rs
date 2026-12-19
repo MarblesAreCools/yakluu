@@ -691,6 +691,7 @@ mod tests {
             status: MessageStatus::Waiting,
             reactions: vec![],
             attachments: vec![],
+            preview: None,
         }
     }
 
