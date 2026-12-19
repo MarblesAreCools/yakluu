@@ -150,6 +150,22 @@ pub fn privacy_url(os: &str, kind: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
+/// Mac: whether YaKluu may record the screen, without asking. None elsewhere.
+#[tauri::command]
+pub fn screen_capture_allowed() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: takes nothing, only reads the app's permission.
+    return Some(unsafe { CGPreflightScreenCaptureAccess() });
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 #[tauri::command]
 pub fn open_privacy(kind: String) -> Result<(), String> {
     let os = std::env::consts::OS;
@@ -338,6 +354,18 @@ mod tests {
             .expect("bundle.macOS.entitlements");
         let plist = manifest_file(path);
         assert!(plist.contains("<key>com.apple.security.device.audio-input</key>\n  <true/>"));
+    }
+
+    #[test]
+    fn main_window_keeps_running_when_covered() {
+        // Sharing another window covers YaKluu's; a throttled webview would
+        // stop taking frames.
+        let conf: serde_json::Value =
+            serde_json::from_str(&manifest_file("tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["app"]["windows"][0]["backgroundThrottling"],
+            "disabled"
+        );
     }
 
     #[test]

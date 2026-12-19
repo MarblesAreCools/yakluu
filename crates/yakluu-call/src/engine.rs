@@ -20,8 +20,8 @@ use crate::proto::{
     decode_packet, encode_packet, read_control, write_control, CallId, Control, CALL_ALPN,
 };
 use crate::video::{
-    decode_header, encode_header, FrameHeader, Reorder, SendWindow, VideoKind, HEADER_LEN,
-    MAX_FRAME,
+    decode_header, encode_header, window_for, FrameHeader, Reorder, SendWindow, VideoKind,
+    HEADER_LEN, MAX_FRAME,
 };
 
 pub const RING_TIMEOUT: Duration = Duration::from_secs(30);
@@ -83,6 +83,9 @@ pub enum Sent {
     Sent,
     /// The link is behind: make a keyframe soon.
     Dropped,
+    /// Reconnecting: not sent, and not the link's fault; send a keyframe
+    /// once frames go again.
+    Paused,
     /// No call, or this kind isn't on: stop sending.
     Off,
 }
@@ -292,10 +295,20 @@ pub(crate) struct Shared {
     video_out: Mutex<Option<VideoOut>>,
     /// Test hook: the frame with this sequence number is never sent.
     drop_video_seq: Mutex<Option<u32>>,
+    /// Test hook: each frame waits this long before going on the wire.
+    video_delay: Mutex<Duration>,
 }
 
 type Playback = Arc<dyn Fn(Vec<i16>) + Send + Sync>;
 type VideoOut = Arc<dyn Fn(VideoKind, bool, u64, Vec<u8>) + Send + Sync>;
+
+/// The round trip on the connection's chosen path (zero if not known yet).
+fn rtt_of(conn: &Connection) -> Duration {
+    conn.paths()
+        .iter()
+        .find(|p| p.is_selected())
+        .map_or(Duration::ZERO, |p| p.rtt())
+}
 
 fn ix(kind: VideoKind) -> usize {
     kind.to_u8() as usize
@@ -331,10 +344,17 @@ async fn send_frame(
     conn: Connection,
     h: FrameHeader,
     data: Vec<u8>,
+    delay: Duration,
     mut cancel: oneshot::Receiver<()>,
 ) {
+    let opened = async {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        conn.open_uni().await.ok()
+    };
     let mut send = tokio::select! {
-        s = conn.open_uni() => match s { Ok(s) => s, Err(_) => return },
+        s = opened => match s { Some(s) => s, None => return },
         _ = &mut cancel => return,
     };
     let cancelled = {
@@ -389,6 +409,7 @@ impl Calls {
             vrx: Mutex::new(VideoRx::default()),
             video_out: Mutex::new(None),
             drop_video_seq: Mutex::new(None),
+            video_delay: Mutex::new(Duration::ZERO),
         });
         s.spawn(s.clone().incoming_loop(incoming));
         s.spawn(s.clone().path_loop());
@@ -479,11 +500,16 @@ impl Calls {
             };
         }
         let i = ix(kind);
-        let (Some(conn), true) = (conn, data.len() <= MAX_FRAME) else {
+        let Some(conn) = conn else {
+            vtx.win[i].break_chain();
+            return Sent::Paused;
+        };
+        if data.len() > MAX_FRAME {
             vtx.win[i].break_chain();
             return Sent::Dropped;
-        };
-        let Some(admit) = vtx.win[i].admit(key) else {
+        }
+        let window = window_for(rtt_of(&conn));
+        let Some(admit) = vtx.win[i].admit_within(key, window) else {
             return Sent::Dropped;
         };
         for t in admit.reset {
@@ -507,8 +533,9 @@ impl Calls {
             ts_us,
         };
         let s2 = s.clone();
+        let delay = *lock(&s.video_delay);
         s.spawn(async move {
-            send_frame(conn, h, data, cancelled).await;
+            send_frame(conn, h, data, delay, cancelled).await;
             let mut vtx = lock(&s2.vtx);
             if vtx.call == Some(call) {
                 vtx.win[i].done(token);
@@ -527,6 +554,12 @@ impl Calls {
     #[cfg(feature = "test-hooks")]
     pub fn drop_video_seq_for_tests(&self, seq: Option<u32>) {
         *lock(&self.s.drop_video_seq) = seq;
+    }
+
+    /// Every frame waits `d` before it goes on the wire, as on a slow uplink.
+    #[cfg(feature = "test-hooks")]
+    pub fn delay_video_for_tests(&self, d: Duration) {
+        *lock(&self.s.video_delay) = d;
     }
 
     /// Sends a stream as a broken peer might: with a screen keyframe header

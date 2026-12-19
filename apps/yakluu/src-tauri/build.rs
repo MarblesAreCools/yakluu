@@ -50,6 +50,7 @@ const COMMANDS: &[&str] = &[
     "call_audio",
     "call_listen",
     "video_set",
+    "screen_capture_allowed",
     "video_send",
     "video_listen",
     "call_lines",

@@ -171,8 +171,36 @@ async fn video_announced_again_after_reconnect() {
     let (mut a, mut b) = sharing().await;
     a.calls.cut_for_tests();
     next_event(&mut a.rx, is_phase(Phase::Reconnecting)).await;
+    // No link: frames wait, and the page shouldn't take it as a slow link.
+    assert_eq!(
+        a.calls.push_video(VideoKind::Screen, true, 0, vec![1]),
+        Sent::Paused
+    );
     // Stopped while the link was down: the peer hears once it's back.
     a.calls.set_video(VideoKind::Screen, None).unwrap();
     next_event(&mut b.rx, is_phase(Phase::Active)).await;
     next_event(&mut b.rx, view_where(|v| v.peer_screen.is_none())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_link_keeps_whole_keyframes() {
+    let (a, b) = sharing().await;
+    let mut got = watch_video(&b);
+    // Each frame takes 300 ms to get onto the wire, as on a slow uplink,
+    // while keyframes keep coming every 100 ms.
+    a.calls.delay_video_for_tests(Duration::from_millis(300));
+    let pusher = a.calls.clone();
+    tokio::spawn(async move {
+        for ts in 0..20 {
+            pusher.push_video(VideoKind::Screen, true, ts, vec![7; 1000]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    // A keyframe doesn't cancel older ones still on their way, so one gets
+    // through while they keep coming.
+    let f = tokio::time::timeout(Duration::from_millis(800), got.recv())
+        .await
+        .expect("a keyframe got through")
+        .unwrap();
+    assert!(f.1 && f.2 < 5, "{:?}", (f.1, f.2));
 }

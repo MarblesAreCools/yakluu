@@ -13,8 +13,25 @@ pub const HEADER_LEN: usize = 23;
 /// Largest payload accepted for one frame.
 pub const MAX_FRAME: usize = 4 << 20;
 const VERSION: u8 = 1;
-/// Frames of one kind allowed on the wire at once.
+/// Frames of one kind allowed on the wire at once, on a link with no delay.
 pub const WINDOW: usize = 3;
+/// The most frames in flight, however slow the round trip.
+pub const MAX_WINDOW: usize = 16;
+/// The quickest frames come (60 fps), and the longest a peer may delay an ACK.
+const FRAME_GAP: Duration = Duration::from_micros(16_667);
+const ACK_DELAY: Duration = Duration::from_millis(25);
+
+/// Frames in flight for a round trip of `rtt`: a frame stays in flight until
+/// the peer acknowledges it, so a slow round trip needs room for more.
+pub fn window_for(rtt: Duration) -> usize {
+    let per = (rtt + ACK_DELAY)
+        .as_micros()
+        .div_ceil(FRAME_GAP.as_micros()) as usize;
+    if rtt.is_zero() {
+        return WINDOW;
+    }
+    (per + 1).clamp(WINDOW, MAX_WINDOW)
+}
 /// How long a gap may wait for the missing frame.
 pub const GAP_WAIT: Duration = Duration::from_millis(100);
 /// Keyframe requests at most this often.
@@ -90,7 +107,8 @@ pub struct Admit {
 /// so is every delta after it until a keyframe: the far side couldn't decode them.
 #[derive(Default)]
 pub struct SendWindow {
-    inflight: Vec<u64>,
+    /// Token, and whether it's a keyframe.
+    inflight: Vec<(u64, bool)>,
     next_token: u64,
     seq: u32,
     broken: bool,
@@ -99,11 +117,21 @@ pub struct SendWindow {
 impl SendWindow {
     /// `None`: drop this frame (the encoder should make a keyframe soon).
     pub fn admit(&mut self, key: bool) -> Option<Admit> {
+        self.admit_within(key, WINDOW)
+    }
+
+    /// As `admit`, with room for `window` frames. A keyframe cancels older
+    /// deltas but not older keyframes, which may be the only whole ones yet.
+    pub fn admit_within(&mut self, key: bool, window: usize) -> Option<Admit> {
         let reset = if key {
             self.broken = false;
-            std::mem::take(&mut self.inflight)
+            let (keys, deltas) = std::mem::take(&mut self.inflight)
+                .into_iter()
+                .partition(|(_, k)| *k);
+            self.inflight = keys;
+            deltas.into_iter().map(|(t, _)| t).collect()
         } else {
-            if self.broken || self.inflight.len() >= WINDOW {
+            if self.broken || self.inflight.len() >= window {
                 self.broken = true;
                 return None;
             }
@@ -113,13 +141,13 @@ impl SendWindow {
         self.next_token += 1;
         let seq = self.seq;
         self.seq = self.seq.wrapping_add(1);
-        self.inflight.push(token);
+        self.inflight.push((token, key));
         Some(Admit { token, seq, reset })
     }
 
     /// The frame `token` is fully sent (or was cancelled).
     pub fn done(&mut self, token: u64) {
-        self.inflight.retain(|t| *t != token);
+        self.inflight.retain(|(t, _)| *t != token);
     }
 
     /// A frame was lost before the window saw it: deltas wait for a keyframe.
@@ -315,15 +343,29 @@ mod tests {
     }
 
     #[test]
-    fn key_resets_older_inflight() {
+    fn key_resets_older_deltas_not_keys() {
         let mut w = SendWindow::default();
         let a = w.admit(true).unwrap();
         let b = w.admit(false).unwrap();
         let k = w.admit(true).unwrap();
-        assert_eq!(k.reset, vec![a.token, b.token]);
-        assert_eq!(w.in_flight(), 1);
+        // An older keyframe still on its way may be the only whole one yet.
+        assert_eq!(k.reset, vec![b.token]);
+        assert_eq!(w.in_flight(), 2);
         w.done(a.token);
         assert_eq!(w.in_flight(), 1);
+    }
+
+    #[test]
+    fn window_grows_with_round_trip() {
+        assert_eq!(window_for(Duration::ZERO), WINDOW);
+        assert_eq!(window_for(Duration::from_millis(50)), 6);
+        assert_eq!(window_for(Duration::from_millis(400)), MAX_WINDOW);
+        let mut w = SendWindow::default();
+        assert!(w.admit_within(true, 6).is_some());
+        for _ in 0..5 {
+            assert!(w.admit_within(false, 6).is_some());
+        }
+        assert_eq!(w.admit_within(false, 6), None);
     }
 
     #[test]

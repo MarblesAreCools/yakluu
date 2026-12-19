@@ -6,6 +6,8 @@ import { Bitrate, encoderConfig, fit, pickCodec, preset, type Preset } from "./c
 
 export const SCREEN_REFUSED =
   "YaKluu isn't allowed to record the screen. In System Settings → Privacy & Security → Screen & System Audio Recording, switch YaKluu on, then quit and reopen YaKluu.";
+/** The Mac refused though screen recording is switched on for YaKluu. */
+export const SCREEN_BLOCKED = "This Mac didn't let YaKluu share the screen. Try again, or share a single window instead.";
 const CANT_ENCODE = "This computer can't send video.";
 const ENCODER_FAILED = "Video stopped: the encoder failed.";
 
@@ -13,6 +15,8 @@ const ENCODER_FAILED = "Video stopped: the encoder failed.";
 const QUICK_REFUSAL_MS = 1000;
 /** A keyframe at least this often, so a lost frame heals by itself. */
 const KEY_EVERY_MS = 2000;
+/** Keyframes asked for (by drops or the other side) at most this often. */
+const KEY_GAP_MS = 500;
 /** Frames on their way to the core before deltas are skipped. */
 const MAX_PENDING = 3;
 /** Frames waiting in the encoder before new ones are skipped. */
@@ -72,8 +76,11 @@ async function capture(kind: VideoKind, p: Preset, os: string): Promise<MediaStr
   } catch (e) {
     const name = e instanceof DOMException ? e.name : "";
     if (kind === "camera") throw new ShareError(cameraError(name, os));
-    if (name === "NotAllowedError" && os === "macos" && performance.now() - started < QUICK_REFUSAL_MS)
-      throw new ShareError(SCREEN_REFUSED);
+    if (name === "NotAllowedError" && os === "macos" && performance.now() - started < QUICK_REFUSAL_MS) {
+      // Only send them to System Settings if the setting really is off.
+      const allowed = await api.screenCaptureAllowed().catch(() => null);
+      throw new ShareError(allowed === true ? SCREEN_BLOCKED : SCREEN_REFUSED);
+    }
     // The person closed the picker.
     if (name === "NotAllowedError" || name === "AbortError") return null;
     throw new ShareError("The screen couldn't be shared.");
@@ -154,6 +161,8 @@ export async function startShare(kind: VideoKind, opts: ShareOpts): Promise<Shar
 
   let stopped = false;
   let needKey = true;
+  /** A frame went missing on its way: deltas can't be decoded until a keyframe. */
+  let broken = false;
   let lastKey = -Infinity;
   let lastFrame = -Infinity;
   let pending = 0;
@@ -177,6 +186,8 @@ export async function startShare(kind: VideoKind, opts: ShareOpts): Promise<Shar
   function send(chunk: EncodedVideoChunk) {
     if (stopped) return;
     const key = chunk.type === "key";
+    if (key) broken = false;
+    else if (broken) return;
     if (pending >= MAX_PENDING && !key) {
       result("dropped");
       return;
@@ -197,6 +208,8 @@ export async function startShare(kind: VideoKind, opts: ShareOpts): Promise<Shar
         },
         () => {
           pending--;
+          broken = true;
+          needKey = true;
         },
       );
   }
@@ -209,8 +222,13 @@ export async function startShare(kind: VideoKind, opts: ShareOpts): Promise<Shar
       opts.onEnded();
     } else if (r === "dropped") {
       // Later deltas can't be decoded on the other side until a keyframe.
+      broken = true;
       needKey = true;
       if (rate.drop(now) !== null) configure();
+    } else if (r === "paused") {
+      // Reconnecting: not the link being slow, so the bitrate stays.
+      broken = true;
+      needKey = true;
     } else if (rate.clean(now) !== null) configure();
   }
 
@@ -236,7 +254,7 @@ export async function startShare(kind: VideoKind, opts: ShareOpts): Promise<Shar
       input = new VideoFrame(scaler, { timestamp: frame.timestamp });
       frame.close();
     }
-    const keyFrame = needKey || now - lastKey >= KEY_EVERY_MS;
+    const keyFrame = (needKey && now - lastKey >= KEY_GAP_MS) || now - lastKey >= KEY_EVERY_MS;
     if (keyFrame) {
       needKey = false;
       lastKey = now;

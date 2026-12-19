@@ -1788,7 +1788,7 @@ test("missed_call_raises_unread", async ({ page }) => {
 // ---- Screen share and camera -------------------------------------------------
 
 const stage = (page: Page) => page.getByRole("region", { name: "Video", exact: true });
-type SentFrame = { kind: "screen" | "camera"; key: boolean; size: number; at: number };
+type SentFrame = { kind: "screen" | "camera"; key: boolean; size: number; ts: number; at: number };
 const sentFrames = (page: Page): Promise<SentFrame[]> => page.evaluate(() => (window as any).__mock.videoSent);
 const configs = (page: Page): Promise<VideoEncoderConfig[]> => page.evaluate(() => (window as any).__configs);
 const shareButton = (page: Page) => callBar(page).getByRole("button", { name: "Share screen", exact: true });
@@ -1797,6 +1797,20 @@ const shareButton = (page: Page) => callBar(page).getByRole("button", { name: "S
 function spyVideo() {
   const w = window as any;
   w.__configs = [];
+  // Every chunk the encoder made, in order.
+  w.__encoded = [];
+  const Encoder = VideoEncoder;
+  w.VideoEncoder = class extends Encoder {
+    constructor(init: VideoEncoderInit) {
+      super({
+        ...init,
+        output: (c, m) => {
+          w.__encoded.push({ ts: c.timestamp, key: c.type === "key" });
+          init.output(c, m);
+        },
+      });
+    }
+  };
   const configure = VideoEncoder.prototype.configure;
   VideoEncoder.prototype.configure = function (this: VideoEncoder, c: VideoEncoderConfig) {
     w.__configs.push({ ...c });
@@ -1984,4 +1998,61 @@ test("quality_setting_is_kept", async ({ page }) => {
   await popup(page).getByRole("button", { name: "Accept", exact: true }).click();
   await shareButton(page).click();
   await expect.poll(async () => (await configs(page))[0]).toMatchObject({ framerate: 30, bitrate: 2_500_000 });
+});
+
+/** The encoder hands chunks out `ms` late, as a busy hardware encoder can. */
+function slowEncoder(ms: number) {
+  const Encoder = VideoEncoder;
+  (window as any).VideoEncoder = class extends Encoder {
+    constructor(init: VideoEncoderInit) {
+      super({ ...init, output: (c, m) => void setTimeout(() => init.output(c, m), ms) });
+    }
+  };
+}
+
+test("local_drop_waits_for_keyframe", async ({ page }) => {
+  // Each send takes a while, so frames back up in the page and some are dropped there.
+  await page.addInitScript(slowEncoder, 150);
+  await sharing(page, { delay: { video_send: 60 } });
+  await page.waitForTimeout(2500);
+  const encoded: { ts: number; key: boolean }[] = await page.evaluate(() => (window as any).__encoded);
+  const sent = new Set((await sentFrames(page)).filter((f) => f.kind === "screen").map((f) => f.ts));
+  expect(encoded.length).toBeGreaterThan(sent.size);
+  // A delta only goes if the frame before it went: the other side could not decode it otherwise.
+  const broken = encoded.filter((c, i) => i > 0 && !c.key && sent.has(c.ts) && !sent.has(encoded[i - 1].ts));
+  expect(broken).toEqual([]);
+});
+
+test("drops_dont_flood_keyframes", async ({ page }) => {
+  await sharing(page);
+  await page.evaluate(() => (window as any).__mock.setVideoDrop(true));
+  const from = Date.now();
+  await page.waitForTimeout(2000);
+  const keys = (await sentFrames(page)).filter((f) => f.key && f.at >= from);
+  // At most one every 500 ms (plus the regular one every 2 s).
+  expect(keys.length).toBeLessThanOrEqual(6);
+});
+
+test("reconnecting_keeps_quality", async ({ page }) => {
+  await sharing(page);
+  await page.evaluate(() => (window as any).__mock.setVideoAnswer("paused"));
+  await page.waitForTimeout(2500);
+  expect((await configs(page)).at(-1)?.bitrate).toBe(6_000_000);
+  const n = (await sentFrames(page)).length;
+  await page.evaluate(() => (window as any).__mock.setVideoAnswer("sent"));
+  // Frames go again starting with a keyframe.
+  await expect.poll(async () => (await sentFrames(page)).slice(n).some((f) => f.key)).toBe(true);
+  await page.waitForTimeout(300);
+  const after = (await sentFrames(page)).slice(n);
+  expect(after.findIndex((f) => f.key)).toBeLessThanOrEqual(2);
+});
+
+test("screen_refusal_when_recording_is_allowed", async ({ page }) => {
+  // The setting is on, yet the Mac refused: don't send them to the setting.
+  await page.addInitScript(refuseScreen, 10);
+  await inCall(page, { os: "macos", screen_allowed: true });
+  await shareButton(page).click();
+  await expect(callBar(page).getByRole("status")).toHaveText(
+    "This Mac didn't let YaKluu share the screen. Try again, or share a single window instead.",
+  );
 });

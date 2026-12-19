@@ -70,7 +70,8 @@
   // Video: where the peer's frames go, and whether the link is dropping ours.
   let videoChannel = null;
   let videoIndex = 0;
-  let videoDrop = false;
+  /** What video_send answers while a call is on and the kind is on. */
+  let videoAnswer = "sent";
   const KINDS = ["screen", "camera"];
   let pcmIndex = 0;
   const callLines = structuredClone(cfg.call_lines || {});
@@ -258,13 +259,15 @@
     },
     video_send: (bytes) => {
       const kind = KINDS[bytes[0]];
-      window.__mock.videoSent.push({ kind, key: bytes[1] === 1, size: bytes.byteLength - 10, at: Date.now() });
+      const ts = Number(new DataView(bytes.buffer, bytes.byteOffset).getBigUint64(2, true));
+      window.__mock.videoSent.push({ kind, key: bytes[1] === 1, size: bytes.byteLength - 10, ts, at: Date.now() });
       if (call.phase !== "active" || !call[kind]) return "off";
-      if (videoDrop) return "dropped";
+      if (videoAnswer !== "sent") return videoAnswer;
       if (cfg.video_loopback && videoChannel !== null)
         callbacks[videoChannel]?.({ message: bytes.slice().buffer, index: videoIndex++ });
       return "sent";
     },
+    screen_capture_allowed: () => cfg.screen_allowed ?? false,
     video_listen: ({ channel }) => {
       videoChannel = channel.id;
       videoIndex = 0;
@@ -396,7 +399,11 @@
     videoSent: [],
     /** The link drops (or stops dropping) our video frames. */
     setVideoDrop(on) {
-      videoDrop = on;
+      videoAnswer = on ? "dropped" : "sent";
+    },
+    /** What video_send answers: "sent", "dropped" or "paused" (reconnecting). */
+    setVideoAnswer(a) {
+      videoAnswer = a;
     },
     /** Changes the call as the core would, and tells the page. */
     callEvent(patch) {

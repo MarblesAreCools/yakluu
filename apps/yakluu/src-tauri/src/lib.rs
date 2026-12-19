@@ -434,6 +434,7 @@ pub fn run() {
             calls::call_audio,
             calls::call_listen,
             calls::video_set,
+            voice::screen_capture_allowed,
             calls::video_send,
             calls::video_listen,
             calls::call_lines

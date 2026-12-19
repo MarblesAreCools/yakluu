@@ -58,6 +58,7 @@
     "allow-call-audio",
     "allow-call-listen",
     "allow-video-set",
+    "allow-screen-capture-allowed",
     "allow-video-send",
     "allow-video-listen",
     "allow-call-lines"

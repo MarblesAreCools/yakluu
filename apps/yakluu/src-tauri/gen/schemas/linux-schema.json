@@ -405,6 +405,12 @@
           "markdownDescription": "Enables the save_attachment command without any pre-configured scope."
         },
         {
+          "description": "Enables the screen_capture_allowed command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-screen-capture-allowed",
+          "markdownDescription": "Enables the screen_capture_allowed command without any pre-configured scope."
+        },
+        {
           "description": "Enables the send command without any pre-configured scope.",
           "type": "string",
           "const": "allow-send",
@@ -727,6 +733,12 @@
           "type": "string",
           "const": "deny-save-attachment",
           "markdownDescription": "Denies the save_attachment command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the screen_capture_allowed command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-screen-capture-allowed",
+          "markdownDescription": "Denies the screen_capture_allowed command without any pre-configured scope."
         },
         {
           "description": "Denies the send command without any pre-configured scope.",
