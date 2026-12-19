@@ -49,6 +49,9 @@ const COMMANDS: &[&str] = &[
     "call_state",
     "call_audio",
     "call_listen",
+    "video_set",
+    "video_send",
+    "video_listen",
     "call_lines",
 ];
 

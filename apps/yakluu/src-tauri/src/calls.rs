@@ -4,7 +4,8 @@
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::State;
-use yakluu_call::{CallError, CallEvent, CallView, Outcome, Phase};
+use yakluu_call::video::VideoKind;
+use yakluu_call::{CallError, CallEvent, CallView, Outcome, Phase, Sent};
 use yakluu_core::messenger::ConnState;
 use yakluu_core::{CallLine, CallLineKind, Key};
 use yakluu_net::PathKind;
@@ -17,6 +18,9 @@ const FRAME_BYTES: usize = yakluu_voice::FRAME_SAMPLES * 2;
 /// The most frames one `call_audio` may carry.
 const MAX_BATCH: usize = 10;
 const BAD_AUDIO: &str = "Bad audio frame.";
+const BAD_VIDEO: &str = "Bad video frame.";
+/// Bytes before a video frame's payload, to and from the page.
+const VIDEO_HEAD: usize = 10;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct CallViewDto {
@@ -29,6 +33,10 @@ pub struct CallViewDto {
     pub peer_deafened: bool,
     pub peer_talking: bool,
     pub path: PathKind,
+    pub screen: bool,
+    pub camera: bool,
+    pub peer_screen: Option<String>,
+    pub peer_camera: Option<String>,
 }
 
 pub fn dto(v: &CallView) -> CallViewDto {
@@ -42,7 +50,44 @@ pub fn dto(v: &CallView) -> CallViewDto {
         peer_deafened: v.peer_deafened,
         peer_talking: v.peer_talking,
         path: v.path,
+        screen: v.screen,
+        camera: v.camera,
+        peer_screen: v.peer_screen.clone(),
+        peer_camera: v.peer_camera.clone(),
     }
+}
+
+/// A frame from the page: `[1 kind][1 key][8 ts_us LE][payload]`.
+pub fn video_body(b: &[u8]) -> Result<(VideoKind, bool, u64, &[u8]), String> {
+    if b.len() <= VIDEO_HEAD {
+        return Err(BAD_VIDEO.into());
+    }
+    let kind = VideoKind::from_u8(b[0]).ok_or(BAD_VIDEO)?;
+    let key = match b[1] {
+        0 => false,
+        1 => true,
+        _ => return Err(BAD_VIDEO.into()),
+    };
+    let ts = u64::from_le_bytes(b[2..VIDEO_HEAD].try_into().expect("8 bytes"));
+    Ok((kind, key, ts, &b[VIDEO_HEAD..]))
+}
+
+/// A frame for the page, in the layout `video_body` reads.
+pub fn video_out(kind: VideoKind, key: bool, ts_us: u64, data: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(VIDEO_HEAD + data.len());
+    out.push(kind.to_u8());
+    out.push(key as u8);
+    out.extend(ts_us.to_le_bytes());
+    out.extend(data);
+    out
+}
+
+/// A codec string as WebCodecs names them ("avc1.64002A", "vp8").
+fn codec_ok(c: &str) -> bool {
+    !c.is_empty()
+        && c.len() <= 64
+        && c.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -149,8 +194,9 @@ pub fn handle(core: &AppCore, ev: &CallEvent, last: &mut Phase) -> Vec<Effect> {
                 fx.push(Effect::Missed { peer: *peer });
             }
         }
-        // Reaches the page once screen share is wired up.
-        CallEvent::KeyframeWanted { .. } => {}
+        CallEvent::KeyframeWanted { kind } => {
+            core.publish(UiEventView::VideoKeyframe { kind: *kind });
+        }
     }
     fx
 }
@@ -265,6 +311,49 @@ pub fn call_deafen(core: State<'_, AppCore>, on: bool) {
 #[tauri::command]
 pub fn call_state(core: State<'_, AppCore>) -> Result<CallViewDto, String> {
     Ok(dto(&core.running()?.calls.view()))
+}
+
+/// Starts (`codec` set) or stops sending screen or camera video.
+#[tauri::command]
+pub fn video_set(
+    core: State<'_, AppCore>,
+    kind: VideoKind,
+    codec: Option<String>,
+) -> Result<(), String> {
+    if codec.as_deref().is_some_and(|c| !codec_ok(c)) {
+        return Err(BAD_VIDEO.into());
+    }
+    core.running()?
+        .calls
+        .set_video(kind, codec)
+        .map_err(|e| e.to_string())
+}
+
+/// One encoded frame: raw `[1 kind][1 key][8 ts_us LE][payload]`.
+#[tauri::command]
+pub async fn video_send(core: State<'_, AppCore>, request: Request<'_>) -> Result<Sent, String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(BAD_VIDEO.into());
+    };
+    let (kind, key, ts, data) = video_body(bytes)?;
+    Ok(core
+        .running()?
+        .calls
+        .push_video(kind, key, ts, data.to_vec()))
+}
+
+/// Where the peer's video goes: raw frames in `video_send`'s layout, in order.
+#[tauri::command]
+pub fn video_listen(
+    core: State<'_, AppCore>,
+    channel: Channel<InvokeResponseBody>,
+) -> Result<(), String> {
+    core.running()?
+        .calls
+        .set_video_out(Box::new(move |kind, key, ts, data| {
+            let _ = channel.send(InvokeResponseBody::Raw(video_out(kind, key, ts, data)));
+        }));
+    Ok(())
 }
 
 /// What the mic heard: raw little-endian 16-bit PCM, 1 to 10 whole frames.
@@ -390,16 +479,80 @@ mod tests {
         assert_eq!(
             keys,
             [
+                "camera",
                 "deafened",
                 "muted",
                 "path",
                 "peer",
+                "peer_camera",
                 "peer_deafened",
                 "peer_muted",
+                "peer_screen",
                 "peer_talking",
                 "phase",
+                "screen",
                 "started_at"
             ]
+        );
+    }
+
+    #[test]
+    fn call_view_json_has_video_fields() {
+        let v = dto(&yakluu_call::CallView {
+            phase: Phase::Active,
+            peer: Some([2; 32]),
+            started_at: Some(5),
+            muted: false,
+            deafened: false,
+            peer_muted: false,
+            peer_deafened: false,
+            peer_talking: false,
+            path: yakluu_net::PathKind::Direct,
+            screen: true,
+            camera: false,
+            peer_screen: None,
+            peer_camera: Some("vp8".into()),
+        });
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["screen"], true);
+        assert_eq!(json["camera"], false);
+        assert_eq!(json["peer_screen"], serde_json::Value::Null);
+        assert_eq!(json["peer_camera"], "vp8");
+    }
+
+    #[test]
+    fn video_send_parses_its_header() {
+        let mut body = vec![1, 1];
+        body.extend(77u64.to_le_bytes());
+        body.extend([9, 8, 7]);
+        assert_eq!(
+            video_body(&body),
+            Ok((VideoKind::Camera, true, 77, &[9u8, 8, 7][..]))
+        );
+        assert!(video_body(&body[..10]).is_err(), "no payload");
+        assert!(
+            video_body(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_err(),
+            "bad kind"
+        );
+        assert!(
+            video_body(&[0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1]).is_err(),
+            "bad flag"
+        );
+        // What the page gets back has the same layout.
+        assert_eq!(video_out(VideoKind::Camera, true, 77, vec![9, 8, 7]), body);
+        assert_eq!(serde_json::to_value(Sent::Dropped).unwrap(), "dropped");
+        assert!(codec_ok("avc1.64002A") && codec_ok("vp09.00.40.08") && codec_ok("vp8"));
+        assert!(!codec_ok("") && !codec_ok("vp8<script>") && !codec_ok(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn keyframe_request_reaches_the_page() {
+        let ev = UiEventView::VideoKeyframe {
+            kind: VideoKind::Screen,
+        };
+        assert_eq!(
+            serde_json::to_value(&ev).unwrap(),
+            serde_json::json!({"type": "video_keyframe", "kind": "screen"})
         );
     }
 }

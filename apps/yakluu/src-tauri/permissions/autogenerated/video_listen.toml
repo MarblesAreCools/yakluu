@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-video-listen"
+description = "Enables the video_listen command without any pre-configured scope."
+commands.allow = ["video_listen"]
+
+[[permission]]
+identifier = "deny-video-listen"
+description = "Denies the video_listen command without any pre-configured scope."
+commands.deny = ["video_listen"]

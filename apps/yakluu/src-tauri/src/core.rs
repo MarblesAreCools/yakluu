@@ -343,6 +343,10 @@ pub enum UiEventView {
         contact: String,
         outcome: &'static str,
     },
+    /// The peer lost video frames: send a keyframe of this kind.
+    VideoKeyframe {
+        kind: yakluu_call::video::VideoKind,
+    },
 }
 
 pub fn b64(bytes: &Option<Vec<u8>>) -> Option<String> {

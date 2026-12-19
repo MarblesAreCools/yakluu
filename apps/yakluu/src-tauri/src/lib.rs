@@ -433,6 +433,9 @@ pub fn run() {
             calls::call_state,
             calls::call_audio,
             calls::call_listen,
+            calls::video_set,
+            calls::video_send,
+            calls::video_listen,
             calls::call_lines
         ])
         .build(tauri::generate_context!())

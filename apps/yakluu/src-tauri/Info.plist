@@ -4,5 +4,7 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>YaKluu uses the microphone for voice calls and the mic test.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>YaKluu uses the camera for video in calls.</string>
 </dict>
 </plist>

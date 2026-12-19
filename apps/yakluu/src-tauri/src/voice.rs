@@ -126,7 +126,14 @@ pub fn privacy_url(os: &str, kind: &str) -> Option<&'static str> {
         ("macos", "input_monitoring") => {
             Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
         }
+        ("macos", "camera") => {
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
+        }
+        ("macos", "screen") => {
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        }
         ("windows", "microphone") => Some("ms-settings:privacy-microphone"),
+        ("windows", "camera") => Some("ms-settings:privacy-webcam"),
         _ => None,
     }
 }
@@ -147,7 +154,7 @@ pub fn open_privacy(kind: String) -> Result<(), String> {
 /// asks once); anything else gets the webview's usual answer.
 pub fn permission(kind: PermissionKind) -> PermissionResponse {
     match kind {
-        PermissionKind::Microphone => PermissionResponse::Allow,
+        PermissionKind::Microphone | PermissionKind::Camera => PermissionResponse::Allow,
         _ => PermissionResponse::Default,
     }
 }
@@ -243,15 +250,43 @@ mod tests {
     }
 
     #[test]
-    fn only_the_microphone_is_allowed() {
+    fn only_the_microphone_and_camera_are_allowed() {
         assert!(matches!(
             permission(PermissionKind::Microphone),
             PermissionResponse::Allow
         ));
         assert!(matches!(
             permission(PermissionKind::Camera),
+            PermissionResponse::Allow
+        ));
+        assert!(matches!(
+            permission(PermissionKind::Notifications),
             PermissionResponse::Default
         ));
+    }
+
+    #[test]
+    fn camera_is_allowed_and_explained() {
+        let plist = manifest_file("Info.plist");
+        assert!(plist.contains("<key>NSCameraUsageDescription</key>"));
+        assert!(plist.contains("<string>YaKluu uses the camera for video in calls.</string>"));
+        let conf: serde_json::Value =
+            serde_json::from_str(&manifest_file("tauri.conf.json")).unwrap();
+        let path = conf["bundle"]["macOS"]["entitlements"].as_str().unwrap();
+        let ent = manifest_file(path);
+        assert!(ent.contains("<key>com.apple.security.device.camera</key>\n  <true/>"));
+        assert_eq!(
+            privacy_url("macos", "camera"),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
+        );
+        assert_eq!(
+            privacy_url("macos", "screen"),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        );
+        assert_eq!(
+            privacy_url("windows", "camera"),
+            Some("ms-settings:privacy-webcam")
+        );
     }
 
     #[test]

@@ -477,6 +477,24 @@
           "markdownDescription": "Enables the upload_finish command without any pre-configured scope."
         },
         {
+          "description": "Enables the video_listen command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-video-listen",
+          "markdownDescription": "Enables the video_listen command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the video_send command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-video-send",
+          "markdownDescription": "Enables the video_send command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the video_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-video-set",
+          "markdownDescription": "Enables the video_set command without any pre-configured scope."
+        },
+        {
           "description": "Enables the voice_loopback command without any pre-configured scope.",
           "type": "string",
           "const": "allow-voice-loopback",
@@ -781,6 +799,24 @@
           "type": "string",
           "const": "deny-upload-finish",
           "markdownDescription": "Denies the upload_finish command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the video_listen command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-video-listen",
+          "markdownDescription": "Denies the video_listen command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the video_send command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-video-send",
+          "markdownDescription": "Denies the video_send command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the video_set command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-video-set",
+          "markdownDescription": "Denies the video_set command without any pre-configured scope."
         },
         {
           "description": "Denies the voice_loopback command without any pre-configured scope.",

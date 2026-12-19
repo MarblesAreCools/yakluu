@@ -57,6 +57,9 @@
     "allow-call-state",
     "allow-call-audio",
     "allow-call-listen",
+    "allow-video-set",
+    "allow-video-send",
+    "allow-video-listen",
     "allow-call-lines"
   ]
 }
