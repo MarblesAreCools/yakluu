@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gif-search"
+description = "Enables the gif_search command without any pre-configured scope."
+commands.allow = ["gif_search"]
+
+[[permission]]
+identifier = "deny-gif-search"
+description = "Denies the gif_search command without any pre-configured scope."
+commands.deny = ["gif_search"]

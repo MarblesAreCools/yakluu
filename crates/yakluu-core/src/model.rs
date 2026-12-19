@@ -64,6 +64,39 @@ pub const MAX_ATTACHMENTS: usize = 10;
 pub const MAX_FILE: u64 = 100 * 1024 * 1024;
 pub const MAX_THUMB: usize = 32 * 1024;
 
+/// Where a saved GIF came from.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GifKind {
+    /// Starred from search or from the chat.
+    Favorite,
+    /// Added from a file on this computer.
+    Upload,
+}
+
+impl GifKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GifKind::Favorite => "favorite",
+            GifKind::Upload => "upload",
+        }
+    }
+}
+
+/// A GIF kept on this computer for the picker (its bytes are in the GIF media folder).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SavedGif {
+    pub id: AttId,
+    pub kind: GifKind,
+    pub name: String,
+    pub size: u64,
+    pub hash: [u8; 32],
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// When it was saved (ms).
+    pub added: i64,
+}
+
 /// Most bytes in a link preview's address.
 pub const MAX_PREVIEW_URL: usize = 2048;
 /// Most characters in a link preview's title, description and site name.

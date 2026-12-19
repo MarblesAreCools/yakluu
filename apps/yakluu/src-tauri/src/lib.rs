@@ -8,6 +8,7 @@ pub mod core;
 #[cfg(debug_assertions)]
 mod dev;
 mod extras;
+mod gifs;
 mod links;
 pub mod media;
 mod net;
@@ -231,6 +232,8 @@ fn media_response(app: &AppHandle, request: &http::Request<Vec<u8>>) -> http::Re
             let path = request.uri().path();
             if path.starts_with("/staged/") {
                 media::respond_staged(&r.staging, path, range)
+            } else if path.starts_with("/saved/") {
+                gifs::respond_saved(&r.gif_files, &r.store, path, range)
             } else {
                 media::respond(&r.media, &r.store, path, thumb, range)
             }
@@ -395,6 +398,14 @@ pub fn run() {
             commands::messages,
             commands::pinned,
             commands::send,
+            gifs::gif_search,
+            gifs::gif_pick,
+            gifs::gif_favorite_hit,
+            gifs::gif_favorite_att,
+            gifs::gif_upload,
+            gifs::gif_saved,
+            gifs::gif_remove,
+            gifs::gif_send_saved,
             commands::link_preview,
             commands::extras_settings,
             commands::set_extras_setting,

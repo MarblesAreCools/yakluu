@@ -1,5 +1,6 @@
 //! App state: startup, the running messenger, and the shapes sent to the UI.
 
+use crate::gifs::Gifs;
 use crate::links::{PreviewView, Previews};
 use crate::net::{Fetch, FetchFuture, HttpFetch};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ pub const DB_FILE: &str = "yakluu.db";
 /// Attachments, encrypted; and files waiting to be sent.
 pub const MEDIA_DIR: &str = "media";
 pub const STAGING_DIR: &str = "staging";
+/// Favorite and uploaded GIFs (encrypted like attachments).
+pub const GIFS_DIR: &str = "gifs";
 const FIRST_RUN_MARKER: &str = "how-it-works-seen";
 
 const KEYCHAIN_ERROR: &str =
@@ -51,6 +54,11 @@ pub struct Running {
     fetch: std::sync::Mutex<Arc<dyn Fetch>>,
     /// Link previews fetched lately, waiting to be sent.
     pub previews: Previews,
+    /// Favorite and uploaded GIFs' bytes.
+    pub gif_files: MediaStore,
+    /// The latest GIF search results.
+    pub gifs: Gifs,
+    gif_key: std::sync::Mutex<Option<String>>,
     /// Taken once by the shell's call-event loop.
     call_events: std::sync::Mutex<Option<UnboundedReceiver<CallEvent>>>,
 }
@@ -143,6 +151,7 @@ impl AppCore {
         let media =
             Arc::new(MediaStore::open(&data_dir.join(MEDIA_DIR), &db_key).map_err(files_error)?);
         let staging = Staging::open(&data_dir.join(STAGING_DIR), &db_key).map_err(files_error)?;
+        let gif_files = MediaStore::open(&data_dir.join(GIFS_DIR), &db_key).map_err(files_error)?;
         let alpns = vec![
             CHAT_ALPN.to_vec(),
             REMOTE_ALPN.to_vec(),
@@ -180,6 +189,9 @@ impl AppCore {
                 calls,
                 fetch: std::sync::Mutex::new(fetch),
                 previews: Previews::default(),
+                gif_files,
+                gifs: Gifs::default(),
+                gif_key: std::sync::Mutex::new(crate::extras::built_in_gif_key()),
                 call_events: std::sync::Mutex::new(Some(call_events)),
             },
             rx,
@@ -426,6 +438,16 @@ impl Running {
     /// The web fetcher.
     pub fn fetcher(&self) -> Arc<dyn Fetch> {
         self.fetch.lock().unwrap().clone()
+    }
+
+    /// The GIF service key, if this version has one.
+    pub fn gif_key(&self) -> Option<String> {
+        self.gif_key.lock().unwrap().clone()
+    }
+
+    /// Swaps the GIF key (tests).
+    pub fn set_gif_key(&self, key: Option<String>) {
+        *self.gif_key.lock().unwrap() = key;
     }
 
     /// Swaps the web fetcher (tests use a fake web).

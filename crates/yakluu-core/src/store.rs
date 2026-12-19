@@ -10,7 +10,8 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::model::{
-    AttId, AttState, CallLine, Contact, Device, Event, Key, Message, MsgId, Profile,
+    AttId, AttState, CallLine, Contact, Device, Event, GifKind, Key, Message, MsgId, Profile,
+    SavedGif,
 };
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -67,6 +68,15 @@ CREATE INDEX IF NOT EXISTS call_lines_by_contact ON call_lines(contact, ts);
 PRAGMA user_version = 4;
 ";
 
+/// Version 5 (GIFs): favorite and uploaded GIFs, local to this computer.
+const SCHEMA_V5: &str = "
+CREATE TABLE IF NOT EXISTS saved_gifs (
+    id BLOB PRIMARY KEY, kind TEXT NOT NULL, hash BLOB NOT NULL,
+    added INTEGER NOT NULL, json TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS saved_gifs_by_kind ON saved_gifs(kind, added);
+PRAGMA user_version = 5;
+";
+
 /// Call lines kept per contact.
 pub const CALL_LINES_KEPT: usize = 500;
 
@@ -101,6 +111,7 @@ impl Store {
         db.execute_batch(SCHEMA_V2).map_err(io)?;
         db.execute_batch(SCHEMA_V3).map_err(io)?;
         db.execute_batch(SCHEMA_V4).map_err(io)?;
+        db.execute_batch(SCHEMA_V5).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
@@ -174,6 +185,71 @@ impl Store {
     }
 
     /// Notes how a call went, keeping the newest `CALL_LINES_KEPT` per contact.
+    pub fn save_gif(&self, g: &SavedGif) -> Result<(), StoreError> {
+        let json = serde_json::to_string(g).map_err(io)?;
+        self.db()
+            .execute(
+                "INSERT OR REPLACE INTO saved_gifs (id, kind, hash, added, json) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![&g.id[..], g.kind.as_str(), &g.hash[..], g.added, json],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    fn gifs_where(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<SavedGif>, StoreError> {
+        let db = self.db();
+        let mut q = db
+            .prepare(&format!("SELECT json FROM saved_gifs WHERE {sql}"))
+            .map_err(io)?;
+        let rows = q.query_map(p, |r| r.get::<_, String>(0)).map_err(io)?;
+        let mut out = Vec::new();
+        for j in rows {
+            if let Ok(g) = serde_json::from_str(&j.map_err(io)?) {
+                out.push(g);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Saved GIFs of one kind, newest first.
+    pub fn saved_gifs(&self, kind: GifKind) -> Result<Vec<SavedGif>, StoreError> {
+        self.gifs_where("kind = ?1 ORDER BY added DESC, rowid DESC", [kind.as_str()])
+    }
+
+    pub fn saved_gif(&self, id: &AttId) -> Result<Option<SavedGif>, StoreError> {
+        Ok(self.gifs_where("id = ?1", [&id[..]])?.pop())
+    }
+
+    pub fn saved_gif_by_hash(
+        &self,
+        kind: GifKind,
+        hash: &[u8; 32],
+    ) -> Result<Option<SavedGif>, StoreError> {
+        Ok(self
+            .gifs_where("kind = ?1 AND hash = ?2", params![kind.as_str(), &hash[..]])?
+            .pop())
+    }
+
+    pub fn saved_gif_ids(&self) -> Result<HashSet<AttId>, StoreError> {
+        let db = self.db();
+        let mut q = db.prepare("SELECT id FROM saved_gifs").map_err(io)?;
+        let rows = q.query_map([], |r| r.get::<_, Vec<u8>>(0)).map_err(io)?;
+        let mut out = HashSet::new();
+        for id in rows {
+            if let Ok(id) = AttId::try_from(id.map_err(io)?.as_slice()) {
+                out.insert(id);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn remove_saved_gif(&self, id: &AttId) -> Result<(), StoreError> {
+        self.db()
+            .execute("DELETE FROM saved_gifs WHERE id = ?1", [&id[..]])
+            .map_err(io)?;
+        Ok(())
+    }
+
     pub fn add_call_line(&self, line: &CallLine) -> Result<(), StoreError> {
         let kind = serde_json::to_value(line.kind).map_err(io)?;
         let kind = kind.as_str().unwrap_or_default().to_string();
@@ -738,7 +814,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -769,7 +845,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -1049,8 +1125,71 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
+    }
+
+    fn gif(b: u8, kind: GifKind, added: i64) -> SavedGif {
+        SavedGif {
+            id: [b; 16],
+            kind,
+            name: format!("g{b}.gif"),
+            size: 100 + b as u64,
+            hash: [b; 32],
+            width: Some(10),
+            height: Some(20),
+            added,
+        }
+    }
+
+    #[test]
+    fn saved_gifs_roundtrip() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        let a = gif(1, GifKind::Favorite, 10);
+        let b = gif(2, GifKind::Favorite, 20);
+        let up = gif(3, GifKind::Upload, 5);
+        for g in [&a, &b, &up] {
+            s.save_gif(g).unwrap();
+        }
+        assert_eq!(
+            s.saved_gifs(GifKind::Favorite).unwrap(),
+            vec![b.clone(), a.clone()]
+        );
+        assert_eq!(s.saved_gifs(GifKind::Upload).unwrap(), vec![up.clone()]);
+        assert_eq!(s.saved_gif(&[3; 16]).unwrap(), Some(up.clone()));
+        assert_eq!(
+            s.saved_gif_by_hash(GifKind::Favorite, &[1; 32]).unwrap(),
+            Some(a.clone())
+        );
+        assert_eq!(
+            s.saved_gif_by_hash(GifKind::Upload, &[1; 32]).unwrap(),
+            None
+        );
+        assert!(s.saved_gif_ids().unwrap().contains(&[2; 16]));
+        s.remove_saved_gif(&[1; 16]).unwrap();
+        assert_eq!(s.saved_gifs(GifKind::Favorite).unwrap(), vec![b]);
+    }
+
+    #[test]
+    fn migrates_v4_to_v5() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(K1)))
+                .unwrap();
+            for v in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4] {
+                db.execute_batch(v).unwrap();
+            }
+        }
+        let s = Store::open(&path, &K1).unwrap();
+        let v: i64 = s
+            .db()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 5);
+        s.save_gif(&gif(1, GifKind::Upload, 1)).unwrap();
+        assert_eq!(s.saved_gifs(GifKind::Upload).unwrap().len(), 1);
     }
 }

@@ -42,7 +42,7 @@ pub fn key_from_hex(s: &str) -> Result<[u8; 32], String> {
         .ok_or_else(|| "Unknown contact.".to_string())
 }
 
-fn id_from_hex(s: &str) -> Result<MsgId, String> {
+pub fn id_from_hex(s: &str) -> Result<MsgId, String> {
     hex::decode(s)
         .ok()
         .and_then(|b| b.try_into().ok())
@@ -417,7 +417,7 @@ pub fn extras_settings_impl(core: &AppCore) -> Result<ExtrasSettings, String> {
     Ok(ExtrasSettings {
         link_previews: extras::is_on(&r.store, extras::LINK_PREVIEWS),
         gif_search: extras::is_on(&r.store, extras::GIF_SEARCH),
-        gif_available: extras::built_in_gif_key().is_some(),
+        gif_available: r.gif_key().is_some(),
     })
 }
 

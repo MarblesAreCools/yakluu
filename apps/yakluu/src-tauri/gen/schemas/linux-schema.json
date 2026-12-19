@@ -321,6 +321,54 @@
           "markdownDescription": "Enables the get_voice_settings command without any pre-configured scope."
         },
         {
+          "description": "Enables the gif_favorite_att command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-favorite-att",
+          "markdownDescription": "Enables the gif_favorite_att command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the gif_favorite_hit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-favorite-hit",
+          "markdownDescription": "Enables the gif_favorite_hit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the gif_pick command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-pick",
+          "markdownDescription": "Enables the gif_pick command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the gif_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-remove",
+          "markdownDescription": "Enables the gif_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the gif_saved command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-saved",
+          "markdownDescription": "Enables the gif_saved command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the gif_search command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-search",
+          "markdownDescription": "Enables the gif_search command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the gif_send_saved command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-send-saved",
+          "markdownDescription": "Enables the gif_send_saved command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the gif_upload command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-gif-upload",
+          "markdownDescription": "Enables the gif_upload command without any pre-configured scope."
+        },
+        {
           "description": "Enables the install_update command without any pre-configured scope.",
           "type": "string",
           "const": "allow-install-update",
@@ -667,6 +715,54 @@
           "type": "string",
           "const": "deny-get-voice-settings",
           "markdownDescription": "Denies the get_voice_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_favorite_att command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-favorite-att",
+          "markdownDescription": "Denies the gif_favorite_att command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_favorite_hit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-favorite-hit",
+          "markdownDescription": "Denies the gif_favorite_hit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_pick command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-pick",
+          "markdownDescription": "Denies the gif_pick command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-remove",
+          "markdownDescription": "Denies the gif_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_saved command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-saved",
+          "markdownDescription": "Denies the gif_saved command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_search command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-search",
+          "markdownDescription": "Denies the gif_search command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_send_saved command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-send-saved",
+          "markdownDescription": "Denies the gif_send_saved command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the gif_upload command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-gif-upload",
+          "markdownDescription": "Denies the gif_upload command without any pre-configured scope."
         },
         {
           "description": "Denies the install_update command without any pre-configured scope.",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gif-pick"
+description = "Enables the gif_pick command without any pre-configured scope."
+commands.allow = ["gif_pick"]
+
+[[permission]]
+identifier = "deny-gif-pick"
+description = "Denies the gif_pick command without any pre-configured scope."
+commands.deny = ["gif_pick"]

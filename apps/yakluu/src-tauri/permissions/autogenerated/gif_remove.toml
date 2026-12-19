@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gif-remove"
+description = "Enables the gif_remove command without any pre-configured scope."
+commands.allow = ["gif_remove"]
+
+[[permission]]
+identifier = "deny-gif-remove"
+description = "Denies the gif_remove command without any pre-configured scope."
+commands.deny = ["gif_remove"]

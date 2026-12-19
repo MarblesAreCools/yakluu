@@ -211,6 +211,26 @@ impl Staging {
         result
     }
 
+    /// Stages bytes already in memory (a GIF from the picker).
+    pub fn stage_bytes(&self, name: &str, bytes: &[u8]) -> Result<Staged, String> {
+        if bytes.len() as u64 > MAX_FILE {
+            return Err(too_big(&clean_file_name(name)));
+        }
+        self.room()?;
+        let id: AttId = rand::random();
+        let (size, hash) = self
+            .files
+            .import(&id, &mut Cursor::new(bytes))
+            .map_err(|_| "Couldn't keep that file. Try again.".to_string())?;
+        let mime = sniff(bytes);
+        let thumb = if kind(&mime) == "image" {
+            thumbnail(bytes)
+        } else {
+            None
+        };
+        Ok(self.add(id, name, mime, size, hash, thumb))
+    }
+
     fn import(&self, src: &Path, name: &str) -> Result<Staged, String> {
         let unreadable = || format!("Couldn't read “{}”.", clean_file_name(name));
         let mime = sniff(&head_of(src).map_err(|_| unreadable())?);
@@ -600,7 +620,7 @@ pub fn cors_origin(origin: Option<&str>) -> Option<&str> {
 /// A response from the `yakluu-media` scheme: status, headers, body.
 pub type Reply = (u16, Vec<(&'static str, String)>, Vec<u8>);
 
-fn not_found() -> Reply {
+pub(crate) fn not_found() -> Reply {
     (404, vec![("Cache-Control", "no-store".into())], Vec::new())
 }
 
@@ -672,7 +692,7 @@ pub fn respond_staged(staging: &Staging, path: &str, range: Option<&str>) -> Rep
 
 /// A whole file (200) or the asked-for part of it (206), typed only if it is
 /// safe to show inline.
-fn serve(
+pub(crate) fn serve(
     files: &MediaStore,
     a: &Attachment,
     mut headers: Vec<(&'static str, String)>,

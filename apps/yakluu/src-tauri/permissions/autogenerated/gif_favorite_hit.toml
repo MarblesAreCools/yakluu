@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gif-favorite-hit"
+description = "Enables the gif_favorite_hit command without any pre-configured scope."
+commands.allow = ["gif_favorite_hit"]
+
+[[permission]]
+identifier = "deny-gif-favorite-hit"
+description = "Denies the gif_favorite_hit command without any pre-configured scope."
+commands.deny = ["gif_favorite_hit"]
