@@ -56,16 +56,22 @@
   let update = cfg.update === undefined ? null : cfg.update;
   let installing = false;
   let ptt = cfg.ptt ?? "listening";
-  let voiceSettings = cfg.voice ?? { mode: "open", ptt_key: null, mic: null, speaker: null };
+  let voiceSettings = cfg.voice ?? { mode: "open", ptt_key: null, mic: null, speaker: null, screen_quality: "1080p60" };
   const media = {};
   // Calls: the one call, its playback channel, and each chat's call lines.
   const IDLE_CALL = {
     phase: "idle", peer: null, started_at: null, muted: false, deafened: false,
     peer_muted: false, peer_deafened: false, peer_talking: false, path: (cfg.call && cfg.call.path) || "direct",
+    screen: false, camera: false, peer_screen: null, peer_camera: null,
   };
   let call = { ...IDLE_CALL, ...(cfg.call || {}) };
   let mutedBeforeDeafen = false;
   let listenChannel = null;
+  // Video: where the peer's frames go, and whether the link is dropping ours.
+  let videoChannel = null;
+  let videoIndex = 0;
+  let videoDrop = false;
+  const KINDS = ["screen", "camera"];
   let pcmIndex = 0;
   const callLines = structuredClone(cfg.call_lines || {});
   const emitCall = () => emit("ui-event", { type: "call", call: structuredClone(call) });
@@ -242,6 +248,28 @@
       return null;
     },
     call_lines: ({ contact }) => structuredClone(callLines[contact] || []),
+    video_set: ({ kind, codec }) => {
+      if (call.phase !== "active" && call.phase !== "reconnecting") throw "There's no call.";
+      call[kind] = codec !== null;
+      // Loopback: what we send comes back as the peer's.
+      if (cfg.video_loopback) call["peer_" + kind] = codec;
+      emitCall();
+      return null;
+    },
+    video_send: (bytes) => {
+      const kind = KINDS[bytes[0]];
+      window.__mock.videoSent.push({ kind, key: bytes[1] === 1, size: bytes.byteLength - 10, at: Date.now() });
+      if (call.phase !== "active" || !call[kind]) return "off";
+      if (videoDrop) return "dropped";
+      if (cfg.video_loopback && videoChannel !== null)
+        callbacks[videoChannel]?.({ message: bytes.slice().buffer, index: videoIndex++ });
+      return "sent";
+    },
+    video_listen: ({ channel }) => {
+      videoChannel = channel.id;
+      videoIndex = 0;
+      return null;
+    },
     get_keep_awake: () => keepAwake,
     set_keep_awake: ({ on }) => {
       keepAwake = on;
@@ -364,6 +392,12 @@
     },
     /** Byte length of each batch of mic audio sent to the call. */
     callAudioBytes: [],
+    /** Each video frame sent: { kind, key, size, at }. */
+    videoSent: [],
+    /** The link drops (or stops dropping) our video frames. */
+    setVideoDrop(on) {
+      videoDrop = on;
+    },
     /** Changes the call as the core would, and tells the page. */
     callEvent(patch) {
       Object.assign(call, patch);

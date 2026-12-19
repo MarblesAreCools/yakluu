@@ -1784,3 +1784,204 @@ test("missed_call_raises_unread", async ({ page }) => {
   await page.getByRole("button", { name: /Sofía/ }).click();
   await expect(page.getByRole("list")).toContainText("📞 Missed call from Sofía");
 });
+
+// ---- Screen share and camera -------------------------------------------------
+
+const stage = (page: Page) => page.getByRole("region", { name: "Video", exact: true });
+type SentFrame = { kind: "screen" | "camera"; key: boolean; size: number; at: number };
+const sentFrames = (page: Page): Promise<SentFrame[]> => page.evaluate(() => (window as any).__mock.videoSent);
+const configs = (page: Page): Promise<VideoEncoderConfig[]> => page.evaluate(() => (window as any).__configs);
+const shareButton = (page: Page) => callBar(page).getByRole("button", { name: "Share screen", exact: true });
+
+/** Keeps the captured streams and every encoder setup where tests can see them. */
+function spyVideo() {
+  const w = window as any;
+  w.__configs = [];
+  const configure = VideoEncoder.prototype.configure;
+  VideoEncoder.prototype.configure = function (this: VideoEncoder, c: VideoEncoderConfig) {
+    w.__configs.push({ ...c });
+    return configure.call(this, c);
+  };
+  const md = navigator.mediaDevices;
+  const gdm = md.getDisplayMedia.bind(md);
+  md.getDisplayMedia = async (o?: DisplayMediaStreamOptions) => (w.__share = await gdm(o));
+  const gum = md.getUserMedia.bind(md);
+  md.getUserMedia = async (o?: MediaStreamConstraints) => {
+    const s = await gum(o);
+    if (o?.video) w.__camera = s;
+    return s;
+  };
+}
+
+/** The screen picker says no after `ms` (quickly: refused; slowly: cancelled by a person). */
+function refuseScreen(ms: number) {
+  navigator.mediaDevices.getDisplayMedia = () =>
+    new Promise((_, no) => setTimeout(() => no(new DOMException("Permission denied", "NotAllowedError")), ms));
+}
+
+async function sharing(page: Page, cfg: Record<string, unknown> = {}) {
+  await page.addInitScript(spyVideo);
+  await inCall(page, cfg);
+  await shareButton(page).click();
+  await expect(stage(page)).toContainText("You're sharing your screen");
+}
+
+test("share_sends_encoded_frames", async ({ page }) => {
+  await sharing(page);
+  await expect.poll(async () => (await sentFrames(page)).length).toBeGreaterThan(10);
+  const frames = await sentFrames(page);
+  expect(frames[0]).toMatchObject({ kind: "screen", key: true });
+  expect(frames.every((f) => f.size > 10)).toBe(true);
+  const set = (await calls(page, "video_set"))[0].args;
+  expect(set.kind).toBe("screen");
+  expect(set.codec).toMatch(/^(avc1\.(64|4D|42)002A|vp09\.00\.40\.08|vp8)$/);
+  // The peer lost frames: the next frame is a keyframe.
+  const before = (await sentFrames(page)).length;
+  await page.evaluate(() => (window as any).__mock.emit("ui-event", { type: "video_keyframe", kind: "screen" }));
+  await expect
+    .poll(async () => (await sentFrames(page)).slice(before, before + 4).some((f) => f.key))
+    .toBe(true);
+});
+
+test("share_screen_and_stop", async ({ page }) => {
+  await sharing(page);
+  await callBar(page).getByRole("button", { name: "Stop sharing", exact: true }).click();
+  await expect(stage(page)).toHaveCount(0);
+  expect((await calls(page, "video_set")).at(-1).args).toEqual({ kind: "screen", codec: null });
+  expect(await page.evaluate(() => (window as any).__share.getVideoTracks()[0].readyState)).toBe("ended");
+  const n = (await sentFrames(page)).length;
+  await page.waitForTimeout(400);
+  expect((await sentFrames(page)).length).toBeLessThanOrEqual(n + 1);
+  await expect(shareButton(page)).toBeVisible();
+});
+
+test("share_cancel_does_nothing", async ({ page }) => {
+  await page.addInitScript(refuseScreen, 1500);
+  await inCall(page);
+  await shareButton(page).click();
+  await page.waitForTimeout(1800);
+  await expect(stage(page)).toHaveCount(0);
+  await expect(callBar(page).getByRole("status")).toHaveCount(0);
+  expect(await calls(page, "video_set")).toHaveLength(0);
+  await expect(shareButton(page)).toBeEnabled();
+});
+
+test("screen_permission_text_on_mac", async ({ page }) => {
+  await page.addInitScript(refuseScreen, 10);
+  await inCall(page, { os: "macos" });
+  await shareButton(page).click();
+  await expect(callBar(page).getByRole("status")).toHaveText(
+    "YaKluu isn't allowed to record the screen. In System Settings → Privacy & Security → Screen & System Audio Recording, switch YaKluu on, then quit and reopen YaKluu.",
+  );
+  expect(await calls(page, "video_set")).toHaveLength(0);
+});
+
+test("share_stops_when_the_track_ends", async ({ page }) => {
+  await sharing(page);
+  // The shared window closed, or the system's own "Stop sharing" was pressed.
+  await page.evaluate(() => (window as any).__share.getVideoTracks()[0].dispatchEvent(new Event("ended")));
+  await expect(stage(page)).toHaveCount(0);
+  expect((await calls(page, "video_set")).at(-1).args).toEqual({ kind: "screen", codec: null });
+  await expect(shareButton(page)).toBeVisible();
+});
+
+test("camera_on_off_with_preview", async ({ page }) => {
+  await page.addInitScript(spyVideo);
+  await inCall(page);
+  await callBar(page).getByRole("button", { name: "Camera", exact: true }).click();
+  const preview = stage(page).getByRole("img", { name: "Your camera" });
+  await expect(preview).toBeVisible();
+  await expect.poll(async () => (await sentFrames(page)).filter((f) => f.kind === "camera").length).toBeGreaterThan(3);
+  expect((await calls(page, "video_set"))[0].args.kind).toBe("camera");
+  await callBar(page).getByRole("button", { name: "Camera off", exact: true }).click();
+  await expect(stage(page)).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__camera.getVideoTracks()[0].readyState)).toBe("ended");
+});
+
+test("peer_frames_are_drawn", async ({ page }) => {
+  // The mock hands our own frames back as the peer's.
+  await sharing(page, { video_loopback: true });
+  const screen = stage(page).getByRole("img", { name: "Sofía's screen" });
+  await expect(screen).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const c = document.querySelector<HTMLCanvasElement>("canvas[aria-label=\"Sofía's screen\"]");
+        if (!c || !c.width) return 0;
+        const px = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+        let lit = 0;
+        for (let i = 0; i < px.length; i += 4 * 97) if (px[i] + px[i + 1] + px[i + 2] > 30) lit++;
+        return lit;
+      }),
+    )
+    .toBeGreaterThan(10);
+});
+
+test("peer_screen_shows_and_full_screen", async ({ page }) => {
+  await inCall(page);
+  await page.evaluate(() => (window as any).__mock.callEvent({ peer_screen: "vp8" }));
+  await expect(stage(page).getByRole("img", { name: "Sofía's screen" })).toBeVisible();
+  await stage(page).getByRole("button", { name: "Full screen" }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute("aria-label") ?? null)).toBe("Video");
+  await page.evaluate(() => document.exitFullscreen());
+  await page.evaluate(() => (window as any).__mock.callEvent({ peer_screen: null }));
+  await expect(stage(page)).toHaveCount(0);
+});
+
+test("unsupported_codec_says_so", async ({ page }) => {
+  await inCall(page);
+  await page.evaluate(() => (window as any).__mock.callEvent({ peer_screen: "hev1.9.9.L999" }));
+  await expect(stage(page)).toContainText("This video can't be played here.");
+});
+
+test("call_end_stops_capture", async ({ page }) => {
+  await sharing(page);
+  await callBar(page).getByRole("button", { name: "Camera", exact: true }).click();
+  await expect(stage(page).getByRole("img", { name: "Your camera" })).toBeVisible();
+  await page.evaluate(() => (window as any).__mock.endCall("completed", "call", 5));
+  await expect(stage(page)).toHaveCount(0);
+  const states = await page.evaluate(() => [
+    (window as any).__share.getVideoTracks()[0].readyState,
+    (window as any).__camera.getVideoTracks()[0].readyState,
+  ]);
+  expect(states).toEqual(["ended", "ended"]);
+});
+
+test("relay_caps_quality", async ({ page }) => {
+  await sharing(page);
+  await expect.poll(async () => (await configs(page)).length).toBeGreaterThan(0);
+  expect((await configs(page))[0]).toMatchObject({ framerate: 60, bitrate: 6_000_000 });
+  await page.evaluate(() => (window as any).__mock.callEvent({ path: "relay" }));
+  await expect.poll(async () => (await configs(page)).at(-1)).toMatchObject({ framerate: 30, bitrate: 2_500_000 });
+  expect((await configs(page)).at(-1)!.width).toBeLessThanOrEqual(1280);
+});
+
+test("bitrate_falls_on_drops", async ({ page }) => {
+  await sharing(page);
+  await page.evaluate(() => (window as any).__mock.setVideoDrop(true));
+  await expect.poll(async () => (await configs(page)).at(-1)?.bitrate).toBe(4_200_000);
+  // At most once a second.
+  await page.waitForTimeout(500);
+  expect((await configs(page)).at(-1)?.bitrate).toBe(4_200_000);
+  // A dropped frame is followed by a keyframe.
+  const n = (await sentFrames(page)).length;
+  await page.evaluate(() => (window as any).__mock.setVideoDrop(false));
+  await expect.poll(async () => (await sentFrames(page)).slice(n).some((f) => f.key)).toBe(true);
+  // 4 s without drops: it climbs back.
+  await expect.poll(async () => (await configs(page)).at(-1)?.bitrate, { timeout: 7000 }).toBe(4_830_000);
+});
+
+test("quality_setting_is_kept", async ({ page }) => {
+  const box = await openVoice(page, {}, spyVideo);
+  const pick = box.getByRole("combobox", { name: "Screen share quality" });
+  await expect(pick).toHaveValue("1080p60");
+  await pick.selectOption("720p30");
+  await expect.poll(async () => (await calls(page, "set_voice_settings")).at(-1)?.args.settings.screen_quality).toBe("720p30");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
+  await page.getByRole("button", { name: /Sofía/ }).first().click();
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  await popup(page).getByRole("button", { name: "Accept", exact: true }).click();
+  await shareButton(page).click();
+  await expect.poll(async () => (await configs(page))[0]).toMatchObject({ framerate: 30, bitrate: 2_500_000 });
+});

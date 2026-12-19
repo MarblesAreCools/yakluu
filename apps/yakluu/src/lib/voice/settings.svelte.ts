@@ -4,7 +4,7 @@ import type { VoiceSettings } from "../types";
 
 export const voice = $state({
   loaded: false,
-  settings: { mode: "open", ptt_key: null, mic: null, speaker: null } as VoiceSettings,
+  settings: { mode: "open", ptt_key: null, mic: null, speaker: null, screen_quality: "1080p60" } as VoiceSettings,
   os: "",
 });
 

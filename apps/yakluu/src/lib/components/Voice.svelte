@@ -4,6 +4,7 @@
   import { beeps, canPickSpeaker, listDevices, MIC_GONE, micErrorText, openVoice, record, type VoiceIo } from "../voice/audio";
   import { keyFromEvent, keyLabel } from "../voice/keys";
   import { loadVoice, saveVoice, voice } from "../voice/settings.svelte";
+  import type { ScreenQuality } from "../types";
 
   const TEST_MS: number = (window as any).__VOICE_TEST_MS__ ?? 5000;
 
@@ -219,6 +220,15 @@
     }
   }
 
+  async function setQuality(screen_quality: ScreenQuality) {
+    saveError = null;
+    try {
+      await saveVoice({ screen_quality });
+    } catch (err) {
+      saveError = errText(err);
+    }
+  }
+
   async function choose(kind: "mic" | "speaker", value: string) {
     saveError = null;
     try {
@@ -288,6 +298,14 @@
     <p class="hint">Uses your computer's default speaker.</p>
   {/if}
   {#if mics.length === 0 && !io}<p class="hint">Device names show after the mic test asks for the microphone.</p>{/if}
+
+  <label class="row">Screen share quality
+    <select aria-label="Screen share quality" disabled={busy !== null} value={voice.settings.screen_quality ?? "1080p60"}
+      onchange={(e) => setQuality(e.currentTarget.value as ScreenQuality)}>
+      <option value="1080p60">1080p60</option>
+      <option value="720p30">720p30</option>
+    </select>
+  </label>
 
   <div class="row">
     <button type="button" class="btn" onclick={toggleTest} disabled={busy !== null}>

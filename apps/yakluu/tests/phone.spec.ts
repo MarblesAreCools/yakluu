@@ -430,3 +430,14 @@ test("phone_shows_call_lines_no_call_button", async ({ page }) => {
   await page.waitForTimeout(300);
   await expect(page.getByRole("dialog", { name: "Incoming call" })).toHaveCount(0);
 });
+
+test("phone_shows_no_video_buttons", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")] } });
+  await expect(page.getByPlaceholder(/Message Sofía/)).toBeVisible();
+  await page.evaluate((k) => (window as any).__mock.ring(k), SOFIA_KEY);
+  await page.evaluate(() => (window as any).__mock.callEvent({ phase: "active", peer_screen: "vp8", peer_camera: "vp8" }));
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("button", { name: "Share screen" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Camera" })).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Video" })).toHaveCount(0);
+});

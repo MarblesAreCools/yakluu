@@ -17,12 +17,24 @@ pub enum InputMode {
     Ptt,
 }
 
+/// Settings → Voice → Screen share quality.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ScreenQuality {
+    #[default]
+    #[serde(rename = "1080p60")]
+    Hd1080p60,
+    #[serde(rename = "720p30")]
+    Hd720p30,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
 pub struct VoiceSettings {
     pub mode: InputMode,
     pub ptt_key: Option<String>,
     pub mic: Option<String>,
     pub speaker: Option<String>,
+    #[serde(default)]
+    pub screen_quality: ScreenQuality,
 }
 
 /// What's stored, or the defaults when nothing (or nothing readable) is.
@@ -190,6 +202,7 @@ mod tests {
             ptt_key: Some("KeyV".into()),
             mic: Some("abc".into()),
             speaker: None,
+            screen_quality: ScreenQuality::Hd720p30,
         };
         assert_eq!(parse_settings(Some(&serde_json::to_string(&s).unwrap())), s);
         assert_eq!(serde_json::to_value(InputMode::Ptt).unwrap(), "ptt");
@@ -209,6 +222,21 @@ mod tests {
         };
         assert!(check_settings(&s).is_err());
         assert!(check_settings(&VoiceSettings::default()).is_ok());
+    }
+
+    #[test]
+    fn screen_quality_defaults_to_1080p60_and_is_kept() {
+        let old = parse_settings(Some(
+            r#"{"mode":"open","ptt_key":null,"mic":null,"speaker":null}"#,
+        ));
+        assert_eq!(old.screen_quality, ScreenQuality::Hd1080p60);
+        let s = VoiceSettings {
+            screen_quality: ScreenQuality::Hd720p30,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""screen_quality":"720p30""#), "{json}");
+        assert_eq!(parse_settings(Some(&json)), s);
     }
 
     #[test]

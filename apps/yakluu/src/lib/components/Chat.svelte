@@ -17,6 +17,7 @@
   import MessageMenu from "./MessageMenu.svelte";
   import PinsPanel from "./PinsPanel.svelte";
   import Viewer, { type Photo } from "./Viewer.svelte";
+  import VideoStage from "./VideoStage.svelte";
 
   let { contact }: { contact: ContactView } = $props();
 
@@ -533,6 +534,9 @@
   </header>
   {#if (call && call.phase !== "incoming") || ended}
     <CallBar {contact} call={call && call.phase !== "incoming" ? call : null} {ended} />
+  {/if}
+  {#if call && (call.phase === "active" || call.phase === "reconnecting") && (call.peer_screen || call.peer_camera || calls.video.screen || calls.video.camera)}
+    <VideoStage {contact} {call} />
   {/if}
   {#if pinsOpen}
     <PinsPanel pins={pinned} name={contact.name} avatar={contact.avatar_b64}

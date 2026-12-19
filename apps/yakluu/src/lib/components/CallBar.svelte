@@ -50,6 +50,7 @@
     </div>
     {#if call && calls.micError}<div class="problem" role="status">{calls.micError}</div>{/if}
     {#if call && calls.pttProblem}<div class="problem" role="status">{PTT_PROBLEM}</div>{/if}
+    {#if call && calls.videoError}<div class="problem" role="status">{calls.videoError}</div>{/if}
   </div>
   {#if call?.phase === "outgoing"}
     <button class="btn no" onclick={() => on(api.callLeave)}>Cancel</button>
@@ -58,6 +59,14 @@
       aria-pressed={call.muted} onclick={() => on(() => api.callMute(!call.muted))}>{call.muted ? "🔇" : "🎙️"}</button>
     <button class="tool" class:on={call.deafened} aria-label={call.deafened ? "Undeafen" : "Deafen"} title={call.deafened ? "Undeafen" : "Deafen"}
       aria-pressed={call.deafened} onclick={() => on(() => api.callDeafen(!call.deafened))}>🎧</button>
+    {#if call.phase === "active" || call.phase === "reconnecting"}
+      <button class="tool" class:share={calls.video.screen} aria-label={calls.video.screen ? "Stop sharing" : "Share screen"}
+        title={calls.video.screen ? "Stop sharing" : "Share screen"} aria-pressed={calls.video.screen}
+        onclick={() => calls.toggle("screen")}>🖥️</button>
+      <button class="tool" class:share={calls.video.camera} aria-label={calls.video.camera ? "Camera off" : "Camera"}
+        title={calls.video.camera ? "Camera off" : "Camera"} aria-pressed={calls.video.camera}
+        onclick={() => calls.toggle("camera")}>📷</button>
+    {/if}
     <button class="btn no" onclick={() => on(api.callLeave)}>Leave</button>
   {/if}
 </div>
@@ -77,5 +86,6 @@
   .problem { color: var(--warn); font-size: 12px; margin-top: 3px; }
   .tool { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; width: 36px; height: 32px; font-size: 15px; flex: none; }
   .tool.on { background: rgba(239, 100, 97, 0.18); border-color: var(--bad); }
+  .tool.share { background: rgba(63, 207, 142, 0.18); border-color: var(--ok); }
   .btn.no { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 700; flex: none; }
 </style>

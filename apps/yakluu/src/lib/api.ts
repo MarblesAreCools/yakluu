@@ -2,7 +2,10 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, DeviceView, InitialState, Me, MessageView, PairOffer, Staged, UiEvent, VideoKind, VoiceSettings } from "./types";
+
+/** What became of a video frame: on its way, dropped (the link is behind), or not wanted (no call or that kind is off). */
+export type VideoSent = "sent" | "dropped" | "off";
 
 const invoke = <T>(cmd: string, args?: InvokeArgs) => transport.invoke<T>(cmd, args);
 
@@ -87,6 +90,17 @@ export const api = {
     return channel;
   },
   callLines: (contact: string) => invoke<CallLineView[]>("call_lines", { contact }),
+  /** Starts (codec) or stops (null) sending screen or camera video in the call. */
+  videoSet: (kind: VideoKind, codec: string | null) => invoke<null>("video_set", { kind, codec }),
+  /** One encoded frame: [1 kind][1 key][8 ts_us LE][payload]. */
+  videoSend: (bytes: Uint8Array) => invoke<VideoSent>("video_send", bytes),
+  /** The other person's frames, in order, in videoSend's layout, until the next videoListen. */
+  videoListen: async (cb: (frame: ArrayBuffer) => void) => {
+    const channel = new Channel<ArrayBuffer>();
+    channel.onmessage = cb;
+    await invoke<null>("video_listen", { channel });
+    return channel;
+  },
   /** The push-to-talk key couldn't be watched during a call, so the mic stays off. */
   onCallPttProblem: (cb: () => void) => listen("call-ptt-problem", () => cb()),
   // Phones (desktop only).

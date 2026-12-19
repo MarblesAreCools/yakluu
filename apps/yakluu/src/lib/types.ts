@@ -83,7 +83,11 @@ export type UiEvent =
   | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number }
   | { type: "call"; call: CallView }
   | { type: "call_line"; line: CallLineView }
-  | { type: "call_ended"; contact: string; outcome: CallOutcome };
+  | { type: "call_ended"; contact: string; outcome: CallOutcome }
+  | { type: "video_keyframe"; kind: VideoKind };
+
+export type VideoKind = "screen" | "camera";
+export type ScreenQuality = "1080p60" | "720p30";
 
 export type CallPhase = "idle" | "outgoing" | "incoming" | "active" | "reconnecting";
 
@@ -100,6 +104,12 @@ export interface CallView {
   peer_talking: boolean;
   /** "unknown" until the call's connection is known; "mixed" while it moves between paths. */
   path: "direct" | "relay" | "mixed" | "unknown";
+  /** We're sending this kind of video. */
+  screen: boolean;
+  camera: boolean;
+  /** The other person is sending this kind of video, in this codec. */
+  peer_screen: string | null;
+  peer_camera: string | null;
 }
 
 export type CallOutcome = "completed" | "lost" | "missed" | "refused" | "no_answer" | "declined" | "cancelled" | "busy";
@@ -148,4 +158,5 @@ export type VoiceSettings = {
   /** Device ids; null is the system default. */
   mic: string | null;
   speaker: string | null;
+  screen_quality: ScreenQuality;
 };
