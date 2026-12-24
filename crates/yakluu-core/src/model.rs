@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::emoji::{EmojiHash, EmojiRef};
+
 pub type Key = [u8; 32];
 /// 6 bytes big-endian milliseconds, then 10 random bytes: sorts by time.
 pub type MsgId = [u8; 16];
@@ -280,6 +282,9 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub preview: Option<LinkPreview>,
+    /// The custom emoji behind the `:name:`s in the text and the reactions.
+    #[serde(default)]
+    pub emojis: Vec<EmojiRef>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -301,6 +306,8 @@ pub struct Snapshot {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub preview: Option<LinkPreview>,
+    #[serde(default)]
+    pub emojis: Vec<EmojiRef>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -313,10 +320,14 @@ pub enum EventBody {
         attachments: Vec<Attachment>,
         #[serde(default)]
         preview: Option<LinkPreview>,
+        #[serde(default)]
+        emojis: Vec<EmojiRef>,
     },
     Edit {
         id: MsgId,
         body: String,
+        #[serde(default)]
+        emojis: Vec<EmojiRef>,
     },
     Delete {
         id: MsgId,
@@ -325,6 +336,9 @@ pub enum EventBody {
         id: MsgId,
         emoji: String,
         on: bool,
+        /// The picture, when `emoji` is a custom one (`:name:`).
+        #[serde(default)]
+        custom: Option<EmojiHash>,
     },
     Pin {
         id: MsgId,

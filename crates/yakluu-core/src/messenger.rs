@@ -37,6 +37,7 @@ const FETCH_POLL: Duration = Duration::from_secs(30);
 const FETCH_RETRY: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // Short-lived, and mostly messages anyway.
 pub enum UiEvent {
     Message(Message),
     /// Sent right after `Message` when a message arrived for the first time.
@@ -52,6 +53,10 @@ pub enum UiEvent {
     Connection {
         contact: Key,
         state: ConnState,
+    },
+    /// A contact's custom emoji changed, or one of its pictures arrived.
+    Emojis {
+        contact: Key,
     },
     /// An attachment on its way, in either direction (at most ~5 a second).
     Progress {
@@ -488,6 +493,9 @@ impl Shared {
         let mut tick = tokio::time::interval(DAILY);
         loop {
             tick.tick().await;
+            let _ = self
+                .store
+                .sweep_emoji_images(now_ms() - DAILY.as_millis() as i64);
             let keys: Vec<Key> = self.lock().keys().copied().collect();
             for k in keys {
                 if let Ok(removed) = trim(&self.store, &k, now_ms(), true) {
@@ -538,6 +546,14 @@ impl Messenger {
             rt.wake.notify_one();
         }
         self.shared.poke(*contact);
+    }
+
+    /// Tells everyone who's connected about my new emoji list; the others get it
+    /// when they connect.
+    pub fn emojis_changed(&self) {
+        for rt in self.shared.lock().values() {
+            rt.outbox.notify_waiters();
+        }
     }
 
     /// Sends and receives attachments, keeping their bytes in `media`. The node

@@ -3,7 +3,8 @@
 use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 
-use crate::model::Event;
+use crate::emoji::{EmojiHash, EmojiRef};
+use crate::model::{b64, Event};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Largest frame we accept. A 300 KB avatar is about 400 KB as base64.
@@ -12,10 +13,28 @@ pub const MAX_FRAME: usize = 1 << 20;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Frames are short-lived; boxing buys nothing.
 pub enum Frame {
-    Hello { version: u32 },
+    Hello {
+        version: u32,
+    },
     Event(Event),
-    Ack { id: [u8; 16] },
+    Ack {
+        id: [u8; 16],
+    },
     Done,
+    /// My whole custom emoji list: at the start of a session and after each change.
+    Emojis {
+        list: Vec<EmojiRef>,
+    },
+    /// Asks for the picture of an emoji on the other side's list.
+    WantEmoji {
+        hash: EmojiHash,
+    },
+    /// The answer: no picture if it isn't on the list any more.
+    EmojiImage {
+        hash: EmojiHash,
+        #[serde(with = "b64", default)]
+        data: Option<Vec<u8>>,
+    },
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -109,6 +128,24 @@ mod tests {
             },
         };
         assert!(encode(&Frame::Event(ev)).is_ok());
+    }
+
+    #[test]
+    fn biggest_emoji_picture_and_list_fit_in_a_frame() {
+        use crate::emoji::{MAX_EMOJIS, MAX_EMOJI_IMAGE, MAX_EMOJI_NAME};
+        let image = Frame::EmojiImage {
+            hash: [255; 32],
+            data: Some(vec![0xff; MAX_EMOJI_IMAGE]),
+        };
+        assert!(encode(&image).is_ok());
+        let list = vec![
+            EmojiRef {
+                name: "x".repeat(MAX_EMOJI_NAME),
+                hash: [255; 32]
+            };
+            MAX_EMOJIS
+        ];
+        assert!(encode(&Frame::Emojis { list }).is_ok());
     }
 
     #[test]

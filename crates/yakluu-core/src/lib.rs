@@ -2,6 +2,7 @@
 
 pub mod apply;
 pub mod avatar;
+pub mod emoji;
 pub mod files;
 pub mod media;
 pub mod messenger;

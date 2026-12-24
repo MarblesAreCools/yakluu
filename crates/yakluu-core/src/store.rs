@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::emoji::{hash_of, EmojiHash, EmojiRef};
 use crate::model::{
     AttId, AttState, CallLine, Contact, Device, Event, GifKind, Key, Message, MsgId, Profile,
     SavedGif,
@@ -77,6 +78,19 @@ CREATE INDEX IF NOT EXISTS saved_gifs_by_kind ON saved_gifs(kind, added);
 PRAGMA user_version = 5;
 ";
 
+/// Version 6 (custom emoji): each person's list (`owner` is a contact's key, or
+/// empty for mine), and the pictures by hash.
+const SCHEMA_V6: &str = "
+CREATE TABLE IF NOT EXISTS emojis (
+    owner BLOB NOT NULL, name TEXT NOT NULL, hash BLOB NOT NULL,
+    PRIMARY KEY (owner, name));
+CREATE TABLE IF NOT EXISTS emoji_images (
+    hash BLOB PRIMARY KEY, data BLOB NOT NULL, added INTEGER NOT NULL);
+PRAGMA user_version = 6;
+";
+/// `emojis.owner` for my own.
+const MINE: &[u8] = &[];
+
 /// Call lines kept per contact.
 pub const CALL_LINES_KEPT: usize = 500;
 
@@ -112,6 +126,7 @@ impl Store {
         db.execute_batch(SCHEMA_V3).map_err(io)?;
         db.execute_batch(SCHEMA_V4).map_err(io)?;
         db.execute_batch(SCHEMA_V5).map_err(io)?;
+        db.execute_batch(SCHEMA_V6).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
@@ -181,10 +196,162 @@ impl Store {
             .map_err(io)?;
         db.execute("DELETE FROM call_lines WHERE contact = ?1", [&key[..]])
             .map_err(io)?;
+        db.execute("DELETE FROM emojis WHERE owner = ?1", [&key[..]])
+            .map_err(io)?;
         Ok(())
     }
 
-    /// Notes how a call went, keeping the newest `CALL_LINES_KEPT` per contact.
+    fn emojis_of(&self, owner: &[u8]) -> Result<Vec<EmojiRef>, StoreError> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT name, hash FROM emojis WHERE owner = ?1 ORDER BY name")
+            .map_err(io)?;
+        let rows = q
+            .query_map([owner], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(io)?;
+        rows.map(|r| r.map(|(name, hash)| EmojiRef { name, hash }).map_err(io))
+            .collect()
+    }
+
+    /// My custom emoji, by name.
+    pub fn my_emojis(&self) -> Result<Vec<EmojiRef>, StoreError> {
+        self.emojis_of(MINE)
+    }
+
+    /// A contact's custom emoji, by name (some pictures may still be on their way).
+    pub fn contact_emojis(&self, contact: &Key) -> Result<Vec<EmojiRef>, StoreError> {
+        self.emojis_of(contact)
+    }
+
+    /// Adds one of mine. False if I already have one of that name.
+    pub fn add_my_emoji(&self, name: &str, data: &[u8], now: i64) -> Result<bool, StoreError> {
+        let hash = hash_of(data);
+        self.atomically(|| {
+            self.save_emoji_image(&hash, data, now)?;
+            let n = self
+                .db()
+                .execute(
+                    "INSERT OR IGNORE INTO emojis (owner, name, hash) VALUES (?1, ?2, ?3)",
+                    params![MINE, name, hash],
+                )
+                .map_err(io)?;
+            Ok(n == 1)
+        })
+    }
+
+    /// Renames one of mine. False if there's no such emoji or the new name is taken.
+    pub fn rename_my_emoji(&self, name: &str, to: &str) -> Result<bool, StoreError> {
+        let n = self
+            .db()
+            .execute(
+                "UPDATE OR IGNORE emojis SET name = ?3 WHERE owner = ?1 AND name = ?2",
+                params![MINE, name, to],
+            )
+            .map_err(io)?;
+        Ok(n == 1)
+    }
+
+    /// Takes one of mine off the list. Its picture stays while messages use it.
+    pub fn remove_my_emoji(&self, name: &str) -> Result<(), StoreError> {
+        self.db()
+            .execute(
+                "DELETE FROM emojis WHERE owner = ?1 AND name = ?2",
+                params![MINE, name],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    /// Replaces a contact's list with the one they sent.
+    pub fn set_contact_emojis(&self, contact: &Key, list: &[EmojiRef]) -> Result<(), StoreError> {
+        self.atomically(|| {
+            let db = self.db();
+            db.execute("DELETE FROM emojis WHERE owner = ?1", [&contact[..]])
+                .map_err(io)?;
+            for e in list {
+                db.execute(
+                    "INSERT INTO emojis (owner, name, hash) VALUES (?1, ?2, ?3)",
+                    params![&contact[..], e.name, e.hash],
+                )
+                .map_err(io)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn emoji_image(&self, hash: &EmojiHash) -> Result<Option<Vec<u8>>, StoreError> {
+        self.db()
+            .query_row(
+                "SELECT data FROM emoji_images WHERE hash = ?1",
+                [hash],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(io)
+    }
+
+    pub fn save_emoji_image(
+        &self,
+        hash: &EmojiHash,
+        data: &[u8],
+        now: i64,
+    ) -> Result<(), StoreError> {
+        self.db()
+            .execute(
+                "INSERT INTO emoji_images (hash, data, added) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(hash) DO UPDATE SET added = excluded.added",
+                params![hash, data, now],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    /// Pictures on a contact's list that aren't here yet.
+    pub fn missing_emoji_images(&self, contact: &Key) -> Result<Vec<EmojiHash>, StoreError> {
+        let db = self.db();
+        let mut q = db
+            .prepare(
+                "SELECT DISTINCT hash FROM emojis WHERE owner = ?1
+                 AND hash NOT IN (SELECT hash FROM emoji_images) ORDER BY name",
+            )
+            .map_err(io)?;
+        let rows = q.query_map([&contact[..]], |r| r.get(0)).map_err(io)?;
+        rows.map(|r| r.map_err(io)).collect()
+    }
+
+    /// Deletes pictures saved before `before` that no list and no message uses.
+    pub fn sweep_emoji_images(&self, before: i64) -> Result<usize, StoreError> {
+        self.atomically(|| {
+            let db = self.db();
+            let old: Vec<EmojiHash> = db
+                .prepare(
+                    "SELECT hash FROM emoji_images WHERE added < ?1
+                     AND hash NOT IN (SELECT hash FROM emojis)",
+                )
+                .map_err(io)?
+                .query_map([before], |r| r.get(0))
+                .map_err(io)?
+                .collect::<Result<_, _>>()
+                .map_err(io)?;
+            if old.is_empty() {
+                return Ok(0);
+            }
+            let mut used: HashSet<EmojiHash> = HashSet::new();
+            let mut q = db.prepare("SELECT json FROM messages").map_err(io)?;
+            for j in q.query_map([], |r| r.get::<_, String>(0)).map_err(io)? {
+                let m: Message = serde_json::from_str(&j.map_err(io)?).map_err(io)?;
+                used.extend(m.emojis.iter().map(|e| e.hash));
+            }
+            let mut gone = 0;
+            for h in old.iter().filter(|h| !used.contains(*h)) {
+                gone += db
+                    .execute("DELETE FROM emoji_images WHERE hash = ?1", [h])
+                    .map_err(io)?;
+            }
+            Ok(gone)
+        })
+    }
+
     pub fn save_gif(&self, g: &SavedGif) -> Result<(), StoreError> {
         let json = serde_json::to_string(g).map_err(io)?;
         self.db()
@@ -250,6 +417,7 @@ impl Store {
         Ok(())
     }
 
+    /// Notes how a call went, keeping the newest `CALL_LINES_KEPT` per contact.
     pub fn add_call_line(&self, line: &CallLine) -> Result<(), StoreError> {
         let kind = serde_json::to_value(line.kind).map_err(io)?;
         let kind = kind.as_str().unwrap_or_default().to_string();
@@ -768,6 +936,7 @@ mod tests {
             reactions: vec![],
             attachments: vec![],
             preview: None,
+            emojis: vec![],
         }
     }
 
@@ -814,7 +983,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 6);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -845,7 +1014,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 6);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -1125,7 +1294,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 6);
         s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
     }
@@ -1188,8 +1357,102 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 6);
         s.save_gif(&gif(1, GifKind::Upload, 1)).unwrap();
         assert_eq!(s.saved_gifs(GifKind::Upload).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migrates_v5_to_v6() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(K1)))
+                .unwrap();
+            for v in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5] {
+                db.execute_batch(v).unwrap();
+            }
+        }
+        let s = Store::open(&path, &K1).unwrap();
+        let v: i64 = s
+            .db()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 6);
+        assert!(s.add_my_emoji("cat", b"img", 1).unwrap());
+    }
+
+    fn names(list: Vec<EmojiRef>) -> Vec<String> {
+        list.into_iter().map(|e| e.name).collect()
+    }
+
+    #[test]
+    fn my_emojis_roundtrip() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        assert!(s.add_my_emoji("cat", b"one", 1).unwrap());
+        assert!(s.add_my_emoji("ant", b"two", 1).unwrap());
+        assert!(!s.add_my_emoji("cat", b"three", 1).unwrap(), "name taken");
+        assert_eq!(names(s.my_emojis().unwrap()), ["ant", "cat"]);
+        assert_eq!(s.emoji_image(&hash_of(b"one")).unwrap().unwrap(), b"one");
+        assert!(!s.rename_my_emoji("cat", "ant").unwrap(), "name taken");
+        assert!(!s.rename_my_emoji("nope", "new").unwrap());
+        assert!(s.rename_my_emoji("cat", "kitty").unwrap());
+        s.remove_my_emoji("ant").unwrap();
+        assert_eq!(names(s.my_emojis().unwrap()), ["kitty"]);
+    }
+
+    #[test]
+    fn contact_emojis_are_separate_and_go_with_the_contact() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        s.add_contact(&contact(2)).unwrap();
+        s.add_my_emoji("cat", b"mine", 1).unwrap();
+        let list = |names: &[(&str, &[u8])]| -> Vec<EmojiRef> {
+            names
+                .iter()
+                .map(|(n, d)| EmojiRef {
+                    name: n.to_string(),
+                    hash: hash_of(d),
+                })
+                .collect()
+        };
+        s.set_contact_emojis(
+            &[2; 32],
+            &list(&[("cat", b"mine"), ("dog", b"d"), ("pup", b"d")]),
+        )
+        .unwrap();
+        // Mine is here already, and one picture under two names is asked for once.
+        assert_eq!(s.missing_emoji_images(&[2; 32]).unwrap(), [hash_of(b"d")]);
+        s.set_contact_emojis(&[2; 32], &list(&[("owl", b"o")]))
+            .unwrap();
+        assert_eq!(names(s.contact_emojis(&[2; 32]).unwrap()), ["owl"]);
+        s.remove_contact(&[2; 32]).unwrap();
+        assert!(s.contact_emojis(&[2; 32]).unwrap().is_empty());
+        assert_eq!(names(s.my_emojis().unwrap()), ["cat"]);
+    }
+
+    #[test]
+    fn sweep_keeps_pictures_in_use() {
+        let s = Store::open_in_memory(&K1).unwrap();
+        s.add_my_emoji("listed", b"listed", 1).unwrap();
+        for d in [&b"used"[..], b"unused"] {
+            s.save_emoji_image(&hash_of(d), d, 1).unwrap();
+        }
+        s.save_emoji_image(&hash_of(b"new"), b"new", 100).unwrap();
+        let mut m = msg(2, 1, ":old:");
+        m.emojis = vec![EmojiRef {
+            name: "old".into(),
+            hash: hash_of(b"used"),
+        }];
+        s.upsert_message(&m).unwrap();
+        assert_eq!(s.sweep_emoji_images(50).unwrap(), 1);
+        for (d, kept) in [
+            (&b"listed"[..], true),
+            (b"used", true),
+            (b"unused", false),
+            (b"new", true),
+        ] {
+            assert_eq!(s.emoji_image(&hash_of(d)).unwrap().is_some(), kept);
+        }
     }
 }

@@ -1,6 +1,9 @@
 //! Applying local actions and remote events, plus retention.
 
 use crate::avatar::validate_avatar;
+use crate::emoji::{
+    names_in, reaction_name, resolve, usable, valid_refs, EmojiHash, EmojiRef, MAX_EMOJI_REFS,
+};
 use crate::model::{
     clean_file_name, new_id, now_ms, Attachment, Event, EventBody, Key, LinkPreview, Message,
     MessageStatus, MsgId, Profile, Snapshot, MAX_ATTACHMENTS, MAX_FILE, MAX_THUMB,
@@ -41,6 +44,8 @@ pub enum ApplyError {
     NotAllowed,
     #[error("That message no longer exists.")]
     NotFound,
+    #[error("That emoji isn't available any more.")]
+    NoEmoji,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -112,6 +117,50 @@ fn check_emoji(emoji: &str) -> Result<(), ApplyError> {
     Ok(())
 }
 
+fn check_refs(refs: &[EmojiRef]) -> Result<(), ApplyError> {
+    if valid_refs(refs) {
+        Ok(())
+    } else {
+        Err(ApplyError::Invalid)
+    }
+}
+
+/// Drops references that neither the text nor a reaction uses any more.
+fn prune_emojis(m: &mut Message) {
+    let refs = std::mem::take(&mut m.emojis);
+    let in_text = names_in(&m.body, |n| refs.iter().any(|e| e.name == n));
+    let keep = |e: &EmojiRef| {
+        in_text.contains(&e.name.as_str())
+            || m.reactions
+                .iter()
+                .any(|r| reaction_name(&r.0) == Some(e.name.as_str()))
+    };
+    m.emojis = refs.iter().filter(|e| keep(e)).cloned().collect();
+}
+
+/// The references of an edited message: the new text's, plus those its reactions use.
+fn set_text(m: &mut Message, body: &str, refs: Vec<EmojiRef>) {
+    let old = std::mem::replace(&mut m.emojis, refs);
+    for e in old {
+        if !m.emojis.iter().any(|x| x.name == e.name) {
+            m.emojis.push(e);
+        }
+    }
+    m.body = body.to_string();
+    prune_emojis(m);
+}
+
+/// Notes the picture behind a reaction. If the message already uses that name for
+/// another picture, that one stays.
+fn add_ref(m: &mut Message, name: &str, hash: EmojiHash) {
+    if m.emojis.len() < MAX_EMOJI_REFS && !m.emojis.iter().any(|e| e.name == name) {
+        m.emojis.push(EmojiRef {
+            name: name.to_string(),
+            hash,
+        });
+    }
+}
+
 fn own(store: &Store, id: &MsgId) -> Result<Message, ApplyError> {
     let m = store.message(id)?.ok_or(ApplyError::NotFound)?;
     if !m.from_me {
@@ -160,6 +209,7 @@ pub fn local_send_trimmed(
         return Err(ApplyError::Invalid);
     }
     let attachments = check_attachments(store, &attachments)?;
+    let emojis = resolve(body, &[], &usable(store, contact)?);
     let now = now_ms();
     let id = new_id(now);
     let m = Message {
@@ -178,6 +228,7 @@ pub fn local_send_trimmed(
         reactions: vec![],
         attachments,
         preview: preview.and_then(LinkPreview::trimmed),
+        emojis,
     };
     store.atomically(|| {
         store.upsert_message(&m)?;
@@ -192,6 +243,7 @@ pub fn local_send_trimmed(
                     reply_to,
                     attachments: m.attachments.clone(),
                     preview: m.preview.clone(),
+                    emojis: m.emojis.clone(),
                 },
             },
         )?;
@@ -204,16 +256,21 @@ pub fn local_edit(store: &Store, id: &MsgId, body: &str) -> Result<Message, Appl
     check_body(body)?;
     store.atomically(|| {
         let mut m = own(store, id)?;
-        m.body = body.to_string();
+        let refs = resolve(body, &m.emojis, &usable(store, &m.contact)?);
+        set_text(&mut m, body, refs.clone());
         m.edited = true;
         store.upsert_message(&m)?;
         // Not sent yet: send the new text instead, so the old text never leaves.
         for mut ev in store.pending(&m.contact)? {
             match &mut ev.body {
                 EventBody::Msg {
-                    id: mid, body: b, ..
+                    id: mid,
+                    body: b,
+                    emojis,
+                    ..
                 } if mid == id => {
                     *b = m.body.clone();
+                    *emojis = refs.clone();
                     store.replace_pending(&m.contact, &ev)?;
                 }
                 EventBody::Edit { id: mid, .. } if mid == id => store.ack(&m.contact, &ev.id)?,
@@ -227,6 +284,7 @@ pub fn local_edit(store: &Store, id: &MsgId, body: &str) -> Result<Message, Appl
             EventBody::Edit {
                 id: *id,
                 body: m.body.clone(),
+                emojis: refs,
             },
         )?;
         Ok(m)
@@ -259,7 +317,19 @@ pub fn local_react(
     check_emoji(emoji)?;
     store.atomically(|| {
         let mut m = store.message(id)?.ok_or(ApplyError::NotFound)?;
+        let mut custom = None;
+        if let Some(name) = reaction_name(emoji) {
+            custom = resolve(emoji, &m.emojis, &usable(store, &m.contact)?)
+                .first()
+                .map(|e| e.hash);
+            match custom {
+                Some(hash) => add_ref(&mut m, name, hash),
+                None if on => return Err(ApplyError::NoEmoji),
+                None => {}
+            }
+        }
         set_reaction(&mut m, emoji, true, on);
+        prune_emojis(&mut m);
         store.upsert_message(&m)?;
         queue(
             store,
@@ -268,6 +338,7 @@ pub fn local_react(
                 id: *id,
                 emoji: emoji.to_string(),
                 on,
+                custom,
             },
         )?;
         Ok(m)
@@ -290,6 +361,7 @@ fn local_pin_inner(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, A
         reply_to: m.reply_to,
         attachments: m.attachments.clone(),
         preview: m.preview.clone(),
+        emojis: m.emojis.clone(),
     });
     queue(
         store,
@@ -388,9 +460,11 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
             reply_to,
             attachments,
             preview,
+            emojis,
         } => {
             check_body(body)?;
             check_preview(preview)?;
+            check_refs(emojis)?;
             if store.message(id)?.is_some() {
                 return Ok(out);
             }
@@ -411,16 +485,18 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                 reactions: vec![],
                 attachments,
                 preview: preview.clone(),
+                emojis: emojis.clone(),
             })?;
             out.inserted.push(*id);
             out.changed.push(*id);
             out.removed = trim(store, contact, now_ms(), false)?;
         }
-        EventBody::Edit { id, body } => {
+        EventBody::Edit { id, body, emojis } => {
             check_body(body)?;
+            check_refs(emojis)?;
             if let Some(mut m) = theirs(id)?.filter(|m| !m.from_me) {
                 if m.body != *body || !m.edited {
-                    m.body = body.clone();
+                    set_text(&mut m, body, emojis.clone());
                     m.edited = true;
                     store.upsert_message(&m)?;
                     out.changed.push(*id);
@@ -433,7 +509,12 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                 out.removed.push(*id);
             }
         }
-        EventBody::React { id, emoji, on } => {
+        EventBody::React {
+            id,
+            emoji,
+            on,
+            custom,
+        } => {
             check_emoji(emoji)?;
             if let Some(mut m) = theirs(id)? {
                 let before = m.reactions.clone();
@@ -442,7 +523,11 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                 if *on && !exists && theirs_count >= MAX_REACTIONS {
                     return Ok(out);
                 }
+                if let (true, Some(name), Some(hash)) = (*on, reaction_name(emoji), custom) {
+                    add_ref(&mut m, name, *hash);
+                }
                 set_reaction(&mut m, emoji, false, *on);
+                prune_emojis(&mut m);
                 if m.reactions != before {
                     store.upsert_message(&m)?;
                     out.changed.push(*id);
@@ -474,6 +559,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                 ) {
                     check_body(&snap.body)?;
                     check_preview(&snap.preview)?;
+                    check_refs(&snap.emojis)?;
                     let attachments = check_attachments(store, &snap.attachments)?;
                     store.upsert_message(&Message {
                         id: *id,
@@ -491,6 +577,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                         reactions: vec![],
                         attachments,
                         preview: snap.preview.clone(),
+                        emojis: snap.emojis.clone(),
                     })?;
                     out.changed.push(*id);
                 }
@@ -560,6 +647,7 @@ mod tests {
                 reply_to: None,
                 attachments: vec![],
                 preview: None,
+                emojis: vec![],
             },
         }
     }
@@ -597,6 +685,7 @@ mod tests {
                 EventBody::Edit {
                     id: mine.id,
                     body: "hacked".into(),
+                    emojis: vec![],
                 },
             ),
         )
@@ -641,6 +730,7 @@ mod tests {
                 id: r.changed[0],
                 emoji: big,
                 on: true,
+                custom: None,
             },
         );
         assert!(matches!(
@@ -663,6 +753,7 @@ mod tests {
                 EventBody::Edit {
                     id,
                     body: "y".into(),
+                    emojis: vec![],
                 },
             ),
         )
@@ -678,6 +769,7 @@ mod tests {
                     id,
                     emoji: "❤️".into(),
                     on: true,
+                    custom: None,
                 },
             ),
         )
@@ -757,6 +849,7 @@ mod tests {
             reply_to: None,
             attachments: vec![],
             preview: None,
+            emojis: vec![],
         };
         let r = apply_remote(
             &s,
@@ -869,6 +962,7 @@ mod tests {
                     reply_to: None,
                     attachments: vec![],
                     preview: None,
+                    emojis: vec![],
                 }),
             },
         );
@@ -908,6 +1002,7 @@ mod tests {
                     id: msg.id,
                     emoji,
                     on: true,
+                    custom: None,
                 },
             );
             apply_remote(&s, &ME_PEER, &r).unwrap();
@@ -921,6 +1016,7 @@ mod tests {
                 id: msg.id,
                 emoji: "😀".into(),
                 on: false,
+                custom: None,
             },
         );
         apply_remote(&s, &ME_PEER, &off).unwrap();
@@ -948,6 +1044,7 @@ mod tests {
                 id: msg.id,
                 emoji: "👍".into(),
                 on: true,
+                custom: None,
             },
         );
         let out = apply_remote(&s, &ME_PEER, &r).unwrap();
@@ -996,6 +1093,7 @@ mod tests {
                     reply_to: None,
                     attachments: vec![],
                     preview: None,
+                    emojis: vec![],
                 }),
             },
         );
@@ -1021,6 +1119,7 @@ mod tests {
                     reply_to: None,
                     attachments: vec![],
                     preview: None,
+                    emojis: vec![],
                 }),
             },
         );
@@ -1044,6 +1143,7 @@ mod tests {
                     reply_to: None,
                     attachments: vec![],
                     preview: None,
+                    emojis: vec![],
                 },
             };
             apply_remote(&s, &ME_PEER, &e).unwrap();
@@ -1098,6 +1198,7 @@ mod tests {
                 id: msg.id,
                 emoji: "🎉".into(),
                 on: true,
+                custom: None,
             },
         );
         let out = apply_remote(&s, &ME_PEER, &theirs).unwrap();
@@ -1131,6 +1232,7 @@ mod tests {
                 reply_to: None,
                 attachments: atts,
                 preview: None,
+                emojis: vec![],
             },
         }
     }
@@ -1262,6 +1364,7 @@ mod tests {
                     reply_to: None,
                     attachments: vec![att(4, 10)],
                     preview: None,
+                    emojis: vec![],
                 }),
             },
         );
@@ -1346,6 +1449,7 @@ mod tests {
                 reply_to: None,
                 attachments: vec![],
                 preview: Some(p),
+                emojis: vec![],
             },
         }
     }
@@ -1488,5 +1592,192 @@ mod tests {
             panic!("expected a pin with a snapshot")
         };
         assert_eq!(snap.preview, Some(card()));
+    }
+
+    // ---- Custom emoji ----
+
+    use crate::emoji::{hash_of, tests::png};
+
+    fn cat() -> Vec<u8> {
+        png(8, 8, 1)
+    }
+
+    fn r(name: &str, data: &[u8]) -> EmojiRef {
+        EmojiRef {
+            name: name.into(),
+            hash: hash_of(data),
+        }
+    }
+
+    fn react(id: MsgId, emoji: &str, on: bool, custom: Option<EmojiHash>) -> Event {
+        ev(
+            20,
+            EventBody::React {
+                id,
+                emoji: emoji.into(),
+                on,
+                custom,
+            },
+        )
+    }
+
+    #[test]
+    fn sent_message_carries_its_emojis() {
+        let s = store();
+        s.add_my_emoji("cat", &cat(), 1).unwrap();
+        s.set_contact_emojis(&ME_PEER, &[r("cat", b"theirs")])
+            .unwrap();
+        let m = local_send(&s, &ME_PEER, "hi :cat: :cat~2: :nope:", None, vec![]).unwrap();
+        let want = vec![r("cat", &cat()), r("cat~2", b"theirs")];
+        assert_eq!(m.emojis, want);
+        match &s.pending(&ME_PEER).unwrap()[0].body {
+            EventBody::Msg { emojis, .. } => assert_eq!(*emojis, want),
+            b => panic!("{b:?}"),
+        }
+    }
+
+    #[test]
+    fn edit_keeps_the_picture_it_was_sent_with() {
+        let s = store();
+        s.add_my_emoji("cat", &cat(), 1).unwrap();
+        let m = local_send(&s, &ME_PEER, ":cat:", None, vec![]).unwrap();
+        s.remove_my_emoji("cat").unwrap();
+        s.add_my_emoji("cat", b"another", 1).unwrap();
+        s.add_my_emoji("dog", b"dog", 1).unwrap();
+        let m = local_edit(&s, &m.id, ":dog: :cat:").unwrap();
+        assert_eq!(m.emojis, [r("dog", b"dog"), r("cat", &cat())]);
+        // Both the unsent message and the edit carry them.
+        for e in s.pending(&ME_PEER).unwrap() {
+            match e.body {
+                EventBody::Msg { emojis, .. } | EventBody::Edit { emojis, .. } => {
+                    assert_eq!(emojis, m.emojis)
+                }
+                b => panic!("{b:?}"),
+            }
+        }
+        let m = local_edit(&s, &m.id, "none now").unwrap();
+        assert!(m.emojis.is_empty());
+    }
+
+    #[test]
+    fn custom_reaction_carries_and_drops_its_picture() {
+        let s = store();
+        s.add_my_emoji("cat", &cat(), 1).unwrap();
+        let m = local_send(&s, &ME_PEER, "hi", None, vec![]).unwrap();
+        let m = local_react(&s, &m.id, ":cat:", true).unwrap();
+        assert_eq!(m.emojis, [r("cat", &cat())]);
+        match &s.pending(&ME_PEER).unwrap().last().unwrap().body {
+            EventBody::React { custom, .. } => assert_eq!(*custom, Some(hash_of(&cat()))),
+            b => panic!("{b:?}"),
+        }
+        // Gone from my list: it can still be taken off, but not put on elsewhere.
+        s.remove_my_emoji("cat").unwrap();
+        let m = local_react(&s, &m.id, ":cat:", false).unwrap();
+        assert!(m.emojis.is_empty() && m.reactions.is_empty());
+        assert_eq!(
+            local_react(&s, &m.id, ":cat:", true).unwrap_err(),
+            ApplyError::NoEmoji
+        );
+    }
+
+    #[test]
+    fn remote_emojis_are_kept_and_checked() {
+        let s = store();
+        let mut e = remote_msg(10, ":cat:");
+        if let EventBody::Msg { emojis, .. } = &mut e.body {
+            *emojis = vec![r("cat", &cat())];
+        }
+        let id = apply_remote(&s, &ME_PEER, &e).unwrap().changed[0];
+        assert_eq!(s.message(&id).unwrap().unwrap().emojis, [r("cat", &cat())]);
+        // An edit replaces them; a reaction's picture outlives the edit.
+        apply_remote(&s, &ME_PEER, &react(id, ":owl:", true, Some([7; 32]))).unwrap();
+        let edit = |body: &str, emojis| {
+            ev(
+                30,
+                EventBody::Edit {
+                    id,
+                    body: body.into(),
+                    emojis,
+                },
+            )
+        };
+        apply_remote(&s, &ME_PEER, &edit(":dog:", vec![r("dog", b"d")])).unwrap();
+        let names: Vec<_> = s
+            .message(&id)
+            .unwrap()
+            .unwrap()
+            .emojis
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(names, ["dog", "owl"]);
+        let bad = vec![r("<img>", b"x")];
+        assert!(apply_remote(&s, &ME_PEER, &edit("x", bad.clone())).is_err());
+        let mut e = remote_msg(11, "x");
+        if let EventBody::Msg { emojis, .. } = &mut e.body {
+            *emojis = bad;
+        }
+        assert!(apply_remote(&s, &ME_PEER, &e).is_err());
+    }
+
+    #[test]
+    fn a_reaction_cant_change_a_picture_already_in_the_message() {
+        let s = store();
+        s.add_my_emoji("cat", &cat(), 1).unwrap();
+        let m = local_send(&s, &ME_PEER, ":cat:", None, vec![]).unwrap();
+        apply_remote(&s, &ME_PEER, &react(m.id, ":cat:", true, Some([9; 32]))).unwrap();
+        let m = s.message(&m.id).unwrap().unwrap();
+        assert_eq!(m.reactions, [(":cat:".to_string(), false)]);
+        assert_eq!(m.emojis, [r("cat", &cat())]);
+    }
+
+    #[test]
+    fn toggling_reactions_leaves_no_references_behind() {
+        let s = store();
+        let m = local_send(&s, &ME_PEER, "hi", None, vec![]).unwrap();
+        for i in 0..100u8 {
+            let e = format!(":e{i:03}:");
+            for on in [true, false] {
+                apply_remote(&s, &ME_PEER, &react(m.id, &e, on, Some([i; 32]))).unwrap();
+            }
+        }
+        assert!(s.message(&m.id).unwrap().unwrap().emojis.is_empty());
+    }
+
+    #[test]
+    fn pin_snapshot_carries_emojis() {
+        let s = store();
+        s.add_my_emoji("cat", &cat(), 1).unwrap();
+        let m = local_send(&s, &ME_PEER, ":cat:", None, vec![]).unwrap();
+        local_pin(&s, &m.id, true).unwrap();
+        let pin = s.pending(&ME_PEER).unwrap().pop().unwrap();
+        // On the other side, which had already let the message go.
+        let other = store();
+        apply_remote(&other, &ME_PEER, &pin).unwrap();
+        assert_eq!(other.message(&m.id).unwrap().unwrap().emojis, m.emojis);
+        // Checked like any other message.
+        let mut bad = pin.clone();
+        if let EventBody::Pin {
+            snapshot: Some(s), ..
+        } = &mut bad.body
+        {
+            s.emojis = vec![r("<img>", b"x")];
+        }
+        assert!(apply_remote(&store(), &ME_PEER, &bad).is_err());
+    }
+
+    #[test]
+    fn events_from_before_custom_emoji_still_parse() {
+        let id = [1u8; 16];
+        let old = serde_json::json!({"Edit": {"id": id, "body": "x"}});
+        assert!(matches!(
+            serde_json::from_value::<EventBody>(old).unwrap(),
+            EventBody::Edit { emojis, .. } if emojis.is_empty()
+        ));
+        let old = serde_json::json!({"React": {"id": id, "emoji": "x", "on": true}});
+        assert!(matches!(
+            serde_json::from_value::<EventBody>(old).unwrap(),
+            EventBody::React { custom: None, .. }
+        ));
     }
 }

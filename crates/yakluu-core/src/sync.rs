@@ -3,6 +3,11 @@
 //! Each side sends `Hello`, then every pending outbox event in order, then new
 //! events as they're queued. Every received event is applied and acked, even an
 //! invalid one, so a bad event never blocks the queue.
+//!
+//! Custom emoji go beside the outbox: each side sends its whole list when the
+//! session starts and whenever it changes, and asks for the pictures it lacks one
+//! at a time, so messages get through in between. Nothing is lost if the other
+//! app is too old to know these frames: it gets the list again once updated.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -11,8 +16,9 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::sync::{mpsc, Notify};
 
 use crate::apply::{apply_remote, mark_delivered, ApplyError};
+use crate::emoji::{check_image, hash_of, valid_list, EmojiHash, EmojiRef};
 use crate::messenger::{UiEvent, UiTx};
-use crate::model::Key;
+use crate::model::{now_ms, Key};
 use crate::store::{Store, StoreError};
 use crate::wire::{read_frame, write_frame, Frame, WireError, PROTOCOL_VERSION};
 
@@ -33,6 +39,13 @@ impl From<ApplyError> for SyncError {
     }
 }
 
+/// What the reader asks the writer to send.
+enum Out {
+    Ack([u8; 16]),
+    Want(EmojiHash),
+    Image(EmojiHash),
+}
+
 /// Runs until the connection drops or the peer misbehaves.
 pub async fn run_sync(
     conn: Connection,
@@ -48,10 +61,10 @@ pub async fn run_sync(
         conn.accept_bi().await
     }
     .map_err(|_| WireError::Closed)?;
-    let (ack_tx, ack_rx) = mpsc::unbounded_channel();
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
     tokio::select! {
-        r = writer(send, store.clone(), contact, outbox, ack_rx) => r,
-        r = reader(recv, store, contact, ui, ack_tx) => r,
+        r = writer(send, store.clone(), contact, outbox, out_rx) => r,
+        r = reader(recv, store, contact, ui, out_tx) => r,
     }
 }
 
@@ -60,7 +73,7 @@ async fn writer(
     store: Arc<Store>,
     contact: Key,
     outbox: Arc<Notify>,
-    mut acks: mpsc::UnboundedReceiver<[u8; 16]>,
+    mut out: mpsc::UnboundedReceiver<Out>,
 ) -> Result<(), SyncError> {
     write_frame(
         &mut send,
@@ -70,12 +83,19 @@ async fn writer(
     )
     .await?;
     let mut sent: HashSet<[u8; 16]> = HashSet::new();
+    let mut emojis: Option<Vec<EmojiRef>> = None;
     loop {
         // Register interest before reading the outbox, so nothing queued in
         // between is missed.
         let notified = outbox.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
+
+        let list = store.my_emojis()?;
+        if emojis.as_ref() != Some(&list) {
+            write_frame(&mut send, &Frame::Emojis { list: list.clone() }).await?;
+            emojis = Some(list);
+        }
 
         let pending = store.pending(&contact)?;
         let ids: HashSet<_> = pending.iter().map(|e| e.id).collect();
@@ -88,15 +108,47 @@ async fn writer(
 
         tokio::select! {
             _ = &mut notified => {}
-            id = acks.recv() => {
-                let Some(id) = id else { return Ok(()) };
-                write_frame(&mut send, &Frame::Ack { id }).await?;
-                while let Ok(id) = acks.try_recv() {
-                    write_frame(&mut send, &Frame::Ack { id }).await?;
+            o = out.recv() => {
+                let Some(o) = o else { return Ok(()) };
+                write_out(&mut send, &store, o).await?;
+                while let Ok(o) = out.try_recv() {
+                    write_out(&mut send, &store, o).await?;
                 }
             }
         }
     }
+}
+
+async fn write_out(send: &mut SendStream, store: &Store, out: Out) -> Result<(), SyncError> {
+    let frame = match out {
+        Out::Ack(id) => Frame::Ack { id },
+        Out::Want(hash) => Frame::WantEmoji { hash },
+        Out::Image(hash) => {
+            // Only what I offer them: a hash alone gets nothing else out of here.
+            let offered = store.my_emojis()?.iter().any(|e| e.hash == hash);
+            let data = if offered {
+                store.emoji_image(&hash)?
+            } else {
+                None
+            };
+            Frame::EmojiImage { hash, data }
+        }
+    };
+    Ok(write_frame(send, &frame).await?)
+}
+
+/// Asks for the next picture on the contact's list that isn't here, once per session.
+fn want_next(
+    store: &Store,
+    contact: &Key,
+    asked: &mut HashSet<EmojiHash>,
+    out: &mpsc::UnboundedSender<Out>,
+) -> Result<(), SyncError> {
+    let missing = store.missing_emoji_images(contact)?;
+    if let Some(hash) = missing.into_iter().find(|h| asked.insert(*h)) {
+        let _ = out.send(Out::Want(hash));
+    }
+    Ok(())
 }
 
 async fn reader(
@@ -104,13 +156,15 @@ async fn reader(
     store: Arc<Store>,
     contact: Key,
     ui: UiTx,
-    acks: mpsc::UnboundedSender<[u8; 16]>,
+    out: mpsc::UnboundedSender<Out>,
 ) -> Result<(), SyncError> {
+    // Pictures asked for in this session.
+    let mut asked: HashSet<EmojiHash> = HashSet::new();
     loop {
         let frame = match read_frame(&mut recv).await {
             Ok(f) => f,
             Err(WireError::UnknownEvent(id)) => {
-                let _ = acks.send(id);
+                let _ = out.send(Out::Ack(id));
                 continue;
             }
             Err(WireError::UnknownFrame) => continue,
@@ -141,7 +195,7 @@ async fn reader(
                     Err(ApplyError::Store(e)) => return Err(e.into()),
                     Err(_) => {} // Invalid or not allowed: ack and ignore.
                 }
-                let _ = acks.send(ev.id);
+                let _ = out.send(Out::Ack(ev.id));
             }
             Frame::Ack { id } => {
                 store.ack(&contact, &id)?;
@@ -151,6 +205,27 @@ async fn reader(
                         let _ = ui.send(UiEvent::Message(m));
                     }
                 }
+            }
+            Frame::Emojis { list } => {
+                if valid_list(&list) {
+                    store.set_contact_emojis(&contact, &list)?;
+                    let _ = ui.send(UiEvent::Emojis { contact });
+                    want_next(&store, &contact, &mut asked, &out)?;
+                }
+            }
+            Frame::WantEmoji { hash } => {
+                let _ = out.send(Out::Image(hash));
+            }
+            Frame::EmojiImage { hash, data } => {
+                if !asked.contains(&hash) {
+                    continue;
+                }
+                let good = data.filter(|d| hash_of(d) == hash && check_image(d).is_some());
+                if let Some(d) = good {
+                    store.save_emoji_image(&hash, &d, now_ms())?;
+                    let _ = ui.send(UiEvent::Emojis { contact });
+                }
+                want_next(&store, &contact, &mut asked, &out)?;
             }
             Frame::Done => return Ok(()),
         }

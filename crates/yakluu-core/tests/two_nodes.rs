@@ -425,6 +425,7 @@ async fn unknown_event_is_acked_and_queue_continues() {
             reply_to: None,
             attachments: vec![],
             preview: None,
+            emojis: vec![],
         },
     };
     tx.write_all(&encode(&Frame::Event(ev)).unwrap())
@@ -523,4 +524,166 @@ async fn contact_added_and_message_sent_from_a_plain_thread() {
         _ => None,
     })
     .await;
+}
+
+/// A small picture nobody else has.
+fn emoji_png(shade: u8) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(16, 16, image::Rgb([shade, 1, 2]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn emojis_sync_both_ways_and_follow_changes() {
+    let (a, b) = pair().await;
+    let (ka, kb) = (a.key(), b.key());
+    wait_until(|| a.m.state(&kb) == ConnState::Direct && b.m.state(&ka) == ConnState::Direct).await;
+    // Several, so each picture has to be asked for after the one before it.
+    for i in 0..5 {
+        a.store
+            .add_my_emoji(&format!("e{i}"), &emoji_png(i), 1)
+            .unwrap();
+    }
+    b.store.add_my_emoji("dog", &emoji_png(99), 1).unwrap();
+    a.m.emojis_changed();
+    b.m.emojis_changed();
+    wait_until(|| {
+        b.store.contact_emojis(&ka).unwrap().len() == 5
+            && b.store.missing_emoji_images(&ka).unwrap().is_empty()
+            && a.store.contact_emojis(&kb).unwrap().len() == 1
+            && a.store.missing_emoji_images(&kb).unwrap().is_empty()
+    })
+    .await;
+    let got = b.store.contact_emojis(&ka).unwrap();
+    assert_eq!(
+        b.store.emoji_image(&got[3].hash).unwrap().unwrap(),
+        emoji_png(3)
+    );
+
+    a.store.rename_my_emoji("e0", "zero").unwrap();
+    a.store.remove_my_emoji("e1").unwrap();
+    a.m.emojis_changed();
+    wait_until(|| {
+        let names: Vec<_> = b.store.contact_emojis(&ka).unwrap();
+        names.len() == 4 && names.iter().any(|e| e.name == "zero")
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn emojis_added_while_apart_arrive_on_connecting() {
+    let (sa, sb): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let (store_a, store_b) = (mem_store(), mem_store());
+    add(&store_a, pubkey(&sb));
+    add(&store_b, pubkey(&sa));
+    store_a.add_my_emoji("cat", &emoji_png(5), 1).unwrap();
+    // B remembers one that A has since removed.
+    store_b
+        .set_contact_emojis(
+            &pubkey(&sa),
+            &[yakluu_core::emoji::EmojiRef {
+                name: "gone".into(),
+                hash: [3; 32],
+            }],
+        )
+        .unwrap();
+    let a = start(sa, store_a).await;
+    let mut b = start(sb, store_b).await;
+    introduce(&a, &b).await;
+    let ka = a.key();
+    wait_until(|| {
+        let l = b.store.contact_emojis(&ka).unwrap();
+        l.len() == 1 && l[0].name == "cat" && b.store.missing_emoji_images(&ka).unwrap().is_empty()
+    })
+    .await;
+    wait_for(&mut b.rx, |e| {
+        matches!(e, UiEvent::Emojis { contact } if *contact == ka).then_some(())
+    })
+    .await;
+}
+
+/// A peer that sends pictures nobody asked for, or the wrong ones, gets nowhere, and
+/// can't read pictures that aren't on my list.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_frames_from_a_hostile_peer_are_checked() {
+    use yakluu_core::emoji::{hash_of, EmojiRef};
+    use yakluu_core::wire::{encode, read_frame, Frame};
+    let raw = node(rand::random()).await;
+    let ka = raw.public_key();
+    let store_b = mem_store();
+    add(&store_b, ka);
+    let secret = emoji_png(77);
+    store_b
+        .save_emoji_image(&hash_of(&secret), &secret, yakluu_core::now_ms())
+        .unwrap();
+    let mine = emoji_png(78);
+    store_b.add_my_emoji("mine", &mine, 1).unwrap();
+    let b = start(rand::random(), store_b).await;
+    let conn = raw
+        .connect_alpn(
+            b.key(),
+            Some(b.node.local_addr_for_tests().await),
+            CHAT_ALPN,
+        )
+        .await
+        .unwrap();
+    let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+    let (one, two, unasked) = (emoji_png(1), emoji_png(2), emoji_png(3));
+    let e = |name: &str, d: &[u8]| EmojiRef {
+        name: name.into(),
+        hash: hash_of(d),
+    };
+    let mut frames = vec![
+        Frame::Hello { version: 1 },
+        Frame::EmojiImage {
+            hash: hash_of(&unasked),
+            data: Some(unasked.clone()),
+        },
+        Frame::Emojis {
+            list: vec![e("one", &one), e("two", &two)],
+        },
+        // Refused as a whole: the good list above stays.
+        Frame::Emojis {
+            list: vec![e("../x", &one)],
+        },
+        Frame::WantEmoji {
+            hash: hash_of(&secret),
+        },
+        Frame::WantEmoji {
+            hash: hash_of(&mine),
+        },
+    ];
+    for f in frames.drain(..) {
+        tx.write_all(&encode(&f).unwrap()).await.unwrap();
+    }
+    let mut asked = Vec::new();
+    let mut served = Vec::new();
+    tokio::time::timeout(WAIT, async {
+        while asked.len() < 2 || served.len() < 2 {
+            match read_frame(&mut rx).await.unwrap() {
+                Frame::WantEmoji { hash } => {
+                    asked.push(hash);
+                    // The first gets another picture's bytes; it must still ask for the next.
+                    let data = Some(two.clone());
+                    let f = Frame::EmojiImage { hash, data };
+                    tx.write_all(&encode(&f).unwrap()).await.unwrap();
+                }
+                Frame::EmojiImage { hash, data } => served.push((hash, data)),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("asks for both pictures and answers both requests");
+    assert_eq!(asked, [hash_of(&one), hash_of(&two)]);
+    assert_eq!(
+        served,
+        [(hash_of(&secret), None), (hash_of(&mine), Some(mine))]
+    );
+    wait_until(|| b.store.emoji_image(&hash_of(&two)).unwrap().is_some()).await;
+    assert_eq!(b.store.emoji_image(&hash_of(&one)).unwrap(), None);
+    assert_eq!(b.store.emoji_image(&hash_of(&unasked)).unwrap(), None);
+    assert_eq!(b.store.contact_emojis(&ka).unwrap().len(), 2);
 }
