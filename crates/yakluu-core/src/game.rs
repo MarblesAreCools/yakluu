@@ -66,6 +66,23 @@ impl Store {
         rows.map(|r| r.map_err(io)).collect()
     }
 
+    /// The games in a chat, newest first: how each began, and how many moves since.
+    pub fn games(&self, chat: &Key) -> Result<Vec<(MsgId, String, u32)>, StoreError> {
+        let db = self.db();
+        let mut q = db
+            .prepare(
+                "SELECT m.id, g.data,
+                        (SELECT count(*) FROM game_moves x WHERE x.game = m.id AND x.n > 0)
+                 FROM messages m JOIN game_moves g ON g.game = m.id AND g.n = 0
+                 WHERE m.contact = ?1 ORDER BY m.ts DESC, m.id DESC",
+            )
+            .map_err(io)?;
+        let rows = q
+            .query_map([&chat[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(io)?;
+        rows.map(|r| r.map_err(io)).collect()
+    }
+
     /// What was said when the game on this message began. None if it's just a message.
     pub fn game_start(&self, m: &Message) -> Result<Option<String>, StoreError> {
         let author = m.from.or((!m.from_me).then_some(m.contact));
@@ -265,6 +282,8 @@ mod tests {
             .map(|x| x.data)
             .collect();
         assert_eq!(all, ["{}", "e4", "e5"]);
+        assert_eq!(s.games(&SOFIA).unwrap(), [(m.id, "{}".into(), 2)]);
+        assert!(s.games(&PABLO).unwrap().is_empty());
         // Gone with its message, sent or not.
         local_delete(&s, &m.id).unwrap();
         assert!(s.moves(&m.id).unwrap().is_empty());

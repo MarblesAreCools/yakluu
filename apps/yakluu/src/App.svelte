@@ -5,6 +5,7 @@
   import { isWeb } from "./lib/transport";
   import { app } from "./lib/app.svelte";
   import { calls } from "./lib/calls.svelte";
+  import { games } from "./lib/games/games.svelte";
   import { sizeText } from "./lib/media";
   import { d } from "./lib/motion.svelte";
   import AddContact from "./lib/components/AddContact.svelte";
@@ -35,6 +36,11 @@
   function noBrowserMenu(e: MouseEvent) {
     if (!(e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable]")) e.preventDefault();
   }
+
+  // Whose turn it is in each chat's latest games, for the list.
+  $effect(() => {
+    for (const c of app.chats) for (const m of (app.messages[c.key] ?? []).filter((m) => m.game).slice(-5)) games.load(m);
+  });
 
   onMount(() => {
     app.init();

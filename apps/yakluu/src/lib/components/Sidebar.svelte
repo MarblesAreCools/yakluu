@@ -3,6 +3,7 @@
   import { flip } from "svelte/animate";
   import { fly, scale } from "svelte/transition";
   import { app } from "../app.svelte";
+  import { games } from "../games/games.svelte";
   import { calls } from "../calls.svelte";
   import { d } from "../motion.svelte";
   import type { ChatItem } from "../types";
@@ -86,6 +87,7 @@
           <div class="row">
             <span class="n">{c.name}</span>
             {#if calls.with(c.key)}<span class="incall" role="img" aria-label="In a call" title="In a call"><Icon name="phone" size={11} /></span>{/if}
+            {#if games.waiting(c.key).length}<span class="incall" role="img" aria-label="A game waits for you" title="A game waits for you"><Icon name="games" size={13} /></span>{/if}
             {#if c.contact && (c.contact.state === "relay" || c.contact.state === "connecting")}<Badge state={c.contact.state} />{/if}
             {#if app.messages[c.key]?.length}{@const ts = app.messages[c.key].at(-1)!.ts}<time title={new Date(ts).toLocaleString()}>{when(ts)}</time>{/if}
           </div>

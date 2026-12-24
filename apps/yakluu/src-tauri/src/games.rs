@@ -73,6 +73,29 @@ pub fn game_moves_impl(core: &AppCore, id: &str) -> Result<Vec<MoveView>, String
     Ok(moves.iter().map(|m| move_view(&r.store, m)).collect())
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct GameItem {
+    pub id: String,
+    pub start: String,
+    /// How many since it began.
+    pub moves: u32,
+}
+
+/// The games in a chat, newest first.
+pub fn game_list_impl(core: &AppCore, contact: &str) -> Result<Vec<GameItem>, String> {
+    let games = core.running()?.store.games(&key_from_hex(contact)?);
+    let item = |(id, start, moves): (_, _, _)| GameItem {
+        id: hex::encode::<[u8; 16]>(id),
+        start,
+        moves,
+    };
+    Ok(games
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(item)
+        .collect())
+}
+
 pub fn game_play_impl(core: &AppCore, id: &str, data: &str) -> Result<(), String> {
     core.running()?.messenger.play(&id_from_hex(id)?, data);
     Ok(())
@@ -96,6 +119,11 @@ pub fn game_move(core: State<'_, AppCore>, id: String, n: u32, data: String) -> 
 #[tauri::command]
 pub fn game_moves(core: State<'_, AppCore>, id: String) -> Result<Vec<MoveView>, String> {
     game_moves_impl(&core, &id)
+}
+
+#[tauri::command]
+pub fn game_list(core: State<'_, AppCore>, contact: String) -> Result<Vec<GameItem>, String> {
+    game_list_impl(&core, &contact)
 }
 
 #[tauri::command]

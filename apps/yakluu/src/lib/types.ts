@@ -2,6 +2,8 @@ export type ConnState = "offline" | "connecting" | "direct" | "relay";
 export type Status = "sending" | "waiting" | "delivered" | "received";
 
 export interface Me {
+  /** My public key (an older computer doesn't say). */
+  key?: string;
   code: string;
   name: string;
   avatar_b64: string | null;
@@ -121,6 +123,22 @@ export interface MessageView {
   from?: string | null;
   /** In a group, who hasn't got this message of mine yet. */
   waiting_for?: string[];
+  /** It's a game: how it began (a Start in games/engine.ts, as JSON). */
+  game?: string | null;
+}
+
+/** A move in a game, by the public key `who`. Number 0 began it. */
+export interface MoveView {
+  who: string;
+  n: number;
+  data: string;
+}
+
+/** A game in a chat, and how many moves were made in it. */
+export interface GameItem {
+  id: string;
+  start: string;
+  moves: number;
 }
 
 /** A custom emoji: its name, and its picture's hash. */
@@ -199,6 +217,8 @@ export type UiEvent =
   /** `picture`: only that one arrived; without it, a list changed. */
   | { type: "emojis"; picture?: string | null }
   | { type: "vault" }
+  | { type: "move"; game: string; move: MoveView }
+  | { type: "play"; game: string; from: string; data: string }
   | { type: "disk"; disk: DiskView }
   | { type: "vault_progress"; id: string; done: number; total: number }
   | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number }

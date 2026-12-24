@@ -154,7 +154,43 @@
   };
   const TINY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
 
+  // Games: the moves by message. Everyone goes by their key; mine is me.key.
+  me.key ??= "11".repeat(32);
+  const gameMoves = structuredClone(cfg.game_moves || {});
+  const addMove = (game, move) => {
+    const list = (gameMoves[game] ||= []);
+    if (list.some((m) => m.who === move.who && m.n === move.n)) return;
+    list.push(move);
+    emit("ui-event", { type: "move", game, move: structuredClone(move) });
+  };
+  const message = (id, contact, from_me, body, more = {}) => ({
+    id, contact, from_me, ts: Date.now(), body, reply_to: null, edited: false, pinned: false,
+    status: from_me ? "delivered" : "received", reactions: [], attachments: [], preview: null, emojis: [], from: null, waiting_for: [], game: null, ...more,
+  });
+
   const handlers = {
+    game_start: ({ contact, text, start }) => {
+      const m = message(hexId(), contact, true, text, { game: start });
+      (messages[contact] ||= []).push(m);
+      gameMoves[m.id] = [{ who: me.key, n: 0, data: start }];
+      emit("ui-event", { type: "message", message: structuredClone(m) });
+      window.__mock.outside?.({ type: "start", id: m.id, text, start });
+      return structuredClone(m);
+    },
+    game_move: ({ id, n, data }) => {
+      if ((gameMoves[id] || []).some((m) => m.who === me.key && m.n === n)) throw "That isn't valid.";
+      const move = { who: me.key, n, data };
+      addMove(id, move);
+      window.__mock.outside?.({ type: "move", id, move });
+      return null;
+    },
+    game_moves: ({ id }) => structuredClone(gameMoves[id] || []),
+    game_list: ({ contact }) =>
+      (messages[contact] || []).filter((m) => m.game).reverse().map((m) => ({ id: m.id, start: m.game, moves: (gameMoves[m.id] || []).filter((x) => x.n).length })),
+    game_play: ({ id, data }) => {
+      window.__mock.outside?.({ type: "play", id, data });
+      return null;
+    },
     "plugin:dialog|open": () => structuredClone(pick),
     "plugin:opener|open_url": ({ url }) => {
       window.__mock.opened.push(url);
@@ -635,6 +671,18 @@
 
   window.__mock = {
     calls,
+    /** Set by tests/table.ts: gets what goes out in a game. */
+    outside: null,
+    /** What `who` did in a game, at their computer. */
+    fromOutside(who, contact, x) {
+      if (x.type === "start") {
+        const m = message(x.id, contact, false, x.text, { game: x.start });
+        (messages[contact] ||= []).push(m);
+        gameMoves[x.id] = [{ who, n: 0, data: x.start }];
+        emit("ui-event", { type: "message", message: structuredClone(m) });
+      } else if (x.type === "move") addMove(x.id, x.move);
+      else emit("ui-event", { type: "play", game: x.id, from: who, data: x.data });
+    },
     /** Emoji pictures being read now, and the most at once. */
     emojiLoads: 0,
     emojiLoadsMost: 0,

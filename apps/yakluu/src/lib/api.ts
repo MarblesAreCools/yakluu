@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { DiskView, CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, FilePage, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, LiveFolder, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
+import type { DiskView, CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, FilePage, GameItem, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, LiveFolder, Me, MessageView, MoveView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -74,6 +74,14 @@ export const api = {
   /** What I changed while I could only view goes to them after all. */
   liveRelease: (id: string) => invoke<null>("live_release", { id }),
   liveOpen: (id: string) => invoke<null>("live_open", { id }),
+  // Games. `text`: what an app that doesn't know them shows.
+  gameStart: (contact: string, text: string, start: string) => invoke<MessageView>("game_start", { contact, text, start }),
+  /** `n` must be my next one, or it's refused. */
+  gameMove: (id: string, n: number, data: string) => invoke<null>("game_move", { id, n, data }),
+  gameMoves: (id: string) => invoke<MoveView[]>("game_moves", { id }),
+  gameList: (contact: string) => invoke<GameItem[]>("game_list", { contact }),
+  /** A note to whoever is here now. It isn't kept. */
+  gamePlay: (id: string, data: string) => invoke<null>("game_play", { id, data }),
   // Attachments.
   attachPaths: (paths: string[]) => invoke<Staged[]>("attach_paths", { paths }),
   uploadBegin: (name: string, size: number) => invoke<string>("upload_begin", { name, size }),

@@ -7,6 +7,9 @@
   import { callLineText, calls } from "../calls.svelte";
   import { customEmojis } from "../customEmoji.svelte";
   import { drafts } from "../drafts";
+  import { run, suggestions, type Command } from "../games/commands";
+  import { games } from "../games/games.svelte";
+  import type { Options } from "../games/engine";
   import { d, motion } from "../motion.svelte";
   import { addPoster, mediaPreview, saveFile, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
   import { isWeb } from "../transport";
@@ -21,6 +24,9 @@
   import EmojiText from "./EmojiText.svelte";
   import GroupPanel from "./GroupPanel.svelte";
   import FilesPanel from "./FilesPanel.svelte";
+  import GameView from "./GameView.svelte";
+  import GamesPicker from "./GamesPicker.svelte";
+  import GameIcon from "./GameIcon.svelte";
   import GifPicker from "./GifPicker.svelte";
   import LinkCard from "./LinkCard.svelte";
   import Message from "./Message.svelte";
@@ -515,6 +521,7 @@
     const body = text.trim();
     const files = editing ? [] : chips.filter((c) => c.uploading === undefined);
     if ((!body && !files.length) || (files.length && adding) || sending || app.sendingPaused) return;
+    if (!editing && !files.length && (await command(body))) return;
     sending = true;
     error = null;
     const draft = text;
@@ -551,9 +558,60 @@
     }
   }
 
+  // Games.
+  const game = $derived(byId.get(games.open[chat] ?? "") ?? null);
+  const turns = $derived(over ? 0 : games.waiting(chat).length);
+  const openGames = (id?: string, opt?: Options) => (games.picking = { chat, game: id, opt });
+  const commands = $derived(editing || over ? [] : suggestions(text));
+  let at = $state(0);
+  $effect(() => {
+    commands;
+    at = 0;
+  });
+
+  /** Does what's after the slash. False if it's just a message. */
+  async function command(said: string): Promise<boolean> {
+    const a = run(said);
+    if (!a) return false;
+    error = null;
+    if ("error" in a) error = a.error;
+    else {
+      const draft = text;
+      text = "";
+      try {
+        if ("open" in a) openGames();
+        else if ("say" in a) await app.send(chat, a.say, replyTo?.id ?? null);
+        else openGames(a.game.id, a.opt);
+        if ("say" in a) replyTo = null;
+      } catch (e) {
+        error = errText(e);
+        text ||= draft;
+      }
+    }
+    return true;
+  }
+
+  function complete(c: Command) {
+    const alone = c.game || ["games", "flip", "shrug", "tableflip"].includes(c.name);
+    if (alone) command(`/${c.name}`);
+    else text = `/${c.name} `;
+    box?.focus();
+  }
+
+  /** What they say while I'm in a game, for a moment. */
+  let latest = $state<{ name: string; text: string } | null>(null);
+  $effect(() => {
+    if (!app.arrivals || !untrack(() => game)) return;
+    const m = untrack(() => msgs.findLast((x) => !x.from_me));
+    if (!m || m.game) return;
+    latest = { name: untrack(() => who(m).name), text: untrack(() => label(m)) };
+    const t = setTimeout(() => (latest = null), 6000);
+    return () => clearTimeout(t);
+  });
+
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || over || groupOpen || menu || picker || gifs || confirming || pinsOpen || filesOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || games.picking || game || over || groupOpen || menu || picker || gifs || confirming || pinsOpen || filesOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     // Space presses whatever button has focus; it never starts a message.
     if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
@@ -563,6 +621,20 @@
   }
 
   function keydown(e: KeyboardEvent) {
+    if (commands.length && !e.isComposing) {
+      const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+      if (step || e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        if (step) at = (at + step + commands.length) % commands.length;
+        else complete(commands[at]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        text = "";
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       submit();
@@ -571,7 +643,7 @@
       cancelContext();
     } else if (e.key === "ArrowUp" && !text) {
       // Like most chat apps: ↑ in an empty box edits your last message.
-      const mine = msgs.findLast((m) => m.from_me);
+      const mine = msgs.findLast((m) => m.from_me && !m.game);
       if (mine) {
         e.preventDefault();
         startEdit(mine);
@@ -695,6 +767,9 @@
     onconfirm={() => { remove(m); confirming = null; }} />
 {/if}
 
+{#if games.picking?.chat === chat}
+  <GamesPicker {contact} {group} game={games.picking.game} opt={games.picking.opt} onclose={() => (games.picking = null)} />
+{/if}
 {#if group && groupOpen}<GroupPanel {group} onclose={() => (groupOpen = false)} />{/if}
 {#if hiding}
   <Modal title="Delete this chat?" onclose={() => (hiding = false)} width={420}>
@@ -823,11 +898,15 @@
             return null;
           })}
           onpicker={(x, y) => showPicker(x, y, m.id)}
+          onplay={() => (games.open[chat] = m.id)}
           flash={flash === m.id}
         />
         {/if}
       {/each}
     </div>
+    {#if game}
+      {#key game.id}<GameView m={game} {latest} onclose={() => delete games.open[chat]} />{/key}
+    {/if}
     {#if pill}
       <button class="pill" transition:fly={{ y: 12, duration: d(180) }} onclick={() => show(null).then(() => toBottom(true))}>↓ New message</button>
     {/if}
@@ -862,6 +941,16 @@
         }} />
       </div>
     {/if}
+    {#if commands.length}
+      <div class="cmds" role="listbox" aria-label="Commands" transition:slide={{ duration: d(120) }}>
+        {#each commands as c, i (c.name)}
+          <button class="cmd" role="option" aria-selected={i === at} onpointerenter={() => (at = i)} onclick={() => complete(c)}>
+            {#if c.game}<GameIcon id={c.game.id} size={26} />{:else}<span class="slash">/</span>{/if}
+            <b>/{c.name}</b> <span>{c.hint}</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
     <div class="row">
       <button class="attach" aria-label="Attach files" title="Attach files" disabled={chips.length >= MAX_FILES || !!editing}
         onclick={pickFiles}><Icon name="clip" size={20} /></button>
@@ -879,6 +968,8 @@
         <button class="gifbtn" aria-label="GIFs" title="GIFs" aria-expanded={!!gifs} aria-haspopup="dialog" data-gif-opener
           disabled={!!editing} onclick={openGifs}>GIF</button>
       {/if}
+      <button class="attach" aria-label={turns ? `Games, ${turns} waiting for you` : "Games"} title="Games" aria-haspopup="dialog" disabled={!!editing} class:waits={turns > 0}
+        onclick={() => openGames()}><Icon name="games" size={20} /></button>
       <textarea
         bind:this={box}
         bind:value={text}
@@ -896,6 +987,13 @@
 </section>
 
 <style>
+  .cmds { max-height: min(300px, 40vh); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 6px; margin-bottom: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  .cmd { display: flex; align-items: center; gap: 9px; flex: none; text-align: left; background: none; border: 0; border-radius: 8px; padding: 6px 9px; }
+  .cmd[aria-selected="true"] { background: var(--panel2); }
+  .cmd > span:last-child { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .slash { width: 26px; text-align: center; color: var(--dim); font-weight: 700; }
+  .waits { position: relative; }
+  .waits::after { content: ""; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
   .over { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; padding: 14px 16px; border-top: 1px solid var(--line); color: var(--muted); }
   .askrow { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
   .main { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }

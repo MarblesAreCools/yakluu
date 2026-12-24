@@ -281,6 +281,8 @@ async fn a_game_is_played_in_a_group() {
         seen[1]["data"],
         if key(&a) < key(&b) { "e4" } else { start }
     );
+    let list = phone("game_list", serde_json::json!({ "contact": g })).unwrap();
+    assert_eq!((&list[0]["id"], &list[0]["moves"]), (&m.id.clone().into(), &1.into()));
     delete_impl(&a, &m.id).unwrap();
     until("it's gone", || all(&b).is_empty() && all(&c).is_empty()).await;
     hints.abort();

@@ -3,6 +3,7 @@ import { api, errText, PAGE, RETAIN } from "./api";
 import { calls } from "./calls.svelte";
 import { customEmojis } from "./customEmoji.svelte";
 import { drafts } from "./drafts";
+import { games } from "./games/games.svelte";
 import { isWeb } from "./transport";
 import { vault } from "./vault.svelte";
 import type { DiskView, ChatItem, ContactView, DeviceView, GroupView, InitialState, Me, MessageView, PersonView, RemoteState, UiEvent } from "./types";
@@ -176,6 +177,7 @@ class AppState {
     if (this.selected) this.loadPins(this.selected);
     customEmojis.refresh();
     vault.refresh();
+    games.reload();
   }
 
   /** Phone: sending waits until the computer is reachable. */
@@ -308,6 +310,12 @@ class AppState {
         break;
       case "disk":
         this.disk = ev.disk;
+        break;
+      case "move":
+        games.moved(ev.game, ev.move);
+        break;
+      case "play":
+        games.heard(ev.game, ev.from, ev.data);
         break;
       case "vault":
         vault.refresh();

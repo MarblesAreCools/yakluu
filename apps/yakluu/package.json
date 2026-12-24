@@ -12,7 +12,8 @@
     "build:web": "vite build --config vite.web.config.ts",
     "dev:web": "vite --config vite.web.config.ts",
     "preview:web": "vite preview --config vite.web.config.ts",
-    "test:scripts": "node --test scripts/*.test.mjs"
+    "test:scripts": "node --test scripts/*.test.mjs",
+    "test:games": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test tests/games/*.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

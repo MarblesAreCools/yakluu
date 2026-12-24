@@ -64,6 +64,7 @@ pub const ALLOWED: &[&str] = &[
     "game_start",
     "game_move",
     "game_moves",
+    "game_list",
     "game_play",
 ];
 
@@ -509,6 +510,10 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
         "game_moves" => {
             let x: IdArg = args(a)?;
             out(games::game_moves_impl(core, &x.id)?)
+        }
+        "game_list" => {
+            let x: ContactArg = args(a)?;
+            out(games::game_list_impl(core, &x.contact)?)
         }
         "game_play" => {
             let x: GamePlayArgs = args(a)?;

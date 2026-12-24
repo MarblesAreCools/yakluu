@@ -8,10 +8,11 @@
   import LinkCard from "./LinkCard.svelte";
   import Avatar from "./Avatar.svelte";
   import CustomEmoji from "./CustomEmoji.svelte";
+  import GameCard from "./GameCard.svelte";
   import EmojiText from "./EmojiText.svelte";
 
   let {
-    m, name, avatar, replyText, replyEmojis, onreply, onreact, onmenu, onpicker, onopen, onsave, onretry, flash = false, first = true, last = true,
+    m, name, avatar, replyText, replyEmojis, onreply, onreact, onmenu, onpicker, onopen, onsave, onretry, onplay, flash = false, first = true, last = true,
     author = null, nameOf = () => "", readonly = false, animate = () => true,
   }: {
     m: MessageView; name: string; avatar: string | null; replyText: string | null; replyEmojis?: EmojiRef[];
@@ -29,6 +30,8 @@
     readonly?: boolean;
     /** False while messages come into view by scrolling, rather than arrive. */
     animate?: () => boolean;
+    /** Opens the game on this message. */
+    onplay: () => void;
     onreply: () => void; onreact: (emoji: string, on: boolean) => void;
     /** Open the emoji picker to react, with its corner at (x, y). */
     onpicker: (x: number, y: number) => void;
@@ -118,7 +121,7 @@
     <div class="bub" class:pinned={m.pinned} title={showMeta ? undefined : full}>
       {#if replyText !== null}<div class="reply">↪ <EmojiText text={replyText} emojis={replyEmojis} /></div>{/if}
       {#if hasAtts}<Attachments {m} {onopen} {onsave} {onretry} />{/if}
-      {#if m.body || !hasAtts}<span class="text">{#each pieces(m.body) as piece, i (i)}{#if piece.url}<a href={piece.url}
+      {#if m.game}<GameCard {m} {onplay} />{:else if m.body || !hasAtts}<span class="text">{#each pieces(m.body) as piece, i (i)}{#if piece.url}<a href={piece.url}
         onclick={(e) => { e.preventDefault(); openLink(piece.url).catch(() => {}); }}>{piece.text}</a>{:else}<EmojiText text={piece.text} emojis={m.emojis} />{/if}{/each}</span>{/if}
       {#if m.preview}<LinkCard p={m.preview} msg={m.id} />{/if}
     </div>

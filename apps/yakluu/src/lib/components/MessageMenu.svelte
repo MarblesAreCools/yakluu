@@ -105,7 +105,7 @@
   {/if}
   {#if !readonly}
   <button role="menuitem" onclick={pick(onreply)}><span>Reply</span><span class="ic"><Icon name="reply" size={16} /></span></button>
-  {#if m.from_me}
+  {#if m.from_me && !m.game}
     <button role="menuitem" onclick={pick(onedit)}><span>Edit message</span><span class="ic"><Icon name="edit" size={16} /></span></button>
   {/if}
   <button role="menuitem" onclick={pick(onpin)}><span>{m.pinned ? "Unpin message" : "Pin message"}</span><span class="ic"><Icon name="pin" size={16} /></span></button>

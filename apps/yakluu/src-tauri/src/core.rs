@@ -331,6 +331,7 @@ pub fn arrival(ev: &UiEvent) -> Option<Key> {
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct MeView {
+    pub key: String,
     pub code: String,
     pub name: String,
     pub avatar_b64: Option<String>,
@@ -562,6 +563,7 @@ impl Running {
     pub fn me(&self) -> Result<MeView, String> {
         let p = self.store.my_profile().map_err(|e| e.to_string())?;
         Ok(MeView {
+            key: hex::encode(self.node.public_key()),
             code: self.node.my_code().encode(),
             name: p.name,
             avatar_b64: b64(&p.avatar),

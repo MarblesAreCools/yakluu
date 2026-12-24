@@ -422,6 +422,7 @@ pub fn run() {
             games::game_start,
             games::game_move,
             games::game_moves,
+            games::game_list,
             games::game_play,
             disk::disk_retry,
             vault::vault_save,
