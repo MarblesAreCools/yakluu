@@ -5,6 +5,7 @@
 </script>
 
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { slide } from "svelte/transition";
   import { d } from "../motion.svelte";
   import { sizeText } from "../media";
@@ -26,7 +27,7 @@
         <span class="sub">{c.uploading !== undefined ? `Adding… ${c.uploading}%` : sizeText(c.size)}</span>
       </span>
       {#if c.uploading === undefined}
-        <button class="x" aria-label="Remove {c.name}" title="Remove" onclick={() => onremove(c)}>✕</button>
+        <button class="x" aria-label="Remove {c.name}" title="Remove" onclick={() => onremove(c)}><Icon name="close" size={14} /></button>
       {/if}
     </li>
   {/each}

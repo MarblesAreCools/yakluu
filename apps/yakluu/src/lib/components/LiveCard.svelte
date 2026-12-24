@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { slide } from "svelte/transition";
   import { app } from "../app.svelte";
   import { d } from "../motion.svelte";
@@ -43,7 +44,7 @@
 <li class="entry live" class:bad={!!problem} aria-label="Live folder {l.name}">
   <div class="line">
     <button class="folder" aria-expanded={open} aria-label="{open ? 'Hide' : 'Show'} the files in {l.name}" onclick={() => (open = !open)}>
-      <span class="icon" aria-hidden="true">{open ? "📂" : "📁"}<i></i></span>
+      <span class="icon" aria-hidden="true"><Icon name={open ? "opened" : "folder"} size={20} /><i></i></span>
       <span class="t">
         <span class="name">{l.name}<b class="tag">Live</b>{#if fresh}<b class="new">New</b>{/if}</span>
         <span class="meta">
@@ -55,7 +56,7 @@
     </button>
     {#if l.root}
       <button class="btn small" onclick={() => onopen(l)}>Open folder</button>
-      {#if !l.mine}<button class="act" aria-label="Stop keeping it here" title="Stop keeping it here" onclick={() => onstop(l)}>✕</button>{/if}
+      {#if !l.mine}<button class="act" aria-label="Stop keeping it here" title="Stop keeping it here" onclick={() => onstop(l)}><Icon name="close" size={15} /></button>{/if}
     {:else}
       <button class="btn primary small" disabled={keeping} title="A folder on this computer that follows {nameOf(l.contact)}'s" onclick={keep}>Keep on this computer</button>
     {/if}
@@ -76,7 +77,7 @@
             <option value="view">Can view</option>
             <option value="edit">Can edit</option>
           </select>
-          <button class="act" aria-label="Stop sharing with {nameOf(r.contact)}" title="Stop sharing with {nameOf(r.contact)}" onclick={() => onstop(r)}>✕</button>
+          <button class="act" aria-label="Stop sharing with {nameOf(r.contact)}" title="Stop sharing with {nameOf(r.contact)}" onclick={() => onstop(r)}><Icon name="close" size={13} /></button>
         </li>
       {/each}
     </ul>
@@ -97,7 +98,7 @@
   .live.bad { border-color: rgba(239, 100, 97, 0.45) !important; }
   .line { display: flex; align-items: center; gap: 6px; }
   .folder { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: none; border: 0; padding: 0; text-align: left; border-radius: 9px; }
-  .icon { position: relative; font-size: 20px; width: 38px; height: 38px; display: grid; place-items: center; background: var(--panel2); border-radius: 9px; flex: none; }
+  .icon { color: var(--accent); position: relative; font-size: 20px; width: 38px; height: 38px; display: grid; place-items: center; background: var(--panel2); border-radius: 9px; flex: none; }
   .icon i { position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); border: 2px solid var(--panel); }
   .bad .icon i { background: var(--bad); }
   .t { flex: 1; min-width: 0; display: block; }
@@ -108,7 +109,7 @@
   .meta { color: var(--muted); font-size: 12px; display: block; }
   .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
   .small { padding: 5px 11px; font-size: 13px; flex: none; }
-  .act { background: none; border: 0; border-radius: 8px; width: 30px; height: 30px; font-size: 13px; opacity: 0.7; flex: none; transition: background-color 120ms ease, opacity 120ms ease; }
+  .act { display: grid; place-items: center; background: none; border: 0; border-radius: 8px; width: 30px; height: 30px; font-size: 13px; opacity: 0.7; flex: none; transition: background-color 120ms ease, opacity 120ms ease; }
   .act:hover, .act:focus-visible { background: var(--panel2); opacity: 1; }
   .note { margin: 6px 0 0 50px; font-size: 12px; color: var(--muted); }
   .warn { color: #f5a3a1; }

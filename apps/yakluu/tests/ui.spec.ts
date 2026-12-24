@@ -3124,3 +3124,37 @@ test("live_folder_is_news_once", async ({ page }) => {
   await page.getByRole("button", { name: /Sofía/ }).first().click();
   await expect(page.getByRole("button", { name: "Vault", exact: true })).toBeVisible();
 });
+
+// ---- The look of the chat ----
+test("messages_in_a_row_are_grouped", async ({ page }) => {
+  const at = (n: number, from_me: boolean, body: string, min: number, more = {}) =>
+    said(n, from_me ? null : SOFIA_KEY, body, { contact: SOFIA_KEY, from: null, ts: Date.now() - 3_600_000 + min * 60_000, ...more });
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: [
+    at(1, false, "uno", 0), at(2, false, "dos", 1), at(3, false, "tres", 2, { edited: true }), at(4, false, "cuatro", 3),
+    at(5, false, "mucho después", 20),
+    at(6, true, "mine", 21, { status: "delivered" }), at(7, true, "not there yet", 21, { status: "waiting" }), at(8, true, "last", 21, { status: "waiting" }),
+  ] } });
+  await page.getByRole("navigation").getByRole("button", { name: /Sofía/ }).click();
+  const m = (t: string) => page.locator(".msg", { hasText: t });
+  // One picture and one time for a run; a longer pause starts a new one.
+  for (const [t, avatar, time] of [["uno", 1, 0], ["dos", 0, 0], ["tres", 0, 1], ["cuatro", 0, 1], ["mucho", 1, 1], ["mine", 0, 0], ["not there", 0, 1], ["last", 0, 1]] as const) {
+    await expect(m(t).locator(".av"), t).toHaveCount(avatar);
+    await expect(m(t).locator(".meta"), t).toHaveCount(time);
+  }
+  const top = async (t: string) => (await m(t).locator(".bub").boundingBox())!;
+  const [a, b, c, d] = [await top("uno"), await top("dos"), await top("cuatro"), await top("mucho")];
+  expect(a.x).toBe(b.x);
+  expect(b.y - a.y - a.height).toBeLessThan(d.y - c.y - c.height);
+  // The time is still a hover away.
+  await expect(m("dos").locator(".bub")).toHaveAttribute("title", /\d:\d\d/);
+  await shot(page, "chat_grouped");
+});
+
+test("the_list_says_when_the_last_message_came", async ({ page }) => {
+  const last = (ts: number) => ({ [SOFIA_KEY]: [said(1, SOFIA_KEY, "hola", { contact: SOFIA_KEY, from: null, ts })] });
+  await open(page, { first_run: false, contacts: [sofia()], messages: last(Date.now() - 26 * 3_600_000) });
+  const row = page.getByRole("navigation").getByRole("button", { name: /Sofía/ });
+  await expect(row.locator("time")).toHaveText(/Yesterday|day$/);
+  await page.evaluate((k) => (window as any).__mock.receive(k, "ahora"), SOFIA_KEY);
+  await expect(row.locator("time")).toHaveText(/\d:\d\d/);
+});

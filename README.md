@@ -177,6 +177,17 @@ starts when you log in; you can turn that off in your system's login items.
   file says whether it's waiting, on its way or **Delivered**.
 - Adding a file with the same name to the same folder makes a new **version**; the older
   ones stay one click away.
+- **🔗 Link a folder** shares a folder of yours live: whatever you put in it, change or
+  delete shows up on the other side within seconds, with nothing to add or send. For each
+  person, choose **Can view** or **Can edit** (their changes come back into your folder);
+  change it or stop sharing any time.
+  - On their side it's a card in the vault. They can save single files from it, or press
+    **Keep on this computer** for a folder on their disk that follows yours.
+  - If you both change the same file at once, both versions stay: the other person's gets a
+    name like `map (Sofía's copy).rbxl`. What the other person deletes goes to your Trash or
+    Recycle Bin. Stopping deletes nothing.
+  - Hidden files (names that start with a dot, such as `.env` and `.git`), `node_modules`
+    and links are never shared.
 - **⬇** saves a copy to Downloads and shows it there; a folder comes back with its
   folders inside. Nothing is ever opened or replaced for you.
 - **There's no server in between**, so a file travels while both computers are on with

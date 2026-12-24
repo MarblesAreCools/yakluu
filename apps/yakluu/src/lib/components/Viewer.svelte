@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, untrack } from "svelte";
   import { fade } from "svelte/transition";
   import { d } from "../motion.svelte";
@@ -47,7 +48,7 @@
       <span class="name" title={photo.att.name}>{photo.att.name}</span>
       <span class="count">{index + 1} of {photos.length}</span>
       <button onclick={() => onsave(photo)}>Save</button>
-      <button aria-label="Close" title="Close (Esc)" onclick={onclose}>✕</button>
+      <button aria-label="Close" title="Close (Esc)" onclick={onclose}><Icon name="close" size={18} /></button>
     </header>
     {#key photo.att.id}
       {#await source(photo.msg, photo.att) then src}

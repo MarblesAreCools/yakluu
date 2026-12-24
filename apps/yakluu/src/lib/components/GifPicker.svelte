@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, untrack } from "svelte";
   import { scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
@@ -224,7 +225,7 @@
               <img src={savedGifUrl(g.id)} alt={g.name} />
               {#if busy === g.id}<span class="wait">Sending…</span>{/if}
             </button>
-            <button class="corner" aria-label="Remove {g.name}" title="Remove" onclick={() => remove(kind, g)}>✕</button>
+            <button class="corner" aria-label="Remove {g.name}" title="Remove" onclick={() => remove(kind, g)}><Icon name="close" size={14} /></button>
           </div>
         {/each}
       </div>

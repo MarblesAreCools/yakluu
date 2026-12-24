@@ -168,7 +168,6 @@
   .n { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sub { color: var(--muted); font-size: 12px; }
   .ask { width: 100%; order: 3; font-size: 12px; color: var(--muted); }
-  .btn.danger { background: var(--bad); color: #fff; border-color: transparent; }
   .offer { background: var(--panel2); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
   .offer p { margin: 0; }
   .qr { width: 200px; height: 200px; align-self: center; border-radius: 10px; overflow: hidden; background: #fff; }

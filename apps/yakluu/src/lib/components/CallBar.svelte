@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   // The call with this chat's contact: who, how long, and the buttons.
   import { onDestroy } from "svelte";
   import { slide } from "svelte/transition";
@@ -33,8 +34,8 @@
   <div class="who">
     <div class="n">
       {contact.name}
-      {#if call?.peer_muted}<span class="peer" role="img" aria-label="{contact.name} is muted" title="{contact.name} is muted">🔇</span>{/if}
-      {#if call?.peer_deafened}<span class="peer" role="img" aria-label="{contact.name} is deafened" title="{contact.name} is deafened">🎧</span>{/if}
+      {#if call?.peer_muted}<span class="peer" role="img" aria-label="{contact.name} is muted" title="{contact.name} is muted"><Icon name="micoff" size={13} /></span>{/if}
+      {#if call?.peer_deafened}<span class="peer" role="img" aria-label="{contact.name} is deafened" title="{contact.name} is deafened"><Icon name="soundoff" size={13} /></span>{/if}
     </div>
     <div class="sub">
       {#if !call}
@@ -56,16 +57,16 @@
     <button class="btn no" onclick={() => on(api.callLeave)}>Cancel</button>
   {:else if call}
     <button class="tool" class:on={call.muted} aria-label={call.muted ? "Unmute" : "Mute"} title={call.muted ? "Unmute" : "Mute"}
-      aria-pressed={call.muted} onclick={() => on(() => api.callMute(!call.muted))}>{call.muted ? "🔇" : "🎙️"}</button>
+      aria-pressed={call.muted} onclick={() => on(() => api.callMute(!call.muted))}><Icon name={call.muted ? "micoff" : "mic"} /></button>
     <button class="tool" class:on={call.deafened} aria-label={call.deafened ? "Undeafen" : "Deafen"} title={call.deafened ? "Undeafen" : "Deafen"}
-      aria-pressed={call.deafened} onclick={() => on(() => api.callDeafen(!call.deafened))}>🎧</button>
+      aria-pressed={call.deafened} onclick={() => on(() => api.callDeafen(!call.deafened))}><Icon name={call.deafened ? "soundoff" : "sound"} /></button>
     {#if call.phase === "active" || call.phase === "reconnecting"}
       <button class="tool" class:share={calls.video.screen} aria-label={calls.video.screen ? "Stop sharing" : "Share screen"}
         title={calls.video.screen ? "Stop sharing" : "Share screen"} aria-pressed={calls.video.screen}
-        onclick={() => calls.toggle("screen")}>🖥️</button>
+        onclick={() => calls.toggle("screen")}><Icon name="screen" /></button>
       <button class="tool" class:share={calls.video.camera} aria-label={calls.video.camera ? "Camera off" : "Camera"}
         title={calls.video.camera ? "Camera off" : "Camera"} aria-pressed={calls.video.camera}
-        onclick={() => calls.toggle("camera")}>📷</button>
+        onclick={() => calls.toggle("camera")}><Icon name="camera" /></button>
     {/if}
     <button class="btn no" onclick={() => on(api.callLeave)}>Leave</button>
   {/if}
@@ -84,8 +85,9 @@
   .warn { color: var(--warn); }
   .ended { color: var(--text); }
   .problem { color: var(--warn); font-size: 12px; margin-top: 3px; }
-  .tool { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; width: 36px; height: 32px; font-size: 15px; flex: none; }
-  .tool.on { background: rgba(239, 100, 97, 0.18); border-color: var(--bad); }
-  .tool.share { background: rgba(63, 207, 142, 0.18); border-color: var(--ok); }
+  .tool { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; width: 38px; height: 34px; display: grid; place-items: center; flex: none; }
+  .tool:hover { background: var(--hover); }
+  .tool.on { background: rgba(239, 100, 97, 0.18); border-color: var(--bad); color: #ffb3b1; }
+  .tool.share { background: rgba(63, 207, 142, 0.18); border-color: var(--ok); color: var(--ok); }
   .btn.no { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 700; flex: none; }
 </style>

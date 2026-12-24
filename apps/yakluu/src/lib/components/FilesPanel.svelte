@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, untrack } from "svelte";
   import { fly } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
@@ -139,7 +140,7 @@
 
 <div class="panel" role="dialog" aria-label="Files in this chat" tabindex="-1" bind:this={el}
   transition:fly={{ y: -6, duration: d(140), easing: cubicOut }}>
-  <div class="top"><span>📁 Files in this chat</span><button class="x" aria-label="Close" onclick={onclose}>✕</button></div>
+  <div class="top"><span>Files in this chat</span><button class="x" aria-label="Close" onclick={onclose}><Icon name="close" size={16} /></button></div>
   <div class="find">
     <input type="search" bind:this={search} bind:value={query} placeholder="Search files" aria-label="Search files" autocomplete="off" spellcheck="false" />
     <div class="kinds" role="group" aria-label="Show">
@@ -167,7 +168,7 @@
           </span>
         </button>
         {#if present(f)}
-          <button class="save" aria-label="Save {f.name}" title="Save as…" onclick={() => onsave(f.msg, f)}>⬇</button>
+          <button class="save" aria-label="Save {f.name}" title="Save as…" onclick={() => onsave(f.msg, f)}><Icon name="download" /></button>
         {/if}
       </li>
     {/each}

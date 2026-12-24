@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { api, errText } from "../api";
   import { app } from "../app.svelte";
   import Modal from "./Modal.svelte";
@@ -33,7 +34,7 @@
 <Modal title="Share {name} live" onclose={() => !busy && onclose()} width={470}>
   <form onsubmit={share}>
     <p class="hint">Whatever you put in this folder, change or delete shows up for them by itself, while both computers are on. No adding, no sending.</p>
-    <div class="path" title={path}>📁 {path}</div>
+    <div class="path" title={path}><Icon name="folder" size={16} /><span>{path}</span></div>
     <ul class="people">
       {#each app.contacts as c (c.key)}
         <li>
@@ -65,7 +66,8 @@
   .small { font-size: 12px; line-height: 1.55; }
   .small b { color: var(--text); font-weight: 600; }
   code { font-size: 11px; background: var(--panel2); border-radius: 4px; padding: 1px 4px; }
-  .path { padding: 8px 12px; background: var(--panel2); border-radius: 8px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .path { display: flex; align-items: center; gap: 9px; color: var(--muted); padding: 9px 12px; background: var(--panel2); border-radius: 9px; font-size: 13px; }
+  .path span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; }
   .people li { display: flex; align-items: center; gap: 12px; min-height: 38px; }
   label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }

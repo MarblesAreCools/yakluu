@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount } from "svelte";
   import { api, errText } from "../api";
   import type { EmojiRef } from "../types";
@@ -82,7 +83,7 @@
           <span class="pic"><CustomEmoji name={e.name} hash={e.hash} size="28px" /></span>
           <input value={e.name} maxlength="28" aria-label="Name of {e.name}" spellcheck="false" autocapitalize="off"
             onchange={(ev) => rename(ev, e.name)} onkeydown={key} />
-          <button type="button" class="x" aria-label="Delete {e.name}" title="Delete" onclick={() => remove(e.name)}>✕</button>
+          <button type="button" class="x" aria-label="Delete {e.name}" title="Delete" onclick={() => remove(e.name)}><Icon name="close" size={14} /></button>
         </li>
       {/each}
     </ul>

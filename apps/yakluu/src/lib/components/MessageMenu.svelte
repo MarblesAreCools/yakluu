@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount, untrack } from "svelte";
   import { scale } from "svelte/transition";
   import { cubicOut } from "svelte/easing";
@@ -93,28 +94,28 @@
     {#each QUICK as e}
       <button title="React {e}" aria-label="React {e}" class:on={mineReacted(e)} onclick={pick(() => onreact(e, !mineReacted(e)))}>{e}</button>
     {/each}
-    <button class="more" title="More reactions" aria-label="More reactions" onclick={pick(() => onmore(left, top))}>＋</button>
+    <button class="more" title="More reactions" aria-label="More reactions" onclick={pick(() => onmore(left, top))}><Icon name="plus" size={16} /></button>
   </div>
   {/if}
   {#if att && present(att)}
-    <button role="menuitem" onclick={pick(() => onsave(att))}><span>Save as…</span><span class="ic">⤓</span></button>
+    <button role="menuitem" onclick={pick(() => onsave(att))}><span>Save as…</span><span class="ic"><Icon name="download" size={16} /></span></button>
     {#if onfavorite && att.mime === "image/gif"}
-      <button role="menuitem" onclick={pick(() => onfavorite(att))}><span>Add to favorite GIFs</span><span class="ic">⭐</span></button>
+      <button role="menuitem" onclick={pick(() => onfavorite(att))}><span>Add to favorite GIFs</span><span class="ic"><Icon name="star" size={16} /></span></button>
     {/if}
   {/if}
   {#if !readonly}
-  <button role="menuitem" onclick={pick(onreply)}><span>Reply</span><span class="ic">↪</span></button>
+  <button role="menuitem" onclick={pick(onreply)}><span>Reply</span><span class="ic"><Icon name="reply" size={16} /></span></button>
   {#if m.from_me}
-    <button role="menuitem" onclick={pick(onedit)}><span>Edit message</span><span class="ic">✎</span></button>
+    <button role="menuitem" onclick={pick(onedit)}><span>Edit message</span><span class="ic"><Icon name="edit" size={16} /></span></button>
   {/if}
-  <button role="menuitem" onclick={pick(onpin)}><span>{m.pinned ? "Unpin message" : "Pin message"}</span><span class="ic">📌</span></button>
+  <button role="menuitem" onclick={pick(onpin)}><span>{m.pinned ? "Unpin message" : "Pin message"}</span><span class="ic"><Icon name="pin" size={16} /></span></button>
   {/if}
   {#if m.body}
-    <button role="menuitem" onclick={pick(oncopy)}><span>Copy text</span><span class="ic">⧉</span></button>
+    <button role="menuitem" onclick={pick(oncopy)}><span>Copy text</span><span class="ic"><Icon name="copy" size={16} /></span></button>
   {/if}
   {#if m.from_me && !readonly}
     <div class="sep" role="separator"></div>
-    <button role="menuitem" class="danger" onclick={pick(ondelete)}><span>Delete message</span><span class="ic">🗑</span></button>
+    <button role="menuitem" class="danger" onclick={pick(ondelete)}><span>Delete message</span><span class="ic"><Icon name="trash" size={16} /></span></button>
   {/if}
 </div>
 
@@ -123,7 +124,7 @@
     border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5); display: flex; flex-direction: column; gap: 2px;
     transform-origin: top left; outline: none; }
   .quick { display: flex; gap: 2px; padding: 2px 2px 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
-  .quick button { flex: 1; background: var(--panel2); border: 1px solid transparent; border-radius: 8px; padding: 5px 0; font-size: 16px;
+  .quick button { display: grid; place-items: center; flex: 1; background: var(--panel2); border: 1px solid transparent; border-radius: 8px; padding: 5px 0; font-size: 16px;
     transition: transform 120ms ease, background-color 120ms ease; }
   .quick button:hover, .quick button:focus-visible { transform: scale(1.12); background: #2a2f3a; }
   .quick button.on { border-color: var(--accent); background: rgba(124, 156, 255, 0.18); }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { api } from "../api";
   import { openLink, youtubeId } from "../links";
   import { isWeb } from "../transport";
@@ -63,7 +64,7 @@
     <img class="pic" src={image} alt="" style:aspect-ratio={p.width && p.height ? `${p.width} / ${p.height}` : undefined} />
   {/if}
   {#if onremove}
-    <button class="x" aria-label="Remove link preview" title="Send without the preview" onclick={onremove}>✕</button>
+    <button class="x" aria-label="Remove link preview" title="Send without the preview" onclick={onremove}><Icon name="close" size={14} /></button>
   {/if}
 </div>
 

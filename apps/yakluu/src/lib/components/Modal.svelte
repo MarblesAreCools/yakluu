@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
   import { fade, scale } from "svelte/transition";
@@ -45,7 +46,7 @@
 <div class="scrim" transition:fade={{ duration: d(160) }} onclick={(e) => e.target === e.currentTarget && onclose()} role="presentation">
   <div class="modal" bind:this={box} role="dialog" aria-modal="true" aria-labelledby={id} style:width="{width}px"
     transition:scale={{ start: 0.96, duration: d(180), easing: cubicOut }}>
-    <button class="close" aria-label="Close" onclick={onclose}>✕</button>
+    <button class="close" aria-label="Close" onclick={onclose}><Icon name="close" size={16} /></button>
     <h2 {id}>{title}</h2>
     {@render children()}
   </div>

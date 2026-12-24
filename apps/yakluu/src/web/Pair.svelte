@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../lib/components/Icon.svelte";
   import jsQR from "jsqr";
   import { onDestroy } from "svelte";
   import { errText } from "../lib/api";
@@ -98,7 +99,7 @@
 
 <div class="pair">
   <div class="card">
-    <div class="brand"><div class="lock">🔒</div>YaKluu</div>
+    <div class="brand"><div class="lock"><Icon name="lock" size={14} /></div>YaKluu</div>
     <h1>Pair with your computer</h1>
     <p class="muted">On your computer, open YaKluu → Settings → Phones → Pair a phone. Then scan the code it shows.</p>
     {#if reason}<p class="warn" role="alert">{reason}</p>{/if}
@@ -111,7 +112,7 @@
       <video bind:this={video} playsinline muted class="cam"></video>
       <button class="btn" onclick={stopScan}>Cancel</button>
     {:else}
-      <button class="btn primary" onclick={scan}>📷 Scan QR code</button>
+      <button class="btn primary" onclick={scan}><Icon name="camera" /> Scan QR code</button>
     {/if}
 
     <label class="lbl" for="code">Or paste the code</label>

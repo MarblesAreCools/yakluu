@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { slide } from "svelte/transition";
   import { app } from "../app.svelte";
   import { d } from "../motion.svelte";
@@ -57,15 +58,15 @@
 
 {#snippet actions(i: VaultItem)}
   {#if here(i)}
-    <button class="act" aria-label="Save to Downloads" title="Save to Downloads" onclick={() => onsave(i, false)}>⬇</button>
-    <button class="act" aria-label="Save in another folder" title="Save in another folder…" onclick={() => onsave(i, true)}>📂</button>
+    <button class="act" aria-label="Save to Downloads" title="Save to Downloads" onclick={() => onsave(i, false)}><Icon name="download" /></button>
+    <button class="act" aria-label="Save in another folder" title="Save in another folder…" onclick={() => onsave(i, true)}><Icon name="folder" /></button>
   {:else if i.state === "waiting"}
     <button class="btn small" onclick={() => ondownload(i)}>Download</button>
   {:else if i.state === "failed"}
     <button class="btn small" onclick={() => ondownload(i)}>Try again</button>
   {/if}
   {#if onremove}
-    <button class="act" aria-label="Remove" title="Remove" onclick={() => (i === file.newest ? onremove([i, ...file.older], false) : onremove([i], true))}>🗑</button>
+    <button class="act" aria-label="Remove" title="Remove" onclick={() => (i === file.newest ? onremove([i, ...file.older], false) : onremove([i], true))}><Icon name="trash" /></button>
   {/if}
 {/snippet}
 
@@ -129,8 +130,8 @@
   .olderbtn { background: none; border: 0; padding: 0; margin-top: 3px; color: var(--accent); font-size: 12px; }
   .olderbtn:hover { text-decoration: underline; }
   .acts { display: flex; align-items: center; gap: 2px; flex: none; }
-  .act { background: none; border: 0; border-radius: 8px; width: 32px; height: 32px; font-size: 15px; opacity: 0.75; transition: background-color 120ms ease, opacity 120ms ease; }
-  .act:hover, .act:focus-visible { background: var(--panel2); opacity: 1; }
+  .act { background: none; border: 0; border-radius: 8px; width: 32px; height: 32px; display: grid; place-items: center; color: var(--muted); transition: background-color 120ms ease, color 120ms ease; }
+  .act:hover, .act:focus-visible { background: var(--panel2); color: var(--text); }
   .small { padding: 5px 11px; font-size: 13px; }
   .older { list-style: none; margin: 8px 0 0 50px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }
   .older .meta { flex: 1; }

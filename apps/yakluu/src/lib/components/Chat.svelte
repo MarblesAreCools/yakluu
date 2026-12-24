@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { fly, slide } from "svelte/transition";
   import { api, errText, RETAIN } from "../api";
@@ -41,13 +42,18 @@
   const who = (m: MessageView) => (group ? app.personIn(group, m.from) : contact!);
   const nameOf = (key: string) => (group ? app.personIn(group, key).name : title);
   const online = $derived((group?.members ?? []).filter((p) => !p.me && (p.state === "direct" || p.state === "relay")).length);
-  /** Over the first message of a run by one person. */
-  function author(i: number): string | null {
+  /** A pause that ends a run of messages. */
+  const PAUSE = 5 * 60_000;
+  /** Whether row `i` goes on where the one before left off: same person, shortly after. */
+  function joined(i: number): boolean {
+    const [a, b] = [rows[i - 1]?.m, rows[i]?.m];
+    return !!a && !!b && a.from_me === b.from_me && a.from === b.from && b.ts - a.ts < PAUSE && dayLabel(a.ts) === dayLabel(b.ts);
+  }
+  /** Over the first message of a run by one person. The top row always says who, so it
+      doesn't change size when older ones are drawn above it. */
+  function author(i: number, top: boolean): string | null {
     const m = rows[i].m;
-    if (!group || !m || m.from_me) return null;
-    const before = rows[i - 1]?.m;
-    const same = before && !before.from_me && before.from === m.from && dayLabel(before.ts) === dayLabel(m.ts);
-    return same ? null : who(m).name;
+    return group && m && !m.from_me && (top || !joined(i)) ? who(m).name : null;
   }
 
   async function deleteGroup() {
@@ -702,12 +708,12 @@
 
 <section class="main">
   <header class="head">
-    <button class="back" aria-label="Back to chats" title="Back to chats" onclick={() => app.back()}>‹</button>
+    <button class="back" aria-label="Back to chats" title="Back to chats" onclick={() => app.back()}><Icon name="back" size={24} /></button>
     <Avatar name={title} src={contact?.avatar_b64 ?? null} presence={contact?.state ?? null} group={!!group} />
     <div class="who">
       <div class="n" title={title}>{title}</div>
       <div class="sub">
-        🔒 end-to-end encrypted ·
+        <span class="lock" title="Only you and the people here can read it"><Icon name="lock" size={12} /></span> end-to-end encrypted ·
         {#if contact}<span class="conn {contact.state}">{CONN[contact.state]}</span>
         {:else if over}you're not in it any more
         {:else if group}{group.members.length} people{#if online}{" · "}{online} {online === 1 ? "other" : "others"} online{/if}{/if}
@@ -715,18 +721,18 @@
     </div>
     <button class="pinbtn" class:on={pinsOpen} bind:this={pinBtn} aria-label="Pinned messages" title="Pinned messages"
       aria-expanded={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)}>
-      📌{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
+      <Icon name="pin" />{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
     </button>
     <button class="callbtn" bind:this={filesBtn} aria-label="Files in this chat" title="Files in this chat" aria-expanded={filesOpen}
-      onclick={() => (filesOpen = !filesOpen)}>📁</button>
+      onclick={() => (filesOpen = !filesOpen)}><Icon name="folder" /></button>
     {#if group}
-      <button class="callbtn" aria-label="People in the group" title="People in the group" onclick={() => (groupOpen = true)}>👥</button>
+      <button class="callbtn" aria-label="People in the group" title="People in the group" onclick={() => (groupOpen = true)}><Icon name="people" /></button>
     {/if}
     {#if !isWeb && contact}
       <button class="callbtn" aria-label="Shared files" title="Files in the vault"
-        onclick={() => (app.vault = { contact: chat })}>🗄️</button>
+        onclick={() => (app.vault = { contact: chat })}><Icon name="vault" /></button>
       <button class="callbtn" aria-label="Call" title={cantCall ?? `Call ${title}`} disabled={!!cantCall}
-        onclick={startCall}>📞</button>
+        onclick={startCall}><Icon name="phone" /></button>
     {/if}
     {#if contact}<Badge state={contact.state} />{/if}
   </header>
@@ -751,7 +757,7 @@
     <div class="banner warn" transition:slide={{ duration: d(200) }}>
       <span>⚠</span>
       <span class="copy">{RELAY_COPY}</span>
-      <button class="x" aria-label="Dismiss" onclick={() => (app.relayDismissed[chat] = true)}>✕</button>
+      <button class="x" aria-label="Dismiss" onclick={() => (app.relayDismissed[chat] = true)}><Icon name="close" size={15} /></button>
     </div>
   {/if}
   {#if app.toast}
@@ -760,7 +766,7 @@
 
   {#if pinned.length}
     <button class="pinbar" bind:this={pinBar} transition:slide={{ duration: d(160) }} onclick={() => (pinsOpen = true)}>
-      📌 <b>Pinned:</b> <span class="ptext">“<EmojiText text={label(pinned[0])} emojis={pinned[0].emojis} />”</span>
+      <Icon name="pin" size={14} /> <b>Pinned:</b> <span class="ptext">“<EmojiText text={label(pinned[0])} emojis={pinned[0].emojis} />”</span>
       {#if pinned.length > 1}<span class="more">and {pinned.length - 1} more</span>{/if}
     </button>
   {/if}
@@ -791,7 +797,9 @@
           {m}
           name={who(m).name}
           avatar={who(m).avatar_b64}
-          author={author(from + i)}
+          author={author(from + i, i === 0)}
+          first={i === 0 || !joined(from + i)}
+          last={!joined(from + i + 1)}
           {animate}
           {nameOf}
           readonly={over}
@@ -835,7 +843,7 @@
     {#if replyTo || editing}
       <div class="context" transition:slide={{ duration: d(140) }}>
         <span>{editing ? "✎ Editing message · Esc to cancel" : `↪ Replying to “${snippet(replyTo!.id)}”`}</span>
-        <button class="x" aria-label="Cancel" onclick={cancelContext}>✕</button>
+        <button class="x" aria-label="Cancel" onclick={cancelContext}><Icon name="close" size={15} /></button>
       </div>
     {/if}
     {#if chips.length && !editing}
@@ -851,7 +859,7 @@
     {/if}
     <div class="row">
       <button class="attach" aria-label="Attach files" title="Attach files" disabled={chips.length >= MAX_FILES || !!editing}
-        onclick={pickFiles}>📎</button>
+        onclick={pickFiles}><Icon name="clip" size={20} /></button>
       {#if isWeb}
         <!-- Photos and videos from the camera roll; iOS hands over JPEG and (usually) H.264. -->
         <input class="hidden" type="file" accept="image/*,video/*" multiple bind:this={fileInput}
@@ -861,7 +869,7 @@
             input.value = "";
           }} />
       {/if}
-      <button class="emoji" aria-label="Emoji" title="Emoji" aria-expanded={!!picker && !picker.react} aria-haspopup="dialog" data-emoji-opener onclick={openPicker}>😊</button>
+      <button class="emoji" aria-label="Emoji" title="Emoji" aria-expanded={!!picker && !picker.react} aria-haspopup="dialog" data-emoji-opener onclick={openPicker}><Icon name="smile" size={20} /></button>
       {#if !isWeb}
         <button class="gifbtn" aria-label="GIFs" title="GIFs" aria-expanded={!!gifs} aria-haspopup="dialog" data-gif-opener
           disabled={!!editing} onclick={openGifs}>GIF</button>
@@ -876,7 +884,7 @@
         placeholder={app.sendingPaused ? "Sending is paused until your computer is back" : `Message ${title}…`}
       ></textarea>
       <button class="send" aria-label={editing ? "Save edit" : "Send"}
-        disabled={!(text.trim() || (!editing && chips.length)) || (!editing && adding) || app.sendingPaused} onclick={submit}>{editing ? "✓" : "➤"}</button>
+        disabled={!(text.trim() || (!editing && chips.length)) || (!editing && adding) || app.sendingPaused} onclick={submit}><Icon name={editing ? "check" : "send"} /></button>
     </div>
   </div>
   {/if}
@@ -898,21 +906,22 @@
     .row .attach, .row .emoji { width: 30px; }
     .row .gifbtn { width: 36px; }
   }
-  .head { height: 58px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; padding: 0 18px; flex: none; }
-  .who { flex: 1; min-width: 0; }
+  .head { height: 60px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 6px; padding: 0 18px; flex: none; }
+  .who { flex: 1; min-width: 0; margin-left: 6px; }
   .who .n { font-weight: 700; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .who .sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lock { display: inline-block; vertical-align: -1.5px; }
   .conn { transition: color 200ms ease; }
   .conn.direct { color: var(--ok); } .conn.relay { color: var(--warn); }
   .banner { display: flex; gap: 10px; align-items: center; padding: 9px 18px; font-size: 13px; border-bottom: 1px solid var(--line); flex: none; }
   .banner.warn { background: rgba(242, 184, 75, 0.1); color: #f6cf7f; }
   .banner.ok { background: rgba(63, 207, 142, 0.1); color: #7fe2b3; }
   .copy { flex: 1; min-width: 0; }
-  .x { margin-left: auto; background: none; border: 0; opacity: 0.7; border-radius: 6px; transition: opacity 120ms ease; flex: none; }
+  .x { display: grid; place-items: center; padding: 4px; margin-left: auto; background: none; border: 0; opacity: 0.7; border-radius: 6px; transition: opacity 120ms ease; flex: none; }
   .x:hover { opacity: 1; }
-  .pinbtn { position: relative; background: none; border: 1px solid transparent; border-radius: 8px; padding: 5px 9px;
-    font-size: 15px; color: var(--text); display: flex; align-items: center; gap: 4px; transition: background-color 120ms ease; }
-  .pinbtn:hover, .pinbtn.on { background: var(--panel2); border-color: var(--line); }
+  .pinbtn { position: relative; background: none; border: 0; border-radius: 9px; height: 34px; padding: 0 8px; flex: none;
+    color: var(--muted); display: flex; align-items: center; gap: 4px; transition: background-color 120ms ease; }
+  .pinbtn:hover, .pinbtn.on { background: var(--panel2); color: var(--text); }
   .count { font-size: 11px; font-weight: 700; color: var(--muted); }
   .pinbar { width: 100%; background: none; border-left: 0; border-right: 0; border-top: 0; text-align: left; cursor: pointer; }
   .pinbar:hover { background: var(--panel2); }
@@ -926,11 +935,12 @@
     border-radius: 999px; padding: 3px 12px; flex: none; }
   .openvault { background: none; border: 0; padding: 0 0 0 6px; color: var(--accent); font-size: 12px; }
   .openvault:hover { text-decoration: underline; }
-  .callbtn { background: none; border: 1px solid transparent; border-radius: 8px; padding: 5px 9px; font-size: 15px; color: var(--text);
+  .callbtn { background: none; border: 0; border-radius: 9px; width: 34px; height: 34px; display: grid; place-items: center; color: var(--muted); flex: none;
     transition: background-color 120ms ease; }
-  .callbtn:hover:not(:disabled) { background: var(--panel2); border-color: var(--line); }
+  .callbtn:hover:not(:disabled), .callbtn[aria-expanded="true"] { background: var(--panel2); color: var(--text); }
   .callbtn:disabled { opacity: 0.4; cursor: default; }
-  .day { align-self: center; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; margin: 4px 0; flex: none; }
+  .day { align-self: stretch; display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 11px; font-weight: 600; margin: 6px 0; flex: none; }
+  .day::before, .day::after { content: ""; flex: 1; height: 1px; background: var(--line); opacity: 0.6; }
   .empty { margin: auto; text-align: center; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 2px; }
   .empty p { margin: 8px 0 0; }
   .empty .hint { color: var(--dim); font-size: 12px; margin: 0; }
@@ -942,27 +952,27 @@
   .len { margin-right: auto; color: var(--warn); }
   .len.over { color: var(--bad); }
   .compose-error { margin: 0 22px 6px; flex: none; }
-  .compose { margin: 0 18px 16px; background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; flex: none;
+  .compose { margin: 0 18px 16px; background: var(--panel2); border: 1px solid var(--line); border-radius: 15px; flex: none;
     transition: border-color 120ms ease; }
-  .compose:focus-within { border-color: #3b4250; }
+  .compose:focus-within { border-color: rgba(134, 162, 255, 0.45); }
   .context { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; color: var(--muted); font-size: 12px; }
   .context span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row { display: flex; align-items: flex-end; gap: 10px; padding: 8px 8px 8px 8px; }
-  .attach { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; font-size: 18px; flex: none; opacity: 0.75;
-    transition: opacity 0.12s; }
-  .attach:hover:not(:disabled) { opacity: 1; background: var(--panel2); }
+  .row { display: flex; align-items: flex-end; gap: 6px; padding: 8px; }
+  .attach { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; flex: none;
+    transition: background-color 0.12s, color 0.12s; }
+  .attach:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.06); }
   .attach:disabled { opacity: 0.3; cursor: default; }
   .hidden { display: none; }
-  .emoji { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; font-size: 20px; flex: none; opacity: 0.75;
-    filter: grayscale(0.6); transition: opacity 0.12s, filter 0.12s; }
-  .emoji:hover, .emoji[aria-expanded="true"] { opacity: 1; filter: none; background: var(--panel2); }
+  .emoji { width: 34px; height: 34px; border-radius: 9px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; flex: none;
+    transition: background-color 0.12s, color 0.12s; }
+  .emoji:hover, .emoji[aria-expanded="true"] { color: var(--text); background: rgba(255, 255, 255, 0.06); }
   .gifbtn { height: 30px; padding: 0 6px; border-radius: 8px; border: 1.5px solid var(--muted); background: none; color: var(--muted);
     font-size: 11px; font-weight: 800; letter-spacing: 0.04em; flex: none; margin: 0 2px; }
   .gifbtn:hover:not(:disabled), .gifbtn[aria-expanded="true"] { color: var(--text); border-color: var(--text); background: var(--panel2); }
   .gifbtn:disabled { opacity: 0.3; }
   textarea { flex: 1; resize: none; background: transparent; border: 0; outline: none; padding: 6px 0; max-height: 160px; field-sizing: content; min-width: 0; }
   textarea::placeholder { color: var(--dim); }
-  .send { width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--accent2); color: #fff; flex: none;
+  .send { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--accent2); color: #fff; flex: none;
     transition: background-color 120ms ease, transform 120ms ease, opacity 120ms ease; }
   .send:hover:not(:disabled) { background: var(--accent); }
   .send:active:not(:disabled) { transform: scale(0.92); }

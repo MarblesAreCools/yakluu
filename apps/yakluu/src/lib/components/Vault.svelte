@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { onMount } from "svelte";
   import { fade, slide } from "svelte/transition";
   import { api, errText } from "../api";
@@ -194,10 +195,10 @@
   <header class="head">
     <div class="who">
       <h1 id="vault-title">Vault</h1>
-      <div class="sub">🔒 encrypted, only on your computers{total ? ` · ${sizeText(total)} here` : ""}</div>
+      <div class="sub"><span class="lock"><Icon name="lock" size={12} /></span> encrypted, only on your computers{total ? ` · ${sizeText(total)} here` : ""}</div>
     </div>
     <input type="search" aria-label="Search the vault" placeholder="Search" bind:value={query} spellcheck="false" />
-    <button class="btn" onclick={link} disabled={!app.contacts.length} title="A folder of yours that stays up to date on their side">🔗 Link a folder</button>
+    <button class="btn" onclick={link} disabled={!app.contacts.length} title="A folder of yours that stays up to date on their side"><Icon name="link" size={16} /> Link a folder</button>
     <button class="btn" onclick={() => pick(true)} disabled={!app.contacts.length}>Add folder</button>
     <button class="btn primary" onclick={() => pick(false)} disabled={!app.contacts.length}>Add files</button>
   </header>
@@ -215,7 +216,7 @@
   <div class="body">
     {#if !files.length && !live.length}
       <div class="empty">
-        <div class="big">🗄️</div>
+        <div class="big"><Icon name="vault" size={44} /></div>
         {#if app.contacts.length}
           <h2>Drop files or folders here</h2>
           <p>They go straight to {who ? `${nameOf(who)}'s` : "the other person's"} computer, encrypted. No links, no uploads to anyone's cloud.</p>
@@ -242,7 +243,7 @@
             <li class="entry" aria-label={e.name}>
               <div class="line">
                 <button class="folder" aria-expanded={!!open[e.key]} onclick={() => (open[e.key] = !open[e.key])}>
-                  <span class="icon" aria-hidden="true">{open[e.key] ? "📂" : "📁"}</span>
+                  <span class="icon" aria-hidden="true"><Icon name={open[e.key] ? "opened" : "folder"} size={20} /></span>
                   <span class="t">
                     <span class="name">{e.name}{#if all(e).some((i) => vault.fresh.has(i.id))}<b class="new">New</b>{/if}</span>
                     <span class="meta">
@@ -252,10 +253,10 @@
                   </span>
                 </button>
                 {#if ready.length}
-                  <button class="act" aria-label="Save folder to Downloads" title="Save folder to Downloads" onclick={() => saveFolder(e, false)}>⬇</button>
-                  <button class="act" aria-label="Save folder somewhere else" title="Save folder somewhere else…" onclick={() => saveFolder(e, true)}>📂</button>
+                  <button class="act" aria-label="Save folder to Downloads" title="Save folder to Downloads" onclick={() => saveFolder(e, false)}><Icon name="download" /></button>
+                  <button class="act" aria-label="Save folder somewhere else" title="Save folder somewhere else…" onclick={() => saveFolder(e, true)}><Icon name="folder" /></button>
                 {/if}
-                <button class="act" aria-label="Remove folder" title="Remove folder" onclick={() => (removing = { title: e.name, items: all(e) })}>🗑</button>
+                <button class="act" aria-label="Remove folder" title="Remove folder" onclick={() => (removing = { title: e.name, items: all(e) })}><Icon name="trash" /></button>
               </div>
               {#if open[e.key]}
                 <ul class="inside" aria-label="Files in {e.name}" transition:slide={{ duration: d(180) }}>
@@ -312,6 +313,7 @@
   h2 { margin: 8px 0 6px; font-size: 18px; }
   .empty p { margin: 0 0 10px; }
   .inline { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; }
+  .lock { display: inline-block; vertical-align: -1.5px; }
   .hint { color: var(--muted); font-size: 13px; margin: 6px 0 14px; }
   .none { color: var(--muted); text-align: center; margin: auto; }
   .actions { display: flex; justify-content: flex-end; gap: 10px; }

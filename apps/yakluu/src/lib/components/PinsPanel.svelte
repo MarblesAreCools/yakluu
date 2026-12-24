@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   import { mediaPreview } from "../media";
   import { onMount } from "svelte";
   import { fly } from "svelte/transition";
@@ -53,7 +54,7 @@
 
 <div class="panel" role="dialog" aria-label="Pinned messages" tabindex="-1" bind:this={el}
   transition:fly={{ y: -6, duration: d(140), easing: cubicOut }}>
-  <div class="top"><span>📌 Pinned messages</span><button class="x" aria-label="Close" onclick={onclose}>✕</button></div>
+  <div class="top"><span>Pinned messages</span><button class="x" aria-label="Close" onclick={onclose}><Icon name="close" size={16} /></button></div>
   <div class="list">
     {#each pins as m (m.id)}
       {@const by = m.from_me ? { name: myName, avatar_b64: myAvatar } : who(m)}
