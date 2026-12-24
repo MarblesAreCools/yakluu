@@ -257,8 +257,10 @@ class AppState {
     // An update to a message older than what's loaded: it'll come fresh when paging back.
     // Ignoring it keeps the paging cursor (the oldest loaded message) intact.
     if (this.hasOlder[m.contact] && list.length && m.ts < list[0].ts) return;
-    list.push(m);
-    list.sort(byTime);
+    // Nearly always the newest, so look for its place from the end.
+    let at = list.length;
+    while (at > 0 && byTime(list[at - 1], m) > 0) at--;
+    list.splice(at, 0, m);
     const c = this.counted(m.contact);
     if (c && !m.pinned) c.kept = Math.min(RETAIN, c.kept + 1);
   }

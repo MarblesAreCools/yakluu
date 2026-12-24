@@ -199,6 +199,26 @@
     for (const l of added) out.push({ added: l, ts: l.ts, key: `vault-${l.id}` });
     return lines.length || added.length ? out.sort((a, b) => a.ts - b.ts) : out;
   });
+  /** Rows drawn at once; more as you scroll up. A full chat has a thousand messages. */
+  const CHUNK = 60;
+  /** The time of the first row drawn, or null for the newest `CHUNK`. */
+  let topTs = $state<number | null>(null);
+  const from = $derived.by(() => {
+    const newest = Math.max(0, rows.length - CHUNK);
+    if (topTs === null) return newest;
+    const i = rows.findIndex((r) => r.ts >= topTs!);
+    return i < 0 ? newest : i;
+  });
+  const drawn = $derived(rows.slice(from));
+  /** Rows are coming into or going out of view, not arriving or being deleted: no animation. */
+  let quiet = true;
+  const animate = () => !quiet;
+  async function show(ts: number | null) {
+    quiet = true;
+    topTs = ts;
+    await tick();
+    quiet = false;
+  }
   const lineTime = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const call = $derived(calls.with(chat));
   const ended = $derived(calls.ended?.contact === chat ? calls.ended.text : null);
@@ -226,6 +246,8 @@
       error = "Couldn't find that message in this chat's history.";
       return;
     }
+    const at = rows.findIndex((r) => r.key === m.id);
+    if (at >= 0 && at < from) await show(rows[Math.max(0, at - 10)].ts);
     await tick();
     list?.querySelector(`[data-id="${m.id}"]`)?.scrollIntoView({ block: "center" });
     flash = m.id;
@@ -419,6 +441,7 @@
     msgs.length;
     untrack(() => {
       if (list) atBottom = nearBottom();
+      hold();
     });
   });
   $effect(() => {
@@ -431,28 +454,45 @@
       if (first || atBottom || last.from_me) {
         const smooth = !first;
         first = false;
-        tick().then(() => toBottom(smooth));
+        // Following along: older rows scrolled past are let go.
+        (topTs === null ? tick() : show(null)).then(() => {
+          quiet = false;
+          toBottom(smooth);
+        });
       } else {
         pill = true;
       }
     });
   });
 
+  /** Reading further up: what's drawn stays put when messages arrive. */
+  function hold() {
+    if (!atBottom && topTs === null && rows.length) topTs = rows[from].ts;
+  }
+
   async function onscroll() {
     atBottom = nearBottom();
     if (atBottom) pill = false;
-    // Near the top: quietly load older messages and keep the view where it was.
-    if (list && list.scrollTop < 60 && app.hasOlder[chat] && !loadingOlder) {
+    hold();
+    // Near the top: quietly draw (and load) older messages and keep the view where it was.
+    if (list && list.scrollTop < 400 && (from > 0 || app.hasOlder[chat]) && !loadingOlder) {
       loadingOlder = true;
-      const before = list.scrollHeight;
+      // Some browsers keep the view in place themselves; together that would be twice.
+      list.style.overflowAnchor = "none";
       try {
-        await app.loadOlder(chat);
-        await tick();
+        if (from === 0) {
+          topTs = rows[0]?.ts ?? null;
+          await app.loadOlder(chat);
+          await tick();
+        }
+        const before = list.scrollHeight;
+        await show(rows[Math.max(0, from - CHUNK)]?.ts ?? null);
         list.scrollTop += list.scrollHeight - before;
       } catch (e) {
         error = errText(e);
       } finally {
         loadingOlder = false;
+        requestAnimationFrame(() => list?.style.removeProperty("overflow-anchor"));
       }
     }
   }
@@ -725,8 +765,8 @@
           <p class="hint">Only {group ? "the people in the group" : "the two of you"} can read it.</p>
         </div>
       {/if}
-      {#each rows as row, i (row.key)}
-        {#if i === 0 || dayLabel(rows[i - 1].ts) !== dayLabel(row.ts)}
+      {#each drawn as row, i (row.key)}
+        {#if i === 0 || dayLabel(drawn[i - 1].ts) !== dayLabel(row.ts)}
           <div class="day">{dayLabel(row.ts)}</div>
         {/if}
         {#if row.line}
@@ -742,7 +782,8 @@
           {m}
           name={who(m).name}
           avatar={who(m).avatar_b64}
-          author={author(i)}
+          author={author(from + i)}
+          {animate}
           {nameOf}
           readonly={over}
           replyText={snippet(m.reply_to)}
@@ -766,7 +807,7 @@
       {/each}
     </div>
     {#if pill}
-      <button class="pill" transition:fly={{ y: 12, duration: d(180) }} onclick={() => toBottom(true)}>↓ New message</button>
+      <button class="pill" transition:fly={{ y: 12, duration: d(180) }} onclick={() => show(null).then(() => toBottom(true))}>↓ New message</button>
     {/if}
   </div>
 

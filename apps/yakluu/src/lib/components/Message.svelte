@@ -11,7 +11,7 @@
 
   let {
     m, name, avatar, replyText, replyEmojis, onreply, onreact, onmenu, onpicker, onopen, onsave, onretry, flash = false,
-    author = null, nameOf = () => "", readonly = false,
+    author = null, nameOf = () => "", readonly = false, animate = () => true,
   }: {
     m: MessageView; name: string; avatar: string | null; replyText: string | null; replyEmojis?: EmojiRef[];
     /** Briefly highlights the message, after jumping to it from the pins panel. */
@@ -22,6 +22,8 @@
     nameOf?: (key: string) => string;
     /** A group I'm no longer in. */
     readonly?: boolean;
+    /** False while messages come into view by scrolling, rather than arrive. */
+    animate?: () => boolean;
     onreply: () => void; onreact: (emoji: string, on: boolean) => void;
     /** Open the emoji picker to react, with its corner at (x, y). */
     onpicker: (x: number, y: number) => void;
@@ -100,7 +102,7 @@
   }
 </script>
 
-<div class="msg" class:mine={m.from_me} class:flash data-id={m.id} in:fly={{ y: 12, duration: d(180) }} out:slide={{ duration: d(180) }}
+<div class="msg" class:mine={m.from_me} class:flash data-id={m.id} in:fly={{ y: 12, duration: animate() ? d(180) : 0 }} out:slide={{ duration: animate() ? d(180) : 0 }}
   oncontextmenu={contextmenu} onpointerdown={pressStart} onpointermove={pressMove} onpointerup={pressEnd}
   onpointercancel={pressEnd} role="listitem">
   {#if !m.from_me}<Avatar {name} src={avatar} size={30} />{/if}

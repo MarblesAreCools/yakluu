@@ -2897,3 +2897,47 @@ test("group_arrives_by_itself", async ({ page }) => {
   await page.evaluate((contact) => (window as any).__mock.emit("ui-event", { type: "connection", contact, state: "direct" }), PABLO_KEY);
   await expect(page.locator("header")).toContainText("3 people · 2 others online");
 });
+
+// ---- Speed ----
+test("long_chat_draws_only_what_is_near", async ({ page }) => {
+  const many = Array.from({ length: 300 }, (_, i) => ({
+    id: (i + 0x9000).toString(16).padStart(32, "0"), contact: SOFIA_KEY, from_me: false, ts: Date.now() - (300 - i) * 1000, body: `line ${i}.`,
+    reply_to: null, edited: false, pinned: i === 5, status: "received", reactions: [], attachments: [],
+  }));
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: many } });
+  const drawn = page.locator(".msg");
+  const list = page.locator(".msgs");
+  const line = (n: number) => drawn.filter({ hasText: `line ${n}.` });
+  await expect(line(299)).toBeInViewport();
+  expect(await drawn.count()).toBeLessThanOrEqual(60);
+
+  // Scrolling up reaches the first message, and what's on screen never jumps.
+  for (let i = 0; i < 40 && !(await line(0).count()); i++) {
+    await list.evaluate((e) => (e.scrollTop = 30));
+    const seen = await page.evaluate(() => {
+      const top = document.querySelector(".msgs")!.getBoundingClientRect().top;
+      const el = [...document.querySelectorAll<HTMLElement>(".msg")].find((x) => x.getBoundingClientRect().top >= top + 60)!;
+      return { id: el.dataset.id!, y: el.getBoundingClientRect().top };
+    });
+    await page.waitForTimeout(80);
+    const y = await page.evaluate((id) => document.querySelector(`[data-id="${id}"]`)!.getBoundingClientRect().top, seen.id);
+    expect(Math.abs(y - seen.y)).toBeLessThan(3);
+  }
+  await expect(line(0)).toHaveCount(1);
+
+  // A message arriving while reading old ones moves nothing.
+  const at = await list.evaluate((e) => e.scrollTop);
+  await page.evaluate((c) => (window as any).__mock.receive(c, "while reading"), SOFIA_KEY);
+  await expect(page.getByRole("button", { name: /New message/ })).toBeVisible();
+  expect(await list.evaluate((e) => e.scrollTop)).toBe(at);
+
+  // Back at the newest, the old ones are let go again.
+  await page.getByRole("button", { name: /New message/ }).click();
+  await expect(drawn.filter({ hasText: "while reading" })).toBeInViewport();
+  await expect.poll(() => drawn.count()).toBeLessThanOrEqual(60);
+
+  // A pin far back is drawn when it's jumped to.
+  await page.getByRole("button", { name: "Pinned messages" }).click();
+  await page.getByTitle("Jump to message").click();
+  await expect(line(5)).toBeInViewport();
+});
