@@ -61,7 +61,8 @@ test("questions go on where the last game stopped", async ({ page }) => {
     await box(page).fill("/truth friends 10");
     await box(page).press("Enter");
     await page.getByRole("dialog").getByRole("button", { name: "Start" }).click();
-    await expect(page.locator(".view")).toBeVisible();
+    await expect.poll(async () => (await calls(page, "game_start")).length).toBe(i + 1);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
     const me = JSON.parse((await calls(page, "game_start"))[i].start).players[0] === ME;
     if (me) {
       await page.getByRole("button", { name: "Truth", exact: true }).click();
@@ -74,6 +75,7 @@ test("questions go on where the last game stopped", async ({ page }) => {
     await expect(page.locator(".view li")).toContainText("Skipped");
     asked.push((await page.locator(".view li .q").textContent())!);
     await page.keyboard.press("Escape");
+    await expect(page.locator(".view")).toHaveCount(0);
   }
   const [a, b] = (await calls(page, "game_start")).map((x: any) => JSON.parse(x.start).opt);
   expect(b.key).toBe(a.key);

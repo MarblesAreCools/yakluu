@@ -224,6 +224,30 @@ starts when you log in; you can turn that off in your system's login items.
 - Calls and the vault are still between two people, and groups are made and changed on a
   computer, not on a phone.
 
+### Games
+
+- Press **🎮** next to the message box, or type `/` for the list. There are 30, for two
+  people, and many for a group:
+  - **Party:** Truth or Dare, Would You Rather, Never Have I Ever, Most Likely To, This or
+    That, How Well Do You Know Me?, Two Truths and a Lie. Pick a mode: Friends, Family,
+    Couples or 18+. Each mode has over a thousand questions of its own, and a chat doesn't
+    get the same one twice until it's been through them all.
+  - **Words:** Word Duel, Hangman, Word Hunt (words in English or Spanish), Trivia, Draw and
+    Guess.
+  - **Board games:** Four in a Row, Tic-Tac-Toe, Chess, Checkers, Reversi, Sea Battle, Dots
+    and Boxes, Mancala, Pairs.
+  - **Cards and quick ones:** Last Card, Five Dice, Rock Paper Scissors, and races for the
+    best time or score.
+  - **Fast ones:** Snake Duel, Block Battle, Ping Pong. You all need to be there for these.
+- The rest wait for you: make a move, close YaKluu, and go on when the other person has
+  moved. **🎮** next to a chat's name means it's your turn.
+- Commands: `/chess` or any other game (`/truth couples 20` sets it up too), `/flip`,
+  `/roll 3d6`, `/choose pizza, sushi`, `/8ball will I win?`, `/shrug`, `/tableflip`.
+- The 18+ questions are flirty and spicy, not graphic. Everyone is asked once, on their
+  own computer or phone, before they see any.
+- Everyone needs a version of YaKluu with games; an older one shows a line of text.
+- There's no server to keep the cards secret, so a changed app could peek.
+
 ### On your phone
 
 YaKluu also runs on your iPhone as a free Home Screen web app that connects to
