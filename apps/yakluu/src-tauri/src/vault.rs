@@ -766,7 +766,10 @@ mod tests {
         };
         assert!(store.vault_add(&SOFIA, &[live], 1).unwrap());
         let count = |added, skipped| VaultAdded { added, skipped };
-        assert_eq!(add(&core, &[path.clone()], "").unwrap(), count(1, 0));
+        assert_eq!(
+            add(&core, std::slice::from_ref(&path), "").unwrap(),
+            count(1, 0)
+        );
         assert_eq!(add(&core, &[path], "").unwrap(), count(0, 1));
     }
 
