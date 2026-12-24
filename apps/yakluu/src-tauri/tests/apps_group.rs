@@ -211,3 +211,27 @@ async fn a_group_from_start_to_end() {
     delete_impl(&a, &messages(&a, &g.id).last().unwrap().id).unwrap();
     h.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_group_doesnt_come_back_by_itself() {
+    let (a, b) = (app("Marco").await, app("Sofía").await);
+    meet(&a, &b, None);
+    let g = group_create_impl(&a, "Map team", &[key(&b)]).unwrap();
+    let id = hex::decode(&g.id).unwrap().try_into().unwrap();
+    let news = UiEvent::Group { id };
+    let r = a.running().unwrap();
+    assert!(r.event_view(&news).is_some());
+    group_leave_impl(&a, &g.id).unwrap();
+    group_hide_impl(&a, &g.id).unwrap();
+    // Say, the owner's word that I'm out, which comes later.
+    assert!(r.event_view(&news).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_i_attach_are_marked_as_mine() {
+    let a = app("Marco").await;
+    let r = a.running().unwrap();
+    let s = r.staging.stage_bytes("a.txt", b"hello").unwrap();
+    let id = hex::decode(&s.id).unwrap().try_into().unwrap();
+    assert!(yakluu_core::is_own(&id, &r.node.public_key()));
+}

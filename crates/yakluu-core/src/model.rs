@@ -5,13 +5,28 @@ use serde::{Deserialize, Serialize};
 use crate::emoji::{EmojiHash, EmojiRef};
 
 pub type Key = [u8; 32];
-/// 6 bytes big-endian milliseconds, then 10 random bytes: sorts by time.
+/// 6 bytes big-endian milliseconds, then 10 random bytes: sorts by time. Ours end in a
+/// mark of who made them (see `own`).
 pub type MsgId = [u8; 16];
 
 pub fn new_id(now_ms: i64) -> [u8; 16] {
     let mut id: [u8; 16] = rand::random();
     id[..6].copy_from_slice(&now_ms.to_be_bytes()[2..8]);
     id
+}
+
+/// `id` with its last 5 bytes replaced by a mark of who made it, so nobody else can
+/// use it for something of theirs.
+pub fn own(mut id: [u8; 16], author: &Key) -> [u8; 16] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"yakluu id 1\n").update(author).update(&id[..11]);
+    id[11..].copy_from_slice(&h.finalize().as_bytes()[..5]);
+    id
+}
+
+/// Whether `author` made `id`.
+pub fn is_own(id: &[u8; 16], author: &Key) -> bool {
+    own(*id, author) == *id
 }
 
 /// Serializes optional bytes as base64 so avatars stay small on the wire and on disk.

@@ -22,7 +22,7 @@ use tokio::sync::Notify;
 
 use crate::media::{MediaError, MediaStore, CHUNK};
 use crate::messenger::{UiEvent, UiTx};
-use crate::model::{AttId, AttState, Key, MsgId};
+use crate::model::{AttId, AttState, Key, Message, MsgId};
 use crate::store::Store;
 use crate::vault::{VaultId, VaultState};
 
@@ -263,20 +263,30 @@ impl Files {
     }
 
     /// Whether to ask `peer` for a file `author` sent to a group.
-    fn may_ask(&self, peer: &Key, author: &Key, att: &AttId) -> bool {
+    fn may_ask(&self, peer: &Key, what: &What, author: &Key) -> bool {
+        let att = what.id();
         if self.has_refused(peer, att) {
             return false;
         }
         let online = self.online.lock().expect("online lock").contains(author);
-        peer == author || !online || self.has_refused(author, att)
+        // Someone who left gives nothing any more.
+        let gone = || {
+            let m = self.message(what);
+            m.is_none_or(|m| !self.store.in_chat(&m.contact, author).unwrap_or(false))
+        };
+        peer == author || !online || self.has_refused(author, att) || gone()
+    }
+
+    fn message(&self, what: &What) -> Option<Message> {
+        let What::Att { msg, .. } = what else {
+            return None;
+        };
+        self.store.message(msg).ok().flatten()
     }
 
     /// In a group: who sent the message.
     fn author(&self, what: &What) -> Option<Key> {
-        let What::Att { msg, .. } = what else {
-            return None;
-        };
-        self.store.message(msg).ok().flatten()?.from
+        self.message(what)?.from
     }
 
     /// Someone in a group didn't give us a file. False if that's final, because
@@ -585,7 +595,7 @@ impl Files {
         // From someone who's only passing it on.
         let helped = author.is_some_and(|a| a != *contact);
         // Things may have changed since this was queued.
-        if author.is_some_and(|a| !self.may_ask(contact, &a, id)) {
+        if author.is_some_and(|a| !self.may_ask(contact, what, &a)) {
             return Ok(());
         }
         let chat = match what {
@@ -750,7 +760,7 @@ impl Files {
                     for (msg, att) in self.store.fetch_queue(&g).unwrap_or_default() {
                         let what = What::Att { msg, att };
                         let free = !self.claimed.lock().expect("claimed lock").contains(&att);
-                        let ask = |a| self.may_ask(contact, &a, &att);
+                        let ask = |a| self.may_ask(contact, &what, &a);
                         if free && self.author(&what).is_some_and(ask) {
                             out.push(what);
                         }

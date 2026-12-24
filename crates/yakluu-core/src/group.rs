@@ -12,7 +12,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::apply::{apply_chat, mark_delivered, peer_ts, Applied, ApplyError, MAX_NAME};
-use crate::model::{new_id, now_ms, Event, EventBody, Key, MsgId};
+use crate::model::{is_own, new_id, now_ms, own, Event, EventBody, Key, MsgId};
 use crate::store::{io, Store, StoreError};
 
 pub type GroupId = Key;
@@ -26,6 +26,10 @@ pub const MAX_GROUP_NAME: usize = 50;
 const MAX_PAST: usize = 50;
 /// Events remembered, so a copy that comes late isn't applied again.
 const SEEN_KEPT: i64 = 100_000;
+/// What others said that waits here for someone who's off. Only a backup: whoever
+/// said it keeps it for them too.
+const MAX_PASSED: i64 = if cfg!(test) { 20 } else { 5000 };
+const MAX_PASSED_BYTES: i64 = 50_000_000;
 /// Says what's being signed: the same key also signs connections.
 const SIGNING: &[u8] = b"yakluu group event 1\n";
 
@@ -33,6 +37,11 @@ pub(crate) const SCHEMA_V8: &str = "
 CREATE TABLE IF NOT EXISTS groups (id BLOB PRIMARY KEY, json TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS group_seen (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, id BLOB NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS group_passed (
+    seq INTEGER PRIMARY KEY, contact BLOB NOT NULL, size INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS group_passed_by_contact ON group_passed(contact);
+CREATE TRIGGER IF NOT EXISTS group_passed_follows_outbox AFTER DELETE ON outbox
+    BEGIN DELETE FROM group_passed WHERE seq = old.seq; END;
 CREATE TABLE IF NOT EXISTS group_deletes (
     msg BLOB NOT NULL, author BLOB NOT NULL, PRIMARY KEY (msg, author));
 CREATE INDEX IF NOT EXISTS outbox_by_event ON outbox(event_id);
@@ -44,6 +53,9 @@ pub struct Member {
     pub key: Key,
     /// What they call themselves; empty if whoever made the group didn't know.
     pub name: String,
+    /// The `rev` of the list that let them in, so an old goodbye can't take out
+    /// someone who was asked back.
+    pub since: u64,
 }
 
 /// Whether I'm in a group.
@@ -59,6 +71,8 @@ pub enum Standing {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     pub id: GroupId,
+    /// What the id is made from, with the owner's key.
+    pub nonce: [u8; 16],
     pub name: String,
     /// Who made it: the only one who decides who's in.
     pub owner: Key,
@@ -78,6 +92,11 @@ impl Group {
         self.members.iter().any(|m| m.key == *key)
     }
 
+    fn since(&self, key: &Key) -> u64 {
+        let m = self.members.iter().find(|m| m.key == *key);
+        m.map_or(0, |m| m.since)
+    }
+
     /// The name someone gave themselves, also after they left.
     pub fn name_of(&self, key: &Key) -> Option<&str> {
         let mut all = self.members.iter().chain(&self.past);
@@ -93,11 +112,13 @@ pub enum GroupBody {
     Chat(EventBody),
     /// The group itself. Only its owner's counts, and only the highest `rev`.
     Info {
+        nonce: [u8; 16],
         name: String,
         members: Vec<Member>,
         rev: u64,
     },
-    Leave,
+    /// The author is out. `since` is theirs in the list they left.
+    Leave { since: u64 },
     /// The author's new name.
     Name(String),
 }
@@ -151,6 +172,13 @@ impl Signed {
     }
 }
 
+/// Nobody can choose a group's id, so it can't be made to look like a person's key.
+fn group_id(owner: &Key, nonce: &[u8; 16]) -> GroupId {
+    let mut h = blake3::Hasher::new();
+    h.update(b"yakluu group 1\n").update(owner).update(nonce);
+    *h.finalize().as_bytes()
+}
+
 fn clean_group_name(name: &str) -> Option<String> {
     let n: String = name.chars().filter(|c| !c.is_control()).collect();
     let n = n.trim();
@@ -176,6 +204,12 @@ impl Store {
 
     pub fn me(&self) -> Option<Key> {
         self.identity.get().map(|s| *s.public().as_bytes())
+    }
+
+    /// A new id for something of mine.
+    pub fn my_id(&self, now: i64) -> [u8; 16] {
+        let id = new_id(now);
+        self.me().map_or(id, |me| own(id, &me))
     }
 
     pub fn group(&self, id: &GroupId) -> Result<Option<Group>, StoreError> {
@@ -204,6 +238,11 @@ impl Store {
         all.retain(|g| !g.hidden);
         all.sort_by_key(|g| g.joined);
         Ok(all)
+    }
+
+    /// No room for another group. Those I deleted don't count.
+    fn groups_full(&self) -> Result<bool, StoreError> {
+        Ok(self.groups()?.len() >= MAX_GROUPS)
     }
 
     fn save_group(&self, g: &Group) -> Result<(), StoreError> {
@@ -304,6 +343,47 @@ impl Store {
                 [&msg[..], &author[..]],
             )
             .map_err(io)?;
+        self.db()
+            .execute(
+                "DELETE FROM group_deletes
+                 WHERE rowid <= (SELECT max(rowid) FROM group_deletes) - ?1",
+                [SEEN_KEPT],
+            )
+            .map_err(io)?;
+        Ok(())
+    }
+
+    /// Queues what someone else said to `to`, letting go of the oldest if there's
+    /// too much. News of who's in is never let go.
+    fn pass_on(&self, to: &Key, ev: &Event, news: bool) -> Result<(), StoreError> {
+        self.enqueue(to, ev)?;
+        if news {
+            return Ok(());
+        }
+        let db = self.db();
+        db.execute(
+            "INSERT INTO group_passed (seq, contact, size)
+             SELECT seq, contact, length(json) FROM outbox WHERE seq = last_insert_rowid()",
+            [],
+        )
+        .map_err(io)?;
+        let full: bool = db
+            .query_row(
+                "SELECT count(*) > ?2 OR sum(size) > ?3 FROM group_passed WHERE contact = ?1",
+                params![&to[..], MAX_PASSED, MAX_PASSED_BYTES],
+                |r| r.get(0),
+            )
+            .map_err(io)?;
+        if full {
+            db.execute(
+                "DELETE FROM outbox WHERE seq IN (SELECT seq FROM (
+                    SELECT seq, row_number() OVER newest AS n, sum(size) OVER newest AS bytes
+                    FROM group_passed WHERE contact = ?1 WINDOW newest AS (ORDER BY seq DESC)
+                 ) WHERE n > ?2 OR bytes > ?3)",
+                params![&to[..], MAX_PASSED, MAX_PASSED_BYTES],
+            )
+            .map_err(io)?;
+        }
         Ok(())
     }
 
@@ -381,7 +461,7 @@ pub(crate) fn post_chat(
 
 fn post_now(store: &Store, g: &Group, to: &[Key], body: GroupBody) -> Result<(), ApplyError> {
     let now = now_ms();
-    post_to(store, &g.id, to, new_id(now), now, body)
+    post_to(store, &g.id, to, store.my_id(now), now, body)
 }
 
 /// One of my messages was deleted: whoever hasn't got it yet never will.
@@ -441,6 +521,7 @@ fn change(
     g.rev += 1;
     store.save_group(g)?;
     let info = GroupBody::Info {
+        nonce: g.nonce,
         name: g.name.clone(),
         members: g.members.clone(),
         rev: g.rev,
@@ -450,12 +531,16 @@ fn change(
 }
 
 /// Contacts as members, by the names they gave themselves (never my nicknames).
-fn as_members(store: &Store, who: &[Key]) -> Result<Vec<Member>, ApplyError> {
+fn as_members(store: &Store, who: &[Key], since: u64) -> Result<Vec<Member>, ApplyError> {
     who.iter()
         .map(|k| {
             let c = store.contact(k)?.ok_or(ApplyError::NotFound)?;
             let name = c.name.filter(|n| valid_member_name(n)).unwrap_or_default();
-            Ok(Member { key: *k, name })
+            Ok(Member {
+                key: *k,
+                name,
+                since,
+            })
         })
         .collect()
 }
@@ -475,7 +560,7 @@ pub fn create(store: &Store, name: &str, who: &[Key]) -> Result<Group, ApplyErro
     let me = store.me().ok_or(ApplyError::NotInGroup)?;
     let name = clean_group_name(name).ok_or(ApplyError::BadGroupName)?;
     store.atomically(|| {
-        if store.all_groups()?.len() >= MAX_GROUPS {
+        if store.groups_full()? {
             return Err(ApplyError::TooManyGroups);
         }
         let mine = store.my_profile()?.name.trim().to_string();
@@ -484,13 +569,16 @@ pub fn create(store: &Store, name: &str, who: &[Key]) -> Result<Group, ApplyErro
             name: Some(mine)
                 .filter(|n| valid_member_name(n))
                 .unwrap_or_default(),
+            since: 1,
         }];
-        members.extend(as_members(store, who)?);
+        members.extend(as_members(store, who, 1)?);
         if members.len() < 2 || !valid_members(&members) {
             return Err(ApplyError::GroupSize);
         }
+        let nonce = rand::random();
         let mut g = Group {
-            id: rand::random(),
+            id: group_id(&me, &nonce),
+            nonce,
             name: name.clone(),
             owner: me,
             members: vec![],
@@ -520,7 +608,7 @@ pub fn add(store: &Store, id: &GroupId, who: &[Key]) -> Result<Group, ApplyError
         let mut g = owned(store, id)?;
         let new: Vec<Key> = who.iter().filter(|k| !g.has(k)).copied().collect();
         let mut members = g.members.clone();
-        members.extend(as_members(store, &new)?);
+        members.extend(as_members(store, &new, g.rev + 1)?);
         if !valid_members(&members) {
             return Err(ApplyError::GroupSize);
         }
@@ -549,9 +637,11 @@ pub fn leave(store: &Store, id: &GroupId) -> Result<Group, ApplyError> {
     store.atomically(|| {
         let mut g = store.group(id)?.ok_or(ApplyError::NotFound)?;
         if g.standing == Standing::In {
-            post_now(store, &g, &keys(&g.members), GroupBody::Leave)?;
+            let me = store.me().ok_or(ApplyError::NotInGroup)?;
+            let since = g.since(&me);
+            post_now(store, &g, &keys(&g.members), GroupBody::Leave { since })?;
             // Nobody will confirm that the owner is out.
-            let mine = Some(g.owner) == store.me();
+            let mine = g.owner == me;
             g.standing = if mine {
                 Standing::Out
             } else {
@@ -615,15 +705,25 @@ pub(crate) fn apply(
         return none;
     }
     let p = signed.open().ok_or(ApplyError::Invalid)?;
-    if p.id != ev.id {
+    let author = signed.author;
+    // Events are known by their ids: nobody may use up another's.
+    if p.id != ev.id || !is_own(&p.id, &author) {
         return Err(ApplyError::Invalid);
     }
-    let author = signed.author;
     let known = store.group(&p.group)?;
     let mut out = Applied::default();
+    let news = matches!(p.body, GroupBody::Info { .. } | GroupBody::Leave { .. });
     let g = match p.body {
-        GroupBody::Info { name, members, rev } => {
-            let Some(g) = take_info(store, known, &author, p.group, name, members, rev, &mut out)?
+        GroupBody::Info {
+            nonce,
+            name,
+            members,
+            rev,
+        } => {
+            if p.group != group_id(&author, &nonce) {
+                return Err(ApplyError::Invalid);
+            }
+            let Some(g) = take_info(store, known, &author, nonce, name, members, rev, &mut out)?
             else {
                 return none;
             };
@@ -631,6 +731,8 @@ pub(crate) fn apply(
             g
         }
         body => {
+            // The invitation is still waiting.
+            let known = Some(known.ok_or(ApplyError::NotYet)?);
             let Some(mut g) = known.filter(|g| g.standing == Standing::In && g.has(&author)) else {
                 return none;
             };
@@ -647,7 +749,7 @@ pub(crate) fn apply(
             body: EventBody::Group(signed.clone()),
         };
         for k in keys(&g.members).iter().filter(|k| !skip.contains(k)) {
-            store.enqueue(k, &ev)?;
+            store.pass_on(k, &ev, news)?;
             out.passed_on = true;
         }
     }
@@ -660,7 +762,7 @@ fn take_info(
     store: &Store,
     known: Option<Group>,
     author: &Key,
-    id: GroupId,
+    nonce: [u8; 16],
     name: String,
     members: Vec<Member>,
     rev: u64,
@@ -673,20 +775,18 @@ fn take_info(
     }
     let listed = members.iter().any(|m| m.key == me);
     let (mut g, fresh) = match known {
-        Some(g) if g.owner == *author && rev > g.rev => (g, false),
+        Some(g) if rev > g.rev => (g, false),
         Some(_) => return Ok(None),
+        None if !listed => return Ok(None),
         None => {
-            // Only someone I know can put me in a group, and never in place of a chat I have.
-            let ok = listed
-                && store.contact(author)?.is_some()
-                && store.contact(&id)?.is_none()
-                && id != me
-                && store.all_groups()?.len() < MAX_GROUPS;
-            if !ok {
-                return Ok(None);
+            // Only someone I know can put me in a group. It waits with them until then,
+            // or until there's room.
+            if store.contact(author)?.is_none() || store.groups_full()? {
+                return Err(ApplyError::NotYet);
             }
             let g = Group {
-                id,
+                id: group_id(author, &nonce),
+                nonce,
                 name: name.clone(),
                 owner: *author,
                 members: vec![],
@@ -700,16 +800,18 @@ fn take_info(
         }
     };
     let was = g.standing;
+    let new = members.iter().find(|m| m.key == me).map_or(0, |m| m.since);
+    let back = new > g.since(&me);
     g.standing = match (was, listed) {
         (_, false) => Standing::Out,
         // It was written before word of my leaving got there.
-        (Standing::Leaving, true) => Standing::Leaving,
+        (Standing::Leaving, true) if !back => Standing::Leaving,
         (_, true) => Standing::In,
     };
     out.changed.extend(set_members(store, &mut g, members)?);
     g.name = name;
     g.rev = rev;
-    if g.standing == Standing::In && was == Standing::Out {
+    if g.standing == Standing::In && was != Standing::In {
         g.hidden = false;
         if !fresh {
             g.joined = now_ms();
@@ -717,7 +819,7 @@ fn take_info(
     }
     let mine = store.my_profile()?.name.trim().to_string();
     let rename = g.standing == Standing::In
-        && was == Standing::Out
+        && was != Standing::In
         && !mine.is_empty()
         && g.name_of(&me) != Some(&mine);
     if rename {
@@ -765,7 +867,9 @@ fn apply_member(
             out.chat = Some(g.id);
             return Ok(out);
         }
-        GroupBody::Leave => {
+        // They were asked back since.
+        GroupBody::Leave { since } if since < g.since(author) => {}
+        GroupBody::Leave { .. } => {
             let mut members = g.members.clone();
             members.retain(|m| m.key != *author);
             if g.owner == *me {
@@ -842,8 +946,10 @@ mod tests {
         fn pass(&self, from: usize, to: usize) -> Vec<Applied> {
             let mut out = vec![];
             for ev in self.0[from].pending(&self.key(to)).unwrap() {
-                if let Ok(a) = apply_remote(&self.0[to], &self.key(from), &ev) {
-                    out.push(a);
+                match apply_remote(&self.0[to], &self.key(from), &ev) {
+                    Ok(a) => out.push(a),
+                    Err(ApplyError::NotYet) => continue,
+                    Err(_) => {}
                 }
                 self.0[from].ack(&self.key(to), &ev.id).unwrap();
             }
@@ -888,10 +994,27 @@ mod tests {
             g: &GroupId,
             body: GroupBody,
         ) -> Result<Applied, ApplyError> {
-            let id = match &body {
-                GroupBody::Chat(EventBody::Msg { id, .. }) => *id,
-                _ => new_id(now_ms()),
+            let mut body = body;
+            let id = match &mut body {
+                GroupBody::Chat(EventBody::Msg { id, .. }) => {
+                    *id = own(*id, &self.key(author));
+                    *id
+                }
+                _ => own(new_id(now_ms()), &self.key(author)),
             };
+            self.send_as(author, via, to, g, id, body)
+        }
+
+        /// The same, under an id of their choosing.
+        fn send_as(
+            &self,
+            author: usize,
+            via: usize,
+            to: usize,
+            g: &GroupId,
+            id: [u8; 16],
+            body: GroupBody,
+        ) -> Result<Applied, ApplyError> {
             let p = Payload {
                 group: *g,
                 id,
@@ -1076,8 +1199,11 @@ mod tests {
         assert!(n.send_raw(B, B, C, &g, GroupBody::Chat(profile)).is_err());
     }
 
+    const NONCE: [u8; 16] = [5; 16];
+
     fn info(rev: u64, members: Vec<Member>) -> GroupBody {
         GroupBody::Info {
+            nonce: NONCE,
             name: "Mine now".into(),
             members,
             rev,
@@ -1093,25 +1219,38 @@ mod tests {
             k.map(|key| Member {
                 key,
                 name: String::new(),
+                since: 1,
             })
             .to_vec()
         };
-        n.send_raw(B, B, C, &g, info(99, me_and(B))).unwrap();
+        let nonce = n.0[A].group(&g).unwrap().unwrap().nonce;
+        let of = |rev, i| {
+            let mut body = info(rev, me_and(i));
+            if let GroupBody::Info { nonce: n, .. } = &mut body {
+                *n = nonce;
+            }
+            body
+        };
+        assert!(n.send_raw(B, B, C, &g, of(99, B)).is_err());
         assert_eq!(n.0[C].group(&g).unwrap().unwrap().name, "Map team");
         assert_eq!(rename(&n.0[B], &g, "x"), Err(ApplyError::NotOwner));
         // An old list doesn't come back.
-        n.send_raw(A, B, C, &g, info(1, me_and(A))).unwrap();
+        n.send_raw(A, B, C, &g, of(1, A)).unwrap();
         assert_eq!(n.0[C].group(&g).unwrap().unwrap().members.len(), 3);
         // A new group: from a contact, with me in it, and not under a contact's key.
-        let new = [5; 32];
+        let new = group_id(&n.key(A), &NONCE);
         let not_me = vec![me_and(A)[0].clone()];
-        n.send_raw(B, A, C, &new, info(1, me_and(B))).unwrap();
+        let bs = group_id(&n.key(B), &NONCE);
+        let r = n.send_raw(B, A, C, &bs, info(1, me_and(B)));
+        assert_eq!(r, Err(ApplyError::NotYet));
         n.send_raw(A, A, C, &new, info(1, not_me)).unwrap();
-        n.send_raw(A, A, C, &n.key(A), info(1, me_and(A))).unwrap();
+        let r = n.send_raw(A, A, C, &n.key(A), info(1, me_and(A)));
+        assert_eq!(r, Err(ApplyError::Invalid));
         assert_eq!(n.0[C].groups().unwrap().len(), 1);
         let many = (0..11u8).map(|i| Member {
             key: [i; 32],
             name: String::new(),
+            since: 1,
         });
         assert!(n.send_raw(A, A, C, &new, info(1, many.collect())).is_err());
         n.send_raw(A, A, C, &new, info(1, me_and(A))).unwrap();
@@ -1248,5 +1387,177 @@ mod tests {
             create(&n.0[A], "x", &[b]).unwrap();
         }
         assert_eq!(create(&n.0[A], "x", &[b]), Err(ApplyError::TooManyGroups));
+    }
+
+    fn both(n: &Net, a: usize, b: usize) -> Vec<Member> {
+        let name = String::new;
+        let one = |i| Member {
+            key: n.key(i),
+            name: name(),
+            since: 1,
+        };
+        vec![one(a), one(b)]
+    }
+
+    #[test]
+    fn a_group_cant_stand_in_for_a_person() {
+        let n = Net::new();
+        // A makes a "group" that is really D's key, before B knows D.
+        let _ = n.send_raw(A, A, B, &n.key(D), info(1, both(&n, A, B)));
+        n.0[B].add_contact(&person(n.key(D), NAMES[D])).unwrap();
+        local_send(&n.0[B], &n.key(D), "only for D", None, vec![]).unwrap();
+        assert!(n.0[B].pending(&n.key(A)).unwrap().is_empty());
+        assert_eq!(n.0[B].pending(&n.key(D)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn nobody_uses_up_the_id_of_anothers_event() {
+        let n = Net::new();
+        let g = n.group(&[B, C]);
+        let name = || GroupBody::Name("Sofi".into());
+        // A message, a file and a change to the group, all seen by B first.
+        let att = Attachment {
+            id: own([3; 16], &n.key(A)),
+            name: "a.bin".into(),
+            mime: "a/b".into(),
+            size: 1,
+            hash: [0; 32],
+            thumb: None,
+            width: None,
+            height: None,
+            duration_ms: None,
+        };
+        let m = local_send(&n.0[A], &g, "real", None, vec![att.clone()]).unwrap();
+        let _ = n.send_as(B, B, C, &g, m.id, name());
+        let mut fake = msg_body("fake");
+        if let EventBody::Msg { id, .. } = &mut fake {
+            *id = m.id;
+        }
+        let _ = n.send_as(B, B, C, &g, m.id, GroupBody::Chat(fake.clone()));
+        let mut thief = msg_body("thief");
+        if let EventBody::Msg { attachments, .. } = &mut thief {
+            attachments.push(att);
+        }
+        let _ = n.send_raw(B, B, C, &g, GroupBody::Chat(thief));
+        // Or privately, where older apps make any id they like.
+        n.0[C].add_contact(&person(n.key(B), NAMES[B])).unwrap();
+        let ev = Event {
+            id: [1; 16],
+            ts: 1,
+            body: fake,
+        };
+        apply_remote(&n.0[C], &n.key(B), &ev).unwrap();
+        n.pass(A, C);
+        assert_eq!(n.texts(C, &g), ["real"]);
+        let got = n.0[C].message(&m.id).unwrap().unwrap();
+        assert_eq!((got.from, got.attachments.len()), (Some(n.key(A)), 1));
+
+        remove(&n.0[A], &g, &n.key(B)).unwrap();
+        let id = n.0[A].pending(&n.key(C)).unwrap()[0].id;
+        let _ = n.send_as(B, B, C, &g, id, name());
+        n.pass(A, C);
+        assert!(!n.0[C].group(&g).unwrap().unwrap().has(&n.key(B)));
+    }
+
+    #[test]
+    fn an_invitation_from_someone_i_havent_added_waits() {
+        let n = Net::new();
+        n.0[B].add_contact(&person(n.key(C), NAMES[C])).unwrap();
+        let g = create(&n.0[B], "Sofía's", &[n.key(C), n.key(A)])
+            .unwrap()
+            .id;
+        n.say(B, &g, "hello");
+        for ev in n.0[B].pending(&n.key(C)).unwrap() {
+            let r = apply_remote(&n.0[C], &n.key(B), &ev);
+            assert_eq!(r, Err(ApplyError::NotYet));
+        }
+        n.0[C].add_contact(&person(n.key(B), NAMES[B])).unwrap();
+        n.settle(&[B, C]);
+        assert_eq!(n.texts(C, &g), ["hello"]);
+        // One that isn't for me is nothing to wait for.
+        let ds = group_id(&n.key(D), &NONCE);
+        let r = n.send_raw(D, D, C, &ds, info(1, both(&n, D, A)));
+        assert_eq!(r, Ok(Applied::default()));
+    }
+
+    #[test]
+    fn an_old_goodbye_doesnt_take_someone_out_again() {
+        let n = Net::new();
+        let g = n.group(&[B, C, D]);
+        // C leaves and is asked back while D is off.
+        leave(&n.0[C], &g).unwrap();
+        n.settle(&[A, B, C]);
+        add(&n.0[A], &g, &[n.key(C)]).unwrap();
+        n.settle(&[A, B, C]);
+        n.pass(A, D);
+        n.pass(B, D);
+        n.pass(C, D);
+        assert!(n.0[D].group(&g).unwrap().unwrap().has(&n.key(C)));
+        n.say(C, &g, "back");
+        n.settle(&[A, B, C, D]);
+        assert_eq!(n.texts(D, &g), ["back"]);
+    }
+
+    #[test]
+    fn asked_back_before_hearing_i_was_out() {
+        let n = Net::new();
+        let g = n.group(&[B, C]);
+        leave(&n.0[C], &g).unwrap();
+        n.pass(C, A);
+        n.settle(&[A, B]);
+        add(&n.0[A], &g, &[n.key(C)]).unwrap();
+        // B only has the newest list to pass on.
+        n.settle(&[A, B]);
+        let news = n.0[A].pending(&n.key(C)).unwrap();
+        apply_remote(&n.0[C], &n.key(B), news.last().unwrap()).unwrap();
+        assert_eq!(n.0[C].group(&g).unwrap().unwrap().standing, Standing::In);
+        n.settle(&[A, B, C]);
+        n.say(A, &g, "welcome back");
+        n.settle(&[A, B, C]);
+        assert_eq!(n.texts(C, &g), ["welcome back"]);
+    }
+
+    #[test]
+    fn groups_i_deleted_dont_count() {
+        let n = Net::new();
+        let who = [n.key(C)];
+        for _ in 0..MAX_GROUPS {
+            create(&n.0[A], "x", &who).unwrap();
+        }
+        let mine = create(&n.0[B], "Sofía's", &[n.key(A)]).unwrap().id;
+        // Full: the invitation waits for room.
+        let ev = n.0[B].pending(&n.key(A)).unwrap().remove(0);
+        let r = apply_remote(&n.0[A], &n.key(B), &ev);
+        assert_eq!(r, Err(ApplyError::NotYet));
+        let old = n.0[A].groups().unwrap()[0].id;
+        leave(&n.0[A], &old).unwrap();
+        hide(&n.0[A], &old).unwrap();
+        n.pass(B, A);
+        assert!(n.0[A].group(&mine).unwrap().is_some());
+        let old = n.0[A].groups().unwrap()[0].id;
+        leave(&n.0[A], &old).unwrap();
+        hide(&n.0[A], &old).unwrap();
+        create(&n.0[A], "x", &who).unwrap();
+    }
+
+    #[test]
+    fn whats_passed_on_to_someone_whos_off_has_a_limit() {
+        let n = Net::new();
+        let g = n.group(&[B, C]);
+        let mine = n.say(B, &g, "from B itself");
+        let max = MAX_PASSED as usize;
+        for i in 0..max + 5 {
+            n.say(A, &g, &format!("{i}"));
+        }
+        rename(&n.0[A], &g, "Lobby").unwrap();
+        n.settle(&[A, B]);
+        // The oldest messages went; what B said, and news of the group, stay.
+        let queued = n.0[B].pending(&n.key(C)).unwrap();
+        assert_eq!(queued.len(), max + 2);
+        assert_eq!(queued[0].id, mine.id);
+        n.settle(&[B, C]);
+        assert_eq!(n.0[C].group(&g).unwrap().unwrap().name, "Lobby");
+        assert_eq!(n.texts(C, &g).last(), Some(&format!("{}", max + 4)));
+        assert_eq!(n.texts(C, &g).len(), max + 1);
     }
 }

@@ -350,3 +350,29 @@ async fn being_in_a_group_together_isnt_being_contacts() {
     hints.abort();
     more.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_waits_until_i_add_them() {
+    let [a, b, c] = three().await;
+    let hints = introduce(&[&a, &b, &c]);
+    grouped(&a, &[&b, &c]).await;
+    // B adds C from there and makes a group; C hasn't added B.
+    add(&b.store, c.key(), "Pablo");
+    b.m.add_contact_runtime(c.key());
+    let g = group::create(&b.store, "Sofía's", &[a.key(), c.key()])
+        .unwrap()
+        .id;
+    b.m.notify_outbox(&g);
+    let id = b.send(&g, "are you there?");
+    until("A has it", || a.texts(&g).len() == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(b.store.waiting_for(&id).unwrap(), [c.key()]);
+    let m = b.store.message(&id).unwrap().unwrap();
+    assert_eq!(m.status, MessageStatus::Waiting);
+
+    add(&c.store, b.key(), "Sofía");
+    c.m.add_contact_runtime(b.key());
+    until("C has it", || c.texts(&g) == ["are you there?"]).await;
+    until("B knows", || b.store.waiting_for(&id).unwrap().is_empty()).await;
+    hints.abort();
+}

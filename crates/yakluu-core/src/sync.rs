@@ -273,6 +273,8 @@ async fn reader(
                         }
                     }
                     Err(ApplyError::Store(e)) => return Err(e.into()),
+                    // An invitation I can't take yet: it waits with them too.
+                    Err(ApplyError::NotYet) => continue,
                     Err(_) => {} // Invalid or not allowed: ack and ignore.
                 }
                 let _ = out.send(Out::Ack(ev.id));

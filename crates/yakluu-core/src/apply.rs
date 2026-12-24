@@ -6,7 +6,7 @@ use crate::emoji::{
 };
 use crate::group;
 use crate::model::{
-    clean_file_name, new_id, now_ms, Attachment, Event, EventBody, Key, LinkPreview, Message,
+    clean_file_name, is_own, now_ms, Attachment, Event, EventBody, Key, LinkPreview, Message,
     MessageStatus, MsgId, Profile, Snapshot, MAX_ATTACHMENTS, MAX_FILE, MAX_THUMB,
 };
 use crate::store::{Store, StoreError};
@@ -55,8 +55,11 @@ pub enum ApplyError {
     BadGroupName,
     #[error("A group has 2 to 10 people, you included.")]
     GroupSize,
-    #[error("You're in too many groups. Leave one first.")]
+    #[error("You have too many groups. Leave one and delete it first.")]
     TooManyGroups,
+    /// Not lost: whoever sent it keeps it, and tries again.
+    #[error("You're not in that group yet.")]
+    NotYet,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -193,7 +196,7 @@ fn own(store: &Store, id: &MsgId) -> Result<Message, ApplyError> {
 
 fn queue(store: &Store, contact: &Key, body: EventBody) -> Result<(), ApplyError> {
     let now = now_ms();
-    post(store, contact, new_id(now), now, body)
+    post(store, contact, store.my_id(now), now, body)
 }
 
 /// Queues an event to the contact, or to everyone in the group.
@@ -239,7 +242,7 @@ pub fn local_send_trimmed(
     let attachments = check_attachments(store, &attachments)?;
     let emojis = resolve(body, &[], &usable(store, contact)?);
     let now = now_ms();
-    let id = new_id(now);
+    let id = store.my_id(now);
     let m = Message {
         id,
         contact: *contact,
@@ -500,6 +503,9 @@ pub(crate) fn apply_chat(
     let theirs = |id: &MsgId| -> Result<Option<Message>, ApplyError> {
         Ok(store.message(id)?.filter(|m| m.contact == *contact))
     };
+    // In a group an id says who made it. A message by anyone else that has the id, or
+    // a file with the id, only got here first to keep the real one out.
+    let impostor = |m: &Message| author.is_some() && !(wrote(m) && m.contact == *contact);
     match body {
         EventBody::Msg {
             id,
@@ -512,8 +518,21 @@ pub(crate) fn apply_chat(
             check_body(body)?;
             check_preview(preview)?;
             check_refs(emojis)?;
-            if store.message(id)?.is_some() {
-                return Ok(out);
+            if let Some(m) = store.message(id)? {
+                if !impostor(&m) {
+                    return Ok(out);
+                }
+                store.delete_message(id)?;
+            }
+            for a in attachments.iter().filter(|_| author.is_some()) {
+                if !author.is_some_and(|k| is_own(&a.id, k)) {
+                    return Err(ApplyError::Invalid);
+                }
+                if let Some(owner) = store.attachment_owner(&a.id)? {
+                    if store.message(&owner)?.is_some_and(|m| impostor(&m)) {
+                        store.delete_message(&owner)?;
+                    }
+                }
             }
             let attachments = check_attachments(store, attachments)?;
             store.upsert_message(&Message {
