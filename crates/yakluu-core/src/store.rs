@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -23,7 +24,7 @@ pub enum StoreError {
     Io(String),
 }
 
-fn io<E: std::fmt::Display>(e: E) -> StoreError {
+pub(crate) fn io<E: std::fmt::Display>(e: E) -> StoreError {
     StoreError::Io(e.to_string())
 }
 
@@ -98,6 +99,7 @@ pub struct Store {
     db: Mutex<Connection>,
     /// Held for the length of `atomically`, so two transactions can't nest.
     tx: Mutex<()>,
+    pub(crate) vault_rev: AtomicU64,
 }
 
 impl Store {
@@ -127,13 +129,15 @@ impl Store {
         db.execute_batch(SCHEMA_V4).map_err(io)?;
         db.execute_batch(SCHEMA_V5).map_err(io)?;
         db.execute_batch(SCHEMA_V6).map_err(io)?;
+        db.execute_batch(crate::vault::SCHEMA_V7).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
+            vault_rev: AtomicU64::new(0),
         })
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().expect("store lock")
     }
 
@@ -197,6 +201,8 @@ impl Store {
         db.execute("DELETE FROM call_lines WHERE contact = ?1", [&key[..]])
             .map_err(io)?;
         db.execute("DELETE FROM emojis WHERE owner = ?1", [&key[..]])
+            .map_err(io)?;
+        db.execute("DELETE FROM vault WHERE contact = ?1", [&key[..]])
             .map_err(io)?;
         Ok(())
     }
@@ -983,7 +989,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -1014,7 +1020,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -1294,7 +1300,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
     }
@@ -1357,7 +1363,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         s.save_gif(&gif(1, GifKind::Upload, 1)).unwrap();
         assert_eq!(s.saved_gifs(GifKind::Upload).unwrap().len(), 1);
     }
@@ -1379,7 +1385,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         assert!(s.add_my_emoji("cat", b"img", 1).unwrap());
     }
 

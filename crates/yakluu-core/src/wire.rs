@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::emoji::{EmojiHash, EmojiRef};
 use crate::model::{b64, Event};
+use crate::vault::{VaultId, VaultItem};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Largest frame we accept. A 300 KB avatar is about 400 KB as base64.
@@ -34,6 +35,15 @@ pub enum Frame {
         hash: EmojiHash,
         #[serde(with = "b64", default)]
         data: Option<Vec<u8>>,
+    },
+    /// Everything I have in the vault for you, `VAULT_BATCH` at a time.
+    Vault {
+        items: Vec<VaultItem>,
+        more: bool,
+    },
+    /// Which of your vault items are here in full.
+    VaultHave {
+        ids: Vec<VaultId>,
     },
 }
 
@@ -128,6 +138,25 @@ mod tests {
             },
         };
         assert!(encode(&Frame::Event(ev)).is_ok());
+    }
+
+    #[test]
+    fn biggest_vault_frames_fit() {
+        use crate::vault::{valid_items, MAX_VAULT_ITEMS, VAULT_BATCH};
+        let item = |n: usize| VaultItem {
+            id: (u128::MAX - n as u128).to_be_bytes(),
+            folder: "'".repeat(200),
+            name: "é".repeat(127),
+            size: u64::from(u32::MAX) / 2,
+            hash: [255; 32],
+            ts: i64::MIN,
+            note: "𝔞".repeat(500),
+        };
+        let items: Vec<_> = (0..VAULT_BATCH).map(item).collect();
+        assert!(valid_items(&items));
+        assert!(encode(&Frame::Vault { items, more: true }).is_ok());
+        let ids = vec![[255; 16]; MAX_VAULT_ITEMS];
+        assert!(encode(&Frame::VaultHave { ids }).is_ok());
     }
 
     #[test]

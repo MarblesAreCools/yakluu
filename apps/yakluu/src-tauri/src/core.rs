@@ -362,6 +362,8 @@ pub enum UiEventView {
     Devices,
     /// Someone's custom emoji changed, or a picture arrived.
     Emojis,
+    /// The vault changed: the page reloads its list.
+    Vault,
     /// An attachment on its way, in either direction.
     Progress {
         contact: String,
@@ -514,6 +516,7 @@ impl Running {
                 state: *state,
             },
             UiEvent::Emojis { .. } => UiEventView::Emojis,
+            UiEvent::Vault { .. } => UiEventView::Vault,
             UiEvent::Progress {
                 contact,
                 msg,

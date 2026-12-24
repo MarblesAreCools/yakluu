@@ -58,6 +58,11 @@ pub enum UiEvent {
     Emojis {
         contact: Key,
     },
+    /// Something in the vault with a contact changed; `added` of theirs are new.
+    Vault {
+        contact: Key,
+        added: u32,
+    },
     /// An attachment on its way, in either direction (at most ~5 a second).
     Progress {
         contact: Key,
@@ -546,6 +551,12 @@ impl Messenger {
             rt.wake.notify_one();
         }
         self.shared.poke(*contact);
+    }
+
+    /// The vault with `contact` changed here: tells them if they're connected,
+    /// else when they connect.
+    pub fn vault_changed(&self, contact: &Key) {
+        self.notify_outbox(contact);
     }
 
     /// Tells everyone who's connected about my new emoji list; the others get it

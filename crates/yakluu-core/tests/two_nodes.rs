@@ -687,3 +687,171 @@ async fn emoji_frames_from_a_hostile_peer_are_checked() {
     assert_eq!(b.store.emoji_image(&hash_of(&unasked)).unwrap(), None);
     assert_eq!(b.store.contact_emojis(&ka).unwrap().len(), 2);
 }
+
+fn vault_item(n: u8, name: &str) -> yakluu_core::vault::VaultItem {
+    yakluu_core::vault::VaultItem {
+        id: [n; 16],
+        folder: "Map".into(),
+        name: name.into(),
+        size: 3,
+        hash: [n; 32],
+        ts: 1,
+        note: "for tonight".into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_lists_sync_both_ways_and_follow_changes() {
+    use yakluu_core::vault::VaultState;
+    let (a, mut b) = pair().await;
+    let (ka, kb) = (a.key(), b.key());
+    wait_until(|| a.m.state(&kb) == ConnState::Direct && b.m.state(&ka) == ConnState::Direct).await;
+    // More than one batch from A, one from B with the same name.
+    let many: Vec<_> = (0..250u128)
+        .map(|n| yakluu_core::vault::VaultItem {
+            id: (n + 1).to_be_bytes(),
+            ..vault_item(1, "map.rbxl")
+        })
+        .collect();
+    assert!(a.store.vault_add(&kb, &many, 1).unwrap());
+    a.m.vault_changed(&kb);
+    assert!(b
+        .store
+        .vault_add(&ka, &[vault_item(200, "map.rbxl")], 1)
+        .unwrap());
+    b.m.vault_changed(&ka);
+    wait_until(|| {
+        b.store.vault_rows(Some(&ka)).unwrap().len() == 251
+            && a.store.vault_rows(Some(&kb)).unwrap().len() == 251
+    })
+    .await;
+    let added = wait_for(&mut b.rx, |e| match e {
+        UiEvent::Vault { contact, added } if *contact == ka => Some(*added),
+        _ => None,
+    })
+    .await;
+    assert_eq!(added, 250);
+
+    // B has the first in full: A hears about it, then takes it off. B's copy stays.
+    b.store
+        .vault_set_state(&many[0].id, VaultState::Done)
+        .unwrap();
+    b.m.vault_changed(&ka);
+    wait_until(|| a.store.vault_row(&many[0].id).unwrap().unwrap().delivered).await;
+    a.store.vault_remove(&many[0].id).unwrap();
+    a.store.vault_remove(&many[1].id).unwrap();
+    a.m.vault_changed(&kb);
+    wait_until(|| b.store.vault_row(&many[1].id).unwrap().is_none()).await;
+    assert!(b.store.vault_row(&many[0].id).unwrap().unwrap().gone);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_items_added_while_apart_arrive_on_connecting() {
+    let (sa, sb): ([u8; 32], [u8; 32]) = (rand::random(), rand::random());
+    let (store_a, store_b) = (mem_store(), mem_store());
+    add(&store_a, pubkey(&sb));
+    add(&store_b, pubkey(&sa));
+    // B remembers one that A has since taken off, and one that B has in full.
+    let (old, kept) = (vault_item(1, "old.png"), vault_item(2, "kept.png"));
+    store_b
+        .vault_merge(&pubkey(&sa), &[old, kept.clone()], 1)
+        .unwrap();
+    store_b
+        .vault_set_state(&[2; 16], yakluu_core::vault::VaultState::Done)
+        .unwrap();
+    store_a
+        .vault_add(&pubkey(&sb), &[kept, vault_item(3, "new.png")], 1)
+        .unwrap();
+    let a = start(sa, store_a).await;
+    let b = start(sb, store_b).await;
+    introduce(&a, &b).await;
+    wait_until(|| {
+        b.store.vault_row(&[3; 16]).unwrap().is_some()
+            && b.store.vault_row(&[1; 16]).unwrap().is_none()
+            && a.store.vault_row(&[2; 16]).unwrap().unwrap().delivered
+    })
+    .await;
+    assert!(!a.store.vault_row(&[3; 16]).unwrap().unwrap().delivered);
+}
+
+/// Bad lists are refused whole, and a contact sees only what's meant for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_frames_from_a_hostile_peer_are_checked() {
+    use yakluu_core::vault::VaultItem;
+    use yakluu_core::wire::{encode, read_frame, Frame};
+    let raw = node(rand::random()).await;
+    let ka = raw.public_key();
+    let other = [9; 32];
+    let store_b = mem_store();
+    add(&store_b, ka);
+    store_b
+        .vault_add(&other, &[vault_item(50, "secret.txt")], 1)
+        .unwrap();
+    let mut b = start(rand::random(), store_b).await;
+    let conn = raw
+        .connect_alpn(
+            b.key(),
+            Some(b.node.local_addr_for_tests().await),
+            CHAT_ALPN,
+        )
+        .await
+        .unwrap();
+    let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+    let list = |items: Vec<VaultItem>, more| Frame::Vault { items, more };
+    // 90 at a time, different ones each time: more than a list may hold.
+    let flood = |batch: u128| -> Vec<_> {
+        (0..90)
+            .map(|n| VaultItem {
+                id: (batch * 90 + n + 5000).to_be_bytes(),
+                ..vault_item(1, "x")
+            })
+            .collect()
+    };
+    let mut frames = vec![
+        Frame::Hello { version: 1 },
+        list(vec![vault_item(1, "good.txt")], false),
+        list(vec![vault_item(2, "..\\..\\evil.exe")], false),
+        list(vec![vault_item(3, "a"), vault_item(3, "b")], false),
+        // Somebody else's item isn't theirs to replace or to mark delivered.
+        list(
+            vec![vault_item(1, "good.txt"), vault_item(50, "fake")],
+            false,
+        ),
+        Frame::VaultHave {
+            ids: vec![[50; 16]],
+        },
+    ];
+    frames.extend((0..20).map(|n| list(flood(n), n < 19)));
+    // Last, so everything before it has been handled once it shows.
+    frames.push(list(
+        vec![vault_item(1, "good.txt"), vault_item(4, "last.txt")],
+        false,
+    ));
+    for f in &frames {
+        tx.write_all(&encode(f).unwrap()).await.unwrap();
+    }
+    wait_until(|| b.store.vault_row(&[4; 16]).unwrap().is_some()).await;
+    assert_eq!(b.store.vault_rows(Some(&ka)).unwrap().len(), 2);
+    // Only the two good lists ever changed anything.
+    let mut news = Vec::new();
+    while let Ok(e) = b.rx.try_recv() {
+        if let UiEvent::Vault { added, .. } = e {
+            news.push(added);
+        }
+    }
+    assert_eq!(news, [1, 1]);
+    let secret = b.store.vault_row(&[50; 16]).unwrap().unwrap();
+    assert_eq!(secret.item.name, "secret.txt");
+    assert!(!secret.delivered);
+    // My list for them is empty: the other contact's file isn't mentioned.
+    let first = tokio::time::timeout(WAIT, async {
+        loop {
+            if let Frame::Vault { items, .. } = read_frame(&mut rx).await.unwrap() {
+                return items;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(first, []);
+}

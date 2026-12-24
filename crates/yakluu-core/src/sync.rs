@@ -8,6 +8,7 @@
 //! session starts and whenever it changes, and asks for the pictures it lacks one
 //! at a time, so messages get through in between. Nothing is lost if the other
 //! app is too old to know these frames: it gets the list again once updated.
+//! The vault's lists travel the same way, and its files over `yakluu/files/1`.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use crate::emoji::{check_image, hash_of, valid_list, EmojiHash, EmojiRef};
 use crate::messenger::{UiEvent, UiTx};
 use crate::model::{now_ms, Key};
 use crate::store::{Store, StoreError};
+use crate::vault::{valid_items, VaultId, VaultItem, MAX_VAULT_ITEMS, VAULT_BATCH};
 use crate::wire::{read_frame, write_frame, Frame, WireError, PROTOCOL_VERSION};
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +86,7 @@ async fn writer(
     .await?;
     let mut sent: HashSet<[u8; 16]> = HashSet::new();
     let mut emojis: Option<Vec<EmojiRef>> = None;
+    let mut vault = VaultSent::default();
     loop {
         // Register interest before reading the outbox, so nothing queued in
         // between is missed.
@@ -96,6 +99,8 @@ async fn writer(
             write_frame(&mut send, &Frame::Emojis { list: list.clone() }).await?;
             emojis = Some(list);
         }
+
+        vault.send(&mut send, &store, &contact).await?;
 
         let pending = store.pending(&contact)?;
         let ids: HashSet<_> = pending.iter().map(|e| e.id).collect();
@@ -116,6 +121,51 @@ async fn writer(
                 }
             }
         }
+    }
+}
+
+/// What this session has told the contact about the vault.
+#[derive(Default)]
+struct VaultSent {
+    rev: Option<u64>,
+    items: Option<Vec<VaultItem>>,
+    have: Option<Vec<VaultId>>,
+}
+
+impl VaultSent {
+    /// Sends my list and what I have of theirs, if they changed.
+    async fn send(
+        &mut self,
+        send: &mut SendStream,
+        store: &Store,
+        contact: &Key,
+    ) -> Result<(), SyncError> {
+        let rev = store.vault_rev();
+        if self.rev == Some(rev) {
+            return Ok(());
+        }
+        self.rev = Some(rev);
+        let items = store.vault_mine(contact)?;
+        if self.items.as_ref() != Some(&items) {
+            let mut rest = &items[..];
+            loop {
+                let (now, later) = rest.split_at(rest.len().min(VAULT_BATCH));
+                rest = later;
+                let more = !rest.is_empty();
+                let items = now.to_vec();
+                write_frame(send, &Frame::Vault { items, more }).await?;
+                if !more {
+                    break;
+                }
+            }
+            self.items = Some(items);
+        }
+        let ids = store.vault_have(contact)?;
+        if self.have.as_ref() != Some(&ids) {
+            write_frame(send, &Frame::VaultHave { ids: ids.clone() }).await?;
+            self.have = Some(ids);
+        }
+        Ok(())
     }
 }
 
@@ -160,6 +210,8 @@ async fn reader(
 ) -> Result<(), SyncError> {
     // Pictures asked for in this session.
     let mut asked: HashSet<EmojiHash> = HashSet::new();
+    // A vault list on its way in.
+    let mut listed: Vec<VaultItem> = Vec::new();
     loop {
         let frame = match read_frame(&mut recv).await {
             Ok(f) => f,
@@ -226,6 +278,29 @@ async fn reader(
                     let _ = ui.send(UiEvent::Emojis { contact });
                 }
                 want_next(&store, &contact, &mut asked, &out)?;
+            }
+            Frame::Vault { items, more } => {
+                // One too many is enough to refuse the list, however long it goes on.
+                let room = (MAX_VAULT_ITEMS + 1).saturating_sub(listed.len());
+                listed.extend(items.into_iter().take(room));
+                if more {
+                    continue;
+                }
+                let items = std::mem::take(&mut listed);
+                if !valid_items(&items) {
+                    continue;
+                }
+                let change = store.vault_merge(&contact, &items, now_ms())?;
+                if change.changed {
+                    let added = change.added.len() as u32;
+                    let _ = ui.send(UiEvent::Vault { contact, added });
+                }
+            }
+            Frame::VaultHave { ids } => {
+                let ids = &ids[..ids.len().min(MAX_VAULT_ITEMS)];
+                if store.vault_set_delivered(&contact, ids)? {
+                    let _ = ui.send(UiEvent::Vault { contact, added: 0 });
+                }
             }
             Frame::Done => return Ok(()),
         }

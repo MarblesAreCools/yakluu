@@ -9,6 +9,7 @@ pub mod messenger;
 pub mod model;
 pub mod store;
 pub mod sync;
+pub mod vault;
 pub mod wire;
 
 pub use model::*;
