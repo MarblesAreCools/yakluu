@@ -197,6 +197,30 @@ async fn pair_then_request_and_receive_event() {
 }
 
 #[tokio::test]
+async fn a_fast_game_doesnt_hang_up_a_slow_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = desktop(dir.path()).await;
+    let offer = remote::pair_start_impl(&core).unwrap();
+    let phone = Phone::new().await;
+    let mut s = phone.connect(&core, Some(secret_of(&offer))).await.unwrap();
+    s.request("get_state", json!({})).await.unwrap();
+    // It reads nothing for a while.
+    for _ in 0..6000 {
+        core.publish(UiEventView::Play {
+            game: "ab".into(),
+            from: "cd".into(),
+            data: "x".repeat(3500),
+        });
+        tokio::time::sleep(Duration::from_micros(200)).await;
+    }
+    core.publish(UiEventView::Unread {
+        contact: "ab".into(),
+        count: 3,
+    });
+    while s.next_event().await["type"] != "unread" {}
+}
+
+#[tokio::test]
 async fn pairing_code_single_use_and_expires() {
     let dir = tempfile::tempdir().unwrap();
     let core = desktop(dir.path()).await;

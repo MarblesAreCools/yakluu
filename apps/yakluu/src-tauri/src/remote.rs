@@ -26,9 +26,9 @@ use crate::unread::ViewerId;
 pub const PAIRING_TTL: Duration = Duration::from_secs(10 * 60);
 /// How long a phone has to say hello (and show its code) after connecting.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a refusal waits for the phone to read it before hanging up.
 /// Frames waiting for a phone; past this it's too far behind and is hung up.
 const OUTBOX: usize = 256;
+/// How long a refusal waits for the phone to read it before hanging up.
 const DENIED_LINGER: Duration = Duration::from_secs(3);
 const MAX_DEVICE_NAME: usize = 40;
 const REMOVED_CODE: u32 = 4;
@@ -673,6 +673,10 @@ async fn session(core: &AppCore, peer: Key, conn: Connection) {
         // Missed events (lagging here, or a phone too far behind) end the
         // session: the phone reconnects and reloads.
         while let Ok(ev) = events.recv().await {
+            // A fast game's notes are only good now. One that's behind goes without.
+            if matches!(ev, UiEventView::Play { .. }) && tx.capacity() < OUTBOX / 2 {
+                continue;
+            }
             let Ok(v) = serde_json::to_value(&ev) else {
                 continue;
             };

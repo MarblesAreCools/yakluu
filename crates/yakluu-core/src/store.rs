@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -138,6 +138,24 @@ pub(crate) struct Db<'a> {
     _tx: ReentrantMutexGuard<'a, Cell<bool>>,
 }
 
+/// A transaction under way. Unless it was committed it's undone, also after a panic:
+/// left open, everything saved later would be part of it, and lost with it.
+struct Change<'a> {
+    store: &'a Store,
+    inside: &'a Cell<bool>,
+    open: bool,
+}
+
+impl Drop for Change<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            // It may be over already, after some errors.
+            let _ = self.store.db().execute_batch("ROLLBACK");
+        }
+        self.inside.set(false);
+    }
+}
+
 impl std::ops::Deref for Db<'_> {
     type Target = Connection;
     fn deref(&self) -> &Connection {
@@ -190,7 +208,8 @@ impl Store {
     pub(crate) fn db(&self) -> Db<'_> {
         let tx = self.tx.lock();
         Db {
-            db: self.db.lock().expect("store lock"),
+            // After a panic it's as good as before: `Change` undoes what was half done.
+            db: self.db.lock().unwrap_or_else(PoisonError::into_inner),
             _tx: tx,
         }
     }
@@ -986,11 +1005,15 @@ impl Store {
         }
         self.db().execute_batch("BEGIN IMMEDIATE").map_err(io)?;
         inside.set(true);
-        let out = f();
-        inside.set(false);
-        let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
-        self.db().execute_batch(end).map_err(io)?;
-        out
+        let mut change = Change {
+            store: self,
+            inside: &inside,
+            open: true,
+        };
+        let out = f()?;
+        self.db().execute_batch("COMMIT").map_err(io)?;
+        change.open = false;
+        Ok(out)
     }
 
     pub fn pending(&self, contact: &Key) -> Result<Vec<Event>, StoreError> {
@@ -1119,6 +1142,28 @@ PRAGMA user_version = 1;
         assert_eq!(s.setting("theme").unwrap().as_deref(), Some("dark"));
         assert_eq!(s.setting("name").unwrap(), None);
         assert_eq!(s.setting("inner").unwrap(), None);
+    }
+
+    #[test]
+    fn a_crash_in_a_change_loses_only_that_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let s = Store::open(&path, &[1; 32]).unwrap();
+        let crash = std::panic::AssertUnwindSafe(|| {
+            s.atomically(|| -> Result<(), StoreError> {
+                s.set_setting("half", "x")?;
+                panic!("on purpose");
+            })
+        });
+        assert!(std::panic::catch_unwind(crash).is_err());
+        assert_eq!(s.setting("half").unwrap(), None);
+        s.atomically(|| s.set_setting("after", "kept")).unwrap();
+        s.set_setting("plain", "kept").unwrap();
+        drop(s);
+        let s = Store::open(&path, &[1; 32]).unwrap();
+        for name in ["after", "plain"] {
+            assert_eq!(s.setting(name).unwrap().as_deref(), Some("kept"), "{name}");
+        }
     }
 
     #[test]

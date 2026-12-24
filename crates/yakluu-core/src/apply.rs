@@ -397,7 +397,7 @@ pub fn local_pin(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, App
 fn local_pin_inner(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, ApplyError> {
     let mut m = store.message(id)?.ok_or(ApplyError::NotFound)?;
     // The other side only takes what's newer than what it has, and its clock may be ahead.
-    let now = now_ms().max(m.pin_ts.saturating_add(1));
+    let now = now_ms().max(pin_ts(m.pin_ts.saturating_add(1)));
     set_pin(&mut m, pinned, now);
     store.upsert_message(&m)?;
     let snapshot = pinned.then(|| Snapshot {
@@ -540,6 +540,17 @@ pub(crate) fn apply_chat(
                     return Ok(out);
                 }
                 store.delete_message(id)?;
+            }
+            // Sent again because they didn't hear that it got here, and cleared since.
+            // (A group's events are all known by their ids. This is theirs alone, so
+            // nobody uses up the id of anyone else's.)
+            if author.is_none() {
+                let hash = blake3::hash(&[&contact[..], &id[..]].concat());
+                let seen = hash.as_bytes()[..16].try_into().expect("16 bytes");
+                if store.event_seen(&seen)? {
+                    return Ok(out);
+                }
+                store.see_event(&seen)?;
             }
             for a in attachments.iter().filter(|_| author.is_some()) {
                 if !author.is_some_and(|k| is_own(&a.id, k)) {
@@ -942,6 +953,31 @@ mod tests {
         let ids: Vec<_> = shown.iter().map(|m| m.id).collect();
         assert_eq!(ids, [old.id, mine.id]);
         assert_eq!(s.count_unpinned(&ME_PEER).unwrap(), 1000);
+    }
+
+    #[test]
+    fn a_cleared_message_sent_again_isnt_new() {
+        let s = store();
+        // The connection dropped before they heard that it got here.
+        let first = remote_msg(1000, "long ago");
+        apply_remote(&s, &ME_PEER, &first).unwrap();
+        for i in 0..1000 {
+            apply_remote(&s, &ME_PEER, &remote_msg(2000 + i, "m")).unwrap();
+        }
+        assert_eq!(s.message(&first.id).unwrap(), None);
+        assert!(apply_remote(&s, &ME_PEER, &first).unwrap().is_empty());
+        assert_eq!(s.message(&first.id).unwrap(), None);
+    }
+
+    #[test]
+    fn a_pin_from_a_wild_clock_settles() {
+        let s = store();
+        let mut m = local_send(&s, &ME_PEER, "here", None, vec![]).unwrap();
+        // Pinned while my clock was a month ahead.
+        set_pin(&mut m, true, now_ms() + 30 * GRACE);
+        s.upsert_message(&m).unwrap();
+        let mine = local_pin(&s, &m.id, true).unwrap().pin_ts;
+        assert!(mine <= now_ms() + GRACE, "or they could never unpin it");
     }
 
     #[test]

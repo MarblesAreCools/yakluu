@@ -316,7 +316,7 @@ impl Store {
         rows.map(|r| r.map_err(io)).collect()
     }
 
-    fn group_seen(&self, id: &[u8; 16]) -> Result<bool, StoreError> {
+    pub(crate) fn event_seen(&self, id: &[u8; 16]) -> Result<bool, StoreError> {
         self.db()
             .query_row("SELECT 1 FROM group_seen WHERE id = ?1", [&id[..]], |_| {
                 Ok(())
@@ -326,7 +326,7 @@ impl Store {
             .map_err(io)
     }
 
-    fn see_group_event(&self, id: &[u8; 16]) -> Result<(), StoreError> {
+    pub(crate) fn see_event(&self, id: &[u8; 16]) -> Result<(), StoreError> {
         let db = self.db();
         db.execute(
             "INSERT OR IGNORE INTO group_seen (id) VALUES (?1)",
@@ -436,7 +436,7 @@ fn post_to(
     for k in to.iter().filter(|k| **k != me) {
         store.enqueue(k, &ev)?;
     }
-    store.see_group_event(&id)?;
+    store.see_event(&id)?;
     Ok(())
 }
 
@@ -707,7 +707,7 @@ pub(crate) fn apply(
     let Some(me) = store.me() else { return none };
     // They have it, so they needn't get it from me.
     store.ack(peer, &ev.id)?;
-    if signed.author == me || store.group_seen(&ev.id)? {
+    if signed.author == me || store.event_seen(&ev.id)? {
         return none;
     }
     let p = signed.open().ok_or(ApplyError::Invalid)?;
@@ -751,7 +751,7 @@ pub(crate) fn apply(
                         ..g.clone()
                     };
                     store.save_group(&g)?;
-                    store.see_group_event(&ev.id)?;
+                    store.see_event(&ev.id)?;
                     out.groups.push(g.id);
                     return Ok(out);
                 }
@@ -763,7 +763,7 @@ pub(crate) fn apply(
             g
         }
     };
-    store.see_group_event(&ev.id)?;
+    store.see_event(&ev.id)?;
     if g.standing == Standing::In {
         let skip = [me, author, *peer];
         let ev = Event {
