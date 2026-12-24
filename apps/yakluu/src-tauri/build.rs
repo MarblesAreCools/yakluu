@@ -95,6 +95,11 @@ const COMMANDS: &[&str] = &[
     "live_stop",
     "live_release",
     "live_open",
+    "game_start",
+    "game_move",
+    "game_moves",
+    "game_list",
+    "game_play",
 ];
 
 fn main() {

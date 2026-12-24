@@ -513,6 +513,36 @@
           "markdownDescription": "Enables the files command without any pre-configured scope."
         },
         {
+          "description": "Enables the game_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-game-list",
+          "markdownDescription": "Enables the game_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the game_move command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-game-move",
+          "markdownDescription": "Enables the game_move command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the game_moves command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-game-moves",
+          "markdownDescription": "Enables the game_moves command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the game_play command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-game-play",
+          "markdownDescription": "Enables the game_play command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the game_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-game-start",
+          "markdownDescription": "Enables the game_start command without any pre-configured scope."
+        },
+        {
           "description": "Enables the get_autostart command without any pre-configured scope.",
           "type": "string",
           "const": "allow-get-autostart",
@@ -1087,6 +1117,36 @@
           "type": "string",
           "const": "deny-files",
           "markdownDescription": "Denies the files command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the game_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-game-list",
+          "markdownDescription": "Denies the game_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the game_move command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-game-move",
+          "markdownDescription": "Denies the game_move command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the game_moves command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-game-moves",
+          "markdownDescription": "Denies the game_moves command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the game_play command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-game-play",
+          "markdownDescription": "Denies the game_play command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the game_start command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-game-start",
+          "markdownDescription": "Denies the game_start command without any pre-configured scope."
         },
         {
           "description": "Denies the get_autostart command without any pre-configured scope.",

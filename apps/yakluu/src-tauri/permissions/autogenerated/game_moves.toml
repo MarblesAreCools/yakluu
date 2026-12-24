@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-game-moves"
+description = "Enables the game_moves command without any pre-configured scope."
+commands.allow = ["game_moves"]
+
+[[permission]]
+identifier = "deny-game-moves"
+description = "Denies the game_moves command without any pre-configured scope."
+commands.deny = ["game_moves"]
