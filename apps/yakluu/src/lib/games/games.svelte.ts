@@ -109,7 +109,8 @@ class Games {
   waiting(chat: string): MessageView[] {
     return (app.messages[chat] ?? []).filter((m) => {
       const v = m.game ? this.view(m) : null;
-      return !!v?.played && v.me >= 0 && v.played.turn.includes(v.me);
+      // Fast ones don't wait for anyone.
+      return !!v?.played && !v.def?.live && v.me >= 0 && v.played.turn.includes(v.me);
     });
   }
 
@@ -228,6 +229,7 @@ export function statusText(v: View): string {
     const names = r.win.map((s) => v.names[s]).sort((a, b) => Number(b === "You") - Number(a === "You"));
     return `${list.format(names.map((n, i) => (i && n === "You" ? "you" : n)))} won!`;
   }
+  if (v.def.live) return `First to ${v.start.opt.to}`;
   if (turn.includes(v.me)) return "Your turn";
   return turn.length === 1 ? `${v.names[turn[0]]}'s turn` : `Waiting for ${list.format(turn.map((s) => v.names[s]))}`;
 }

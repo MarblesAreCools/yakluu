@@ -277,12 +277,14 @@ async fn a_game_is_played_in_a_group() {
     })
     .await;
     let seen = phone("game_moves", serde_json::json!({ "id": m.id })).unwrap();
-    assert_eq!(
-        seen[1]["data"],
-        if key(&a) < key(&b) { "e4" } else { start }
-    );
+    let who = |k: String| seen.as_array().unwrap().iter().find(|m| m["who"] == k);
+    assert_eq!(who(key(&a)).unwrap()["data"], start);
+    assert_eq!(who(key(&b)).unwrap()["data"], "e4");
     let list = phone("game_list", serde_json::json!({ "contact": g })).unwrap();
-    assert_eq!((&list[0]["id"], &list[0]["moves"]), (&m.id.clone().into(), &1.into()));
+    assert_eq!(
+        (&list[0]["id"], &list[0]["moves"]),
+        (&m.id.clone().into(), &1.into())
+    );
     delete_impl(&a, &m.id).unwrap();
     until("it's gone", || all(&b).is_empty() && all(&c).is_empty()).await;
     hints.abort();

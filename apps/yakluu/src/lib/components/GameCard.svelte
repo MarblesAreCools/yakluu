@@ -7,7 +7,7 @@
   let { m, onplay }: { m: MessageView; onplay: () => void } = $props();
   $effect(() => games.load(m));
   const v = $derived(games.view(m));
-  const mine = $derived(!!v?.played && v.me >= 0 && v.played.turn.includes(v.me));
+  const mine = $derived(!!v?.played && !v.def?.live && v.me >= 0 && v.played.turn.includes(v.me));
   const over = $derived(!!v?.played?.result);
   const how = $derived.by(() => {
     if (!v?.def?.options) return "";
