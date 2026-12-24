@@ -485,3 +485,30 @@ test("phone_plays_small_gifs_whole", async ({ page }) => {
   const inline = page.getByRole("button", { name: "Open photo party.gif" }).locator("img");
   await expect.poll(() => inline.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(40);
 });
+
+test("phone_uses_custom_emoji", async ({ page }) => {
+  const pic = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
+  const list = Array.from({ length: 30 }, (_, i) => ({ name: `e${i + 10}`, hash: (i + 10).toString(16).padStart(64, "0") }));
+  const images = Object.fromEntries(list.map((e) => [e.hash, pic]));
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 3) }, their_emojis: { [SOFIA_KEY]: list }, emoji_images: images, emoji_ms: 20 } });
+  await page.getByRole("button", { name: "Emoji", exact: true }).tap();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await expect(picker.getByRole("group", { name: "Sofía's emoji" }).locator("img")).toHaveCount(30);
+  // Emoji are added on the computer.
+  await expect(picker.getByRole("button", { name: "Add your own emoji" })).toHaveCount(0);
+  // The computer hangs up on a phone with too many answers waiting.
+  expect(await page.evaluate(() => (window as any).__mock.emojiLoadsMost)).toBeLessThanOrEqual(4);
+  await picker.getByRole("button", { name: ":e10:" }).tap();
+  await expect(page.getByPlaceholder("Message Sofía…")).toHaveValue(":e10:");
+  await page.getByRole("button", { name: "Send" }).tap();
+  await expect(page.locator(".msg .text img")).toHaveAttribute("alt", ":e10:");
+});
+
+test("phone_with_an_older_computer_has_no_custom_emoji", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 3) }, no_custom_emoji: true } });
+  await page.getByRole("button", { name: "Emoji", exact: true }).tap();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await expect(picker.getByRole("button", { name: "grinning face", exact: true })).toBeVisible();
+  await expect(picker.getByRole("button", { name: "Custom emoji" })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});

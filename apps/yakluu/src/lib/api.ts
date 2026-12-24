@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, DeviceView, ExtrasSettings, GifKind, GifPage, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VideoKind, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, GifKind, GifPage, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -30,6 +30,14 @@ export const api = {
   gifSaved: (kind: GifKind) => invoke<SavedGif[]>("gif_saved", { kind }),
   gifRemove: (id: string) => invoke<null>("gif_remove", { id }),
   gifSendSaved: (id: string) => invoke<Staged>("gif_send_saved", { id }),
+  // Custom emoji.
+  customEmojis: (contact: string) => invoke<CustomEmoji[]>("custom_emojis", { contact }),
+  /** The picture as a data URL, or null while it isn't on this computer. */
+  emojiImage: (hash: string) => invoke<string | null>("emoji_image", { hash }),
+  myEmojis: () => invoke<EmojiRef[]>("my_emojis"),
+  emojiAdd: (paths: string[]) => invoke<EmojiRef[]>("emoji_add", { paths }),
+  emojiRename: (name: string, to: string) => invoke<null>("emoji_rename", { name, to }),
+  emojiRemove: (name: string) => invoke<null>("emoji_remove", { name }),
   // Attachments.
   attachPaths: (paths: string[]) => invoke<Staged[]>("attach_paths", { paths }),
   uploadBegin: (name: string, size: number) => invoke<string>("upload_begin", { name, size }),

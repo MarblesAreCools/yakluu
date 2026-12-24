@@ -6,6 +6,7 @@
   import { d } from "../motion.svelte";
   import type { MessageView } from "../types";
   import Avatar from "./Avatar.svelte";
+  import EmojiText from "./EmojiText.svelte";
 
   let {
     pins, name, avatar, myName, myAvatar, onclose, onjump, onunpin, toggles = [],
@@ -59,7 +60,7 @@
           <Avatar name={m.from_me ? myName : name} src={m.from_me ? myAvatar : avatar} size={28} />
           <span class="txt">
             <span class="meta"><b>{m.from_me ? myName : name}</b> {when(m.ts)}</span>
-            <span class="body">{m.body || mediaPreview(m)}</span>
+            <span class="body"><EmojiText text={m.body || (mediaPreview(m) ?? "")} emojis={m.emojis} /></span>
           </span>
         </button>
         <button class="unpin" onclick={() => onunpin(m)}>Unpin</button>

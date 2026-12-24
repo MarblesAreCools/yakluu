@@ -4,6 +4,7 @@
   import { api, errText, RETAIN } from "../api";
   import { app } from "../app.svelte";
   import { callLineText, calls } from "../calls.svelte";
+  import { customEmojis } from "../customEmoji.svelte";
   import { d, motion } from "../motion.svelte";
   import { addPoster, mediaPreview, saveFile, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
   import { isWeb } from "../transport";
@@ -14,6 +15,7 @@
   import Badge from "./Badge.svelte";
   import CallBar from "./CallBar.svelte";
   import ConfirmDelete from "./ConfirmDelete.svelte";
+  import EmojiText from "./EmojiText.svelte";
   import GifPicker from "./GifPicker.svelte";
   import LinkCard from "./LinkCard.svelte";
   import Message from "./Message.svelte";
@@ -51,6 +53,11 @@
   /** The emoji picker: for the message box, or (with `react`) to react to that message. */
   let picker = $state<{ x: number; y: number; react: string | null } | null>(null);
   let EmojiPicker = $state<typeof import("./EmojiPicker.svelte").default | null>(null);
+
+  $effect(() => {
+    const key = contact.key;
+    untrack(() => customEmojis.load(key));
+  });
 
   /** Loads the picker on first use; false (with a message) if it can't. */
   async function pickerReady(): Promise<boolean> {
@@ -569,6 +576,11 @@
   <!-- A fresh picker for each opening (it places itself once). -->
   {#key picker}
     <EmojiPicker x={picker.x} y={picker.y} forReaction={!!target} onclose={closePicker}
+      custom={customEmojis.lists[contact.key] ?? []} theirName={contact.name}
+      onadd={isWeb ? undefined : () => {
+        picker = null;
+        app.modal = "settings";
+      }}
       onpick={(e) => (target ? act(() => api.react(target, e, true)) : insertEmoji(e))} />
   {/key}
 {/if}
@@ -633,7 +645,7 @@
 
   {#if pinned.length}
     <button class="pinbar" bind:this={pinBar} transition:slide={{ duration: d(160) }} onclick={() => (pinsOpen = true)}>
-      📌 <b>Pinned:</b> <span class="ptext">“{label(pinned[0])}”</span>
+      📌 <b>Pinned:</b> <span class="ptext">“<EmojiText text={label(pinned[0])} emojis={pinned[0].emojis} />”</span>
       {#if pinned.length > 1}<span class="more">and {pinned.length - 1} more</span>{/if}
     </button>
   {/if}
@@ -660,6 +672,7 @@
           name={contact.name}
           avatar={contact.avatar_b64}
           replyText={snippet(m.reply_to)}
+          replyEmojis={m.reply_to ? byId.get(m.reply_to)?.emojis : undefined}
           onreply={() => reply(m)}
           onreact={(emoji, on) => act(() => api.react(m.id, emoji, on))}
           onmenu={(x, y, att) => (menu = { id: m.id, x, y, att })}

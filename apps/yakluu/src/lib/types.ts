@@ -64,6 +64,19 @@ export interface MessageView {
   attachments: AttachmentView[];
   /** The card under a message with a link (made by the sender's computer). */
   preview?: LinkPreviewView | null;
+  /** The pictures behind the `:name:`s in the text and the reactions. */
+  emojis?: EmojiRef[];
+}
+
+/** A custom emoji: its name, and its picture's hash. */
+export interface EmojiRef {
+  name: string;
+  hash: string;
+}
+
+/** One a chat offers: mine or the other person's. */
+export interface CustomEmoji extends EmojiRef {
+  mine: boolean;
 }
 
 export interface LinkPreviewView {
@@ -124,6 +137,7 @@ export type UiEvent =
   | { type: "connection"; contact: string; state: ConnState }
   | { type: "unread"; contact: string; count: number }
   | { type: "devices" }
+  | { type: "emojis" }
   | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number }
   | { type: "call"; call: CallView }
   | { type: "call_line"; line: CallLineView }

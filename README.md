@@ -150,6 +150,18 @@ starts when you log in; you can turn that off in your system's login items.
 - GIF search needs a free KLIPY app key, built into the app. Without one, the
   **Search** tab is hidden, and Favorites and Uploads still work.
 
+### Your own emoji
+
+- **Settings → Your emoji → Add emoji** turns PNG, JPEG, GIF or WebP pictures into
+  emoji, named after their files. Animated ones stay animated. You can have up to 200.
+- Both of you can use each other's: they're in the emoji picker (**😊**) under **Your
+  emoji** and the other person's name, for messages and reactions, on your phones too.
+  Typing `:name:` works as well.
+- If you both have one of the same name, theirs shows up as `:name~2:`.
+- Renaming or deleting one doesn't change messages already sent.
+- They travel straight between your computers, encrypted. Both computers need a
+  version of YaKluu with this; an older one shows `:name:` until it's updated.
+
 ### On your phone
 
 YaKluu also runs on your iPhone as a free Home Screen web app that connects to

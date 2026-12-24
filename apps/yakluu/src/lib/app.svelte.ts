@@ -1,6 +1,7 @@
 // App-wide state, kept in sync with the backend through `ui-event`.
 import { api, errText, PAGE, RETAIN } from "./api";
 import { calls } from "./calls.svelte";
+import { customEmojis } from "./customEmoji.svelte";
 import { isWeb } from "./transport";
 import type { ContactView, DeviceView, Me, MessageView, RemoteState, UiEvent } from "./types";
 
@@ -128,6 +129,7 @@ class AppState {
     this.history = {};
     await Promise.all(s.contacts.map((c) => this.loadHistory(c.key, true)));
     if (this.selected) this.loadPins(this.selected);
+    customEmojis.refresh();
   }
 
   /** Phone: sending waits until the computer is reachable. */
@@ -226,6 +228,9 @@ class AppState {
       case "progress":
         if (ev.done >= ev.total) delete this.progress[ev.att];
         else this.progress[ev.att] = { done: ev.done, total: ev.total };
+        break;
+      case "emojis":
+        customEmojis.refresh();
         break;
       case "devices":
         if (this.devices !== null) this.loadDevices();

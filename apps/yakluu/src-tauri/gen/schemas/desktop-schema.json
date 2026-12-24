@@ -429,6 +429,12 @@
           "markdownDescription": "Enables the check_update command without any pre-configured scope."
         },
         {
+          "description": "Enables the custom_emojis command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-custom-emojis",
+          "markdownDescription": "Enables the custom_emojis command without any pre-configured scope."
+        },
+        {
           "description": "Enables the delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-delete",
@@ -457,6 +463,30 @@
           "type": "string",
           "const": "allow-edit",
           "markdownDescription": "Enables the edit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the emoji_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-emoji-add",
+          "markdownDescription": "Enables the emoji_add command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the emoji_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-emoji-image",
+          "markdownDescription": "Enables the emoji_image command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the emoji_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-emoji-remove",
+          "markdownDescription": "Enables the emoji_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the emoji_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-emoji-rename",
+          "markdownDescription": "Enables the emoji_rename command without any pre-configured scope."
         },
         {
           "description": "Enables the extras_settings command without any pre-configured scope.",
@@ -559,6 +589,12 @@
           "type": "string",
           "const": "allow-messages",
           "markdownDescription": "Enables the messages command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the my_emojis command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-my-emojis",
+          "markdownDescription": "Enables the my_emojis command without any pre-configured scope."
         },
         {
           "description": "Enables the open_privacy command without any pre-configured scope.",
@@ -831,6 +867,12 @@
           "markdownDescription": "Denies the check_update command without any pre-configured scope."
         },
         {
+          "description": "Denies the custom_emojis command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-custom-emojis",
+          "markdownDescription": "Denies the custom_emojis command without any pre-configured scope."
+        },
+        {
           "description": "Denies the delete command without any pre-configured scope.",
           "type": "string",
           "const": "deny-delete",
@@ -859,6 +901,30 @@
           "type": "string",
           "const": "deny-edit",
           "markdownDescription": "Denies the edit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the emoji_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-emoji-add",
+          "markdownDescription": "Denies the emoji_add command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the emoji_image command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-emoji-image",
+          "markdownDescription": "Denies the emoji_image command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the emoji_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-emoji-remove",
+          "markdownDescription": "Denies the emoji_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the emoji_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-emoji-rename",
+          "markdownDescription": "Denies the emoji_rename command without any pre-configured scope."
         },
         {
           "description": "Denies the extras_settings command without any pre-configured scope.",
@@ -961,6 +1027,12 @@
           "type": "string",
           "const": "deny-messages",
           "markdownDescription": "Denies the messages command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the my_emojis command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-my-emojis",
+          "markdownDescription": "Denies the my_emojis command without any pre-configured scope."
         },
         {
           "description": "Denies the open_privacy command without any pre-configured scope.",

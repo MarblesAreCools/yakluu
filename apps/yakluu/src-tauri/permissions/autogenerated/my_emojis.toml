@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-my-emojis"
+description = "Enables the my_emojis command without any pre-configured scope."
+commands.allow = ["my_emojis"]
+
+[[permission]]
+identifier = "deny-my-emojis"
+description = "Denies the my_emojis command without any pre-configured scope."
+commands.deny = ["my_emojis"]

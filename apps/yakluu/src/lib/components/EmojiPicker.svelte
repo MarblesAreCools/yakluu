@@ -5,12 +5,19 @@
   import { d } from "../motion.svelte";
   import * as emoji from "../emoji";
   import type { Emoji } from "../emoji";
+  import type { CustomEmoji as Custom } from "../types";
+  import CustomEmoji from "./CustomEmoji.svelte";
 
   // Opens with its bottom-left corner at (x, y), moved to fit the window.
   // `forReaction`: only emoji that fit a reaction, and it closes after one pick.
   let {
-    x, y, onpick, onclose, forReaction = false,
-  }: { x: number; y: number; onpick: (e: string) => void; onclose: () => void; forReaction?: boolean } = $props();
+    x, y, onpick, onclose, forReaction = false, custom = [], theirName = "", onadd,
+  }: {
+    /** Custom emoji for this chat; picking one gives `:name:`. */
+    custom?: Custom[]; theirName?: string;
+    /** Desktop: where to add your own. */
+    onadd?: () => void;
+    x: number; y: number; onpick: (e: string) => void; onclose: () => void; forReaction?: boolean } = $props();
 
   const MARGIN = 8;
   let el: HTMLDivElement | undefined = $state();
@@ -30,6 +37,19 @@
   };
   const keep = (x: Emoji) => !forReaction || emoji.fitsReaction(shown(x));
   const results = $derived(query.trim() ? emoji.search(query).filter(keep) : null);
+
+  const mine = $derived(custom.filter((c) => c.mine));
+  const theirs = $derived(custom.filter((c) => !c.mine));
+  /** Search: every word is somewhere in the name. */
+  const customResults = $derived.by(() => {
+    const words = query.toLowerCase().split(/[\s:]+/).filter(Boolean);
+    return words.length ? custom.filter((c) => words.every((w) => c.name.includes(w))) : [];
+  });
+
+  function pickCustom(c: Custom) {
+    onpick(`:${c.name}:`);
+    if (forReaction) onclose();
+  }
 
   function pick(x: Emoji) {
     emoji.remember(x.e);
@@ -89,6 +109,15 @@
   </div>
 {/snippet}
 
+{#snippet customGrid(list: Custom[], add: boolean)}
+  <div class="grid">
+    {#each list as c (c.name)}
+      <button class="emo pic" title=":{c.name}:" aria-label=":{c.name}:" onclick={() => pickCustom(c)}><CustomEmoji name={c.name} hash={c.hash} size="28px" /></button>
+    {/each}
+    {#if add && onadd}<button class="emo add" title="Add your own emoji" aria-label="Add your own emoji" onclick={onadd}>＋</button>{/if}
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <div class="picker" role="dialog" aria-label="Emoji" tabindex="-1" bind:this={el} onkeydown={keydown}
   style:left="{left}px" style:top="{top}px" transition:scale={{ start: 0.96, duration: d(120), easing: cubicOut }}>
@@ -104,6 +133,7 @@
   {#if !results}
     <div class="tabs">
       {#if recent.length}<button aria-label="Recently used" title="Recently used" onclick={() => jump("Recently used")}>🕘</button>{/if}
+      {#if custom.length || onadd}<button aria-label="Custom emoji" title="Custom emoji" onclick={() => jump("Custom emoji")}>⭐</button>{/if}
       {#each groups as g (g.name)}
         <button aria-label={g.name} title={g.name} onclick={() => jump(g.name)}>{g.icon}</button>
       {/each}
@@ -111,13 +141,22 @@
   {/if}
   <div class="body" bind:this={body}>
     {#if results}
-      {#if results.length}{@render grid(results)}{:else}<p class="none">No emoji found</p>{/if}
+      {#if customResults.length}{@render customGrid(customResults, false)}{/if}
+      {#if results.length}{@render grid(results)}{:else if !customResults.length}<p class="none">No emoji found</p>{/if}
     {:else}
       {#if recent.filter(keep).length}
         <section role="group" aria-label="Recently used" data-group="Recently used">
           <h3>Recently used</h3>{@render grid(recent.filter(keep))}
         </section>
       {/if}
+      <div data-group="Custom emoji">
+        {#if mine.length || onadd}
+          <section role="group" aria-label="Your emoji"><h3>Your emoji</h3>{@render customGrid(mine, true)}</section>
+        {/if}
+        {#if theirs.length}
+          <section role="group" aria-label="{theirName}'s emoji"><h3>{theirName}'s emoji</h3>{@render customGrid(theirs, false)}</section>
+        {/if}
+      </div>
       {#each groups as g (g.name)}
         <section role="group" aria-label={g.name} data-group={g.name}>
           <h3>{g.name}</h3>{@render grid(g.emojis.filter(keep))}
@@ -149,5 +188,7 @@
   .emo { background: none; border: 0; font-size: 24px; line-height: 1; padding: 6px 0; border-radius: 8px;
     font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
   .emo:hover, .emo:focus-visible { background: var(--panel2); }
+  .pic { font-size: 9px; overflow: hidden; white-space: nowrap; min-width: 0; }
+  .add { color: var(--muted); font-size: 20px; }
   .none { color: var(--muted); text-align: center; margin-top: 40px; }
 </style>

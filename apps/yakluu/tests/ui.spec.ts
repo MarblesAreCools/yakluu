@@ -2303,3 +2303,125 @@ test("gif_star_is_disabled_while_saving", async ({ page }) => {
   await page.waitForTimeout(600);
   expect(await calls(page, "gif_favorite_hit")).toHaveLength(1);
 });
+
+// ---- Custom emoji ------------------------------------------------------------------
+
+const PIC = (() => {
+  const p = new PNG({ width: 16, height: 16 });
+  for (let i = 0; i < 256; i++) p.data.set([255, (i % 16) * 16, 90, 255], i * 4);
+  return `data:image/png;base64,${PNG.sync.write(p).toString("base64")}`;
+})();
+const CAT = { name: "cat", hash: "c1".repeat(32) };
+const DOG = { name: "dog", hash: "d1".repeat(32) };
+const THEIR_CAT = { name: "cat", hash: "c2".repeat(32) };
+
+async function withEmojis(page: Page, cfg: Record<string, unknown> = {}) {
+  await open(page, {
+    first_run: false, contacts: [sofia()], my_emojis: [CAT], their_emojis: { [SOFIA_KEY]: [DOG, THEIR_CAT] },
+    emoji_images: { [CAT.hash]: PIC, [DOG.hash]: PIC, [THEIR_CAT.hash]: PIC }, ...cfg,
+  });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+}
+
+const theirMessage = (extra: Record<string, unknown>) => ({
+  id: "e1".repeat(16), contact: SOFIA_KEY, from_me: false, ts: Date.now() - 5000, body: "", reply_to: null,
+  edited: false, pinned: false, status: "received", reactions: [], attachments: [], ...extra,
+});
+
+test("custom_emoji_from_the_picker_is_sent_and_shown", async ({ page }) => {
+  await withEmojis(page);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await expect(picker.getByRole("group", { name: "Your emoji" }).locator("img")).toHaveCount(1);
+  const theirs = picker.getByRole("group", { name: "Sofía's emoji" });
+  // Their :cat: is marked, because I have one too.
+  await expect(theirs.locator("img")).toHaveCount(2);
+  await shot(page, "custom_emoji_picker");
+  await theirs.getByRole("button", { name: ":cat~2:" }).click();
+  await picker.getByPlaceholder("Search emoji").fill("dog");
+  await picker.getByRole("button", { name: ":dog:", exact: true }).click();
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await expect(box).toHaveValue(":cat~2::dog:");
+  await page.keyboard.press("Escape");
+  await box.fill(":cat~2::dog: at 10:30:45 :nope: https://x.test/:dog:/a");
+  await box.press("Enter");
+  const text = page.locator(".msg .text").last();
+  await expect(text.locator("img")).toHaveCount(2);
+  await expect(text.locator("img").first()).toHaveAttribute("alt", ":cat~2:");
+  await expect(text).toHaveText("at 10:30:45 :nope: https://x.test/:dog:/a");
+  // The chat list and a pin show it too.
+  await expect(page.getByRole("navigation").locator("img.ce")).toHaveCount(2);
+  await page.locator(".msg").last().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Pin message" }).click();
+  await expect(page.locator(".pinbar img.ce")).toHaveCount(2);
+  await page.getByRole("button", { name: "Pinned messages" }).click();
+  await expect(page.getByRole("dialog", { name: "Pinned messages" }).locator("img.ce")).toHaveCount(2);
+  await shot(page, "custom_emoji_message");
+});
+
+test("custom_emoji_reaction_toggles", async ({ page }) => {
+  await withEmojis(page, { messages: { [SOFIA_KEY]: [theirMessage({ body: "hey" })] } });
+  const msg = page.locator(".msg", { hasText: "hey" });
+  await msg.hover();
+  await msg.getByTitle("Add reaction").click();
+  const picker = page.getByRole("dialog", { name: "Emoji" });
+  await picker.getByRole("button", { name: ":cat:", exact: true }).click();
+  await expect(picker).toBeHidden();
+  await expect(msg.locator(".react img")).toHaveAttribute("alt", ":cat:");
+  await expect(msg.locator(".react")).toHaveText("1");
+  await msg.locator(".react").click();
+  await expect(msg.locator(".react")).toHaveCount(0);
+  const sent = await calls(page, "react");
+  expect(sent.map((c: any) => [c.args.emoji, c.args.on])).toEqual([[":cat:", true], [":cat:", false]]);
+});
+
+test("custom_emoji_shows_its_name_until_the_picture_arrives", async ({ page }) => {
+  const late = { name: "late", hash: "ee".repeat(32) };
+  await withEmojis(page, { messages: { [SOFIA_KEY]: [theirMessage({ body: "look :late:", emojis: [late] })] } });
+  const text = page.locator(".msg .text");
+  await expect(text).toHaveText("look :late:");
+  await expect.poll(async () => (await calls(page, "emoji_image")).length).toBeGreaterThan(0);
+  await expect(text.locator("img")).toHaveCount(0);
+  await page.evaluate(([h, u]) => (window as any).__mock.emojiArrives(h, u), [late.hash, PIC]);
+  await expect(text.locator("img")).toHaveAttribute("alt", ":late:");
+});
+
+test("reply_shows_the_custom_emoji_it_answers", async ({ page }) => {
+  await withEmojis(page, { messages: { [SOFIA_KEY]: [
+    theirMessage({ body: ":dog:", emojis: [DOG] }),
+    theirMessage({ id: "e2".repeat(16), ts: Date.now(), body: "yes", reply_to: "e1".repeat(16) }),
+  ] } });
+  await expect(page.locator(".reply img")).toHaveAttribute("alt", ":dog:");
+});
+
+test("emoji_settings_add_rename_delete", async ({ page }) => {
+  await withEmojis(page, { pick: ["/home/u/party.gif", "/home/u/notes.txt"] });
+  // The picker's ＋ leads there.
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  await page.getByRole("button", { name: "Add your own emoji" }).click();
+  await expect(page.getByRole("dialog", { name: "Emoji" })).toBeHidden();
+  const mine = page.getByRole("dialog", { name: "Settings" }).getByRole("group", { name: "Your emoji" });
+  await expect(mine).toContainText("Your emoji (1)");
+  await mine.getByRole("button", { name: "Add emoji" }).click();
+  // The bad file is named; the good one before it was added.
+  await expect(mine.getByRole("alert")).toContainText("notes.txt");
+  const name = mine.getByLabel("Name of party");
+  await expect(name).toHaveValue("party");
+  await name.fill("no way");
+  await name.press("Enter");
+  await expect(mine.getByRole("alert")).toContainText("Use 2 to 28 letters");
+  await expect(name).toHaveValue("party");
+  await name.fill("fiesta");
+  await name.press("Enter");
+  await expect(mine.getByLabel("Name of fiesta")).toBeVisible();
+  await shot(page, "custom_emoji_settings");
+  // Enter renamed it without saving and closing Settings.
+  expect(await calls(page, "set_profile")).toHaveLength(0);
+  await mine.getByRole("button", { name: "Delete cat" }).click();
+  await expect(mine).toContainText("Your emoji (1)");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const group = page.getByRole("dialog", { name: "Emoji" }).getByRole("group", { name: "Your emoji" });
+  await expect(group.getByRole("button", { name: ":fiesta:" })).toBeVisible();
+  await expect(group.getByRole("button", { name: ":cat:" })).toHaveCount(0);
+});

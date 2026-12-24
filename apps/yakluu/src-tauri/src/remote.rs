@@ -54,6 +54,8 @@ pub const ALLOWED: &[&str] = &[
     "discard_staged",
     "media_read",
     "preview_image",
+    "custom_emojis",
+    "emoji_image",
     "retry_attachment",
     "call_lines",
 ];
@@ -262,6 +264,11 @@ struct MsgArg {
 }
 
 #[derive(Deserialize)]
+struct HashArg {
+    hash: String,
+}
+
+#[derive(Deserialize)]
 struct IdArg {
     id: String,
 }
@@ -441,6 +448,14 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
         "preview_image" => {
             let x: MsgArg = args(a)?;
             out(commands::preview_image_impl(core, &x.msg)?)
+        }
+        "custom_emojis" => {
+            let x: ContactArg = args(a)?;
+            out(crate::emojis::custom_emojis_impl(core, &x.contact)?)
+        }
+        "emoji_image" => {
+            let x: HashArg = args(a)?;
+            out(crate::emojis::emoji_image_impl(core, &x.hash)?)
         }
         "retry_attachment" => {
             let x: AttArgs = args(a)?;

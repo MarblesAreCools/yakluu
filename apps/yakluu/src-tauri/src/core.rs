@@ -1,5 +1,6 @@
 //! App state: startup, the running messenger, and the shapes sent to the UI.
 
+use crate::emojis::EmojiRefView;
 use crate::gifs::Gifs;
 use crate::links::{PreviewView, Previews};
 use crate::net::{Fetch, FetchFuture, HttpFetch};
@@ -328,6 +329,8 @@ pub struct MessageView {
     pub reactions: Vec<ReactionView>,
     pub attachments: Vec<AttachmentView>,
     pub preview: Option<PreviewView>,
+    /// The pictures behind the `:name:`s in the text and the reactions.
+    pub emojis: Vec<EmojiRefView>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -357,6 +360,8 @@ pub enum UiEventView {
     },
     /// The list of paired phones (or which are online) changed.
     Devices,
+    /// Someone's custom emoji changed, or a picture arrived.
+    Emojis,
     /// An attachment on its way, in either direction.
     Progress {
         contact: String,
@@ -426,6 +431,7 @@ pub fn message_view(store: &Store, m: &Message) -> MessageView {
             .map(|a| attachment_view(store, a, m.from_me))
             .collect(),
         preview: m.preview.as_ref().map(PreviewView::in_message),
+        emojis: m.emojis.iter().map(EmojiRefView::from).collect(),
     }
 }
 
@@ -507,6 +513,7 @@ impl Running {
                 contact: hex::encode(contact),
                 state: *state,
             },
+            UiEvent::Emojis { .. } => UiEventView::Emojis,
             UiEvent::Progress {
                 contact,
                 msg,

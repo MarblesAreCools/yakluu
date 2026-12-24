@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-emoji-remove"
+description = "Enables the emoji_remove command without any pre-configured scope."
+commands.allow = ["emoji_remove"]
+
+[[permission]]
+identifier = "deny-emoji-remove"
+description = "Denies the emoji_remove command without any pre-configured scope."
+commands.deny = ["emoji_remove"]

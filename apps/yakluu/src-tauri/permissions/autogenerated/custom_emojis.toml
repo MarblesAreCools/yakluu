@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-custom-emojis"
+description = "Enables the custom_emojis command without any pre-configured scope."
+commands.allow = ["custom_emojis"]
+
+[[permission]]
+identifier = "deny-custom-emojis"
+description = "Denies the custom_emojis command without any pre-configured scope."
+commands.deny = ["custom_emojis"]

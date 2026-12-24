@@ -6,6 +6,7 @@
   import { d } from "../motion.svelte";
   import type { ContactView } from "../types";
   import Avatar from "./Avatar.svelte";
+  import EmojiText from "./EmojiText.svelte";
   import Badge from "./Badge.svelte";
   import { errText } from "../api";
   import { mediaPreview } from "../media";
@@ -64,7 +65,7 @@
             <Badge state={c.state} />
           </div>
           <div class="row">
-            <span class="sub">{preview(c)}</span>
+            <span class="sub"><EmojiText text={preview(c)} emojis={app.messages[c.key]?.at(-1)?.emojis} /></span>
             {#if unread > 0}
               <span class="unread" aria-label="{unread} unread" in:scale={{ start: 0.4, duration: d(180) }}>{unread > 99 ? "99+" : unread}</span>
             {/if}

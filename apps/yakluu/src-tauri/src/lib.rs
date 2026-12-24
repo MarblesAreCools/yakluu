@@ -7,6 +7,7 @@ pub mod commands;
 pub mod core;
 #[cfg(debug_assertions)]
 mod dev;
+mod emojis;
 mod extras;
 mod gifs;
 mod links;
@@ -399,6 +400,12 @@ pub fn run() {
             commands::messages,
             commands::pinned,
             commands::send,
+            emojis::my_emojis,
+            emojis::custom_emojis,
+            emojis::emoji_image,
+            emojis::emoji_add,
+            emojis::emoji_rename,
+            emojis::emoji_remove,
             commands::preview_image,
             gifs::gif_search,
             gifs::gif_pick,

@@ -112,12 +112,64 @@
     if (card.image) previewImages[id] = card.image;
     return { ...card, image: null, has_image: !!card.image };
   };
+  // Custom emoji: mine, each contact's, and the pictures here (by hash).
+  let myEmojis = structuredClone(cfg.my_emojis || []);
+  const theirEmojis = structuredClone(cfg.their_emojis || {});
+  const emojiImages = { ...(cfg.emoji_images || {}) };
+  const customFor = (contact) => [
+    ...myEmojis.map((e) => ({ ...e, mine: true })),
+    ...(theirEmojis[contact] || []).map((e) => ({ ...e, name: myEmojis.some((m) => m.name === e.name) ? `${e.name}~2` : e.name, mine: false })),
+  ];
+  /** Like the core: a message carries the pictures behind its `:name:`s. */
+  const setEmojis = (m) => {
+    const text = [m.body, ...m.reactions.map((r) => r.emoji)].join(" ");
+    const known = [...(m.emojis || []), ...customFor(m.contact)];
+    m.emojis = known
+      .filter((e, i) => text.includes(`:${e.name}:`) && known.findIndex((x) => x.name === e.name) === i)
+      .map(({ name, hash }) => ({ name, hash }));
+    return m;
+  };
   const TINY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
 
   const handlers = {
     "plugin:dialog|open": () => structuredClone(pick),
     "plugin:opener|open_url": ({ url }) => {
       window.__mock.opened.push(url);
+      return null;
+    },
+    my_emojis: () => structuredClone(myEmojis),
+    custom_emojis: ({ contact }) => {
+      if (cfg.no_custom_emoji) throw "YaKluu on your phone can't do that. Use your computer.";
+      return structuredClone(customFor(contact));
+    },
+    emoji_image: async ({ hash }) => {
+      const m = window.__mock;
+      m.emojiLoads++;
+      m.emojiLoadsMost = Math.max(m.emojiLoadsMost, m.emojiLoads);
+      await new Promise((r) => setTimeout(r, cfg.emoji_ms ?? 0));
+      m.emojiLoads--;
+      return emojiImages[hash] ?? null;
+    },
+    emoji_add: ({ paths }) => {
+      for (const p of paths) {
+        const file = p.split("/").pop();
+        if (!/\.(png|gif)$/.test(file)) throw `“${file}”: Emoji can be PNG, JPEG, GIF or WebP pictures.`;
+        const hash = hexId() + hexId();
+        emojiImages[hash] = TINY_GIF;
+        myEmojis.push({ name: file.replace(/\..*$/, ""), hash });
+      }
+      emit("ui-event", { type: "emojis" });
+      return structuredClone(myEmojis);
+    },
+    emoji_rename: ({ name, to }) => {
+      if (!/^[a-z0-9_]{2,28}$/.test(to)) throw "Use 2 to 28 letters (a–z), numbers or _ for the name.";
+      myEmojis.find((e) => e.name === name).name = to;
+      emit("ui-event", { type: "emojis" });
+      return null;
+    },
+    emoji_remove: ({ name }) => {
+      myEmojis = myEmojis.filter((e) => e.name !== name);
+      emit("ui-event", { type: "emojis" });
       return null;
     },
     preview_image: ({ msg }) => {
@@ -414,10 +466,11 @@
         reply_to: replyTo ?? null, edited: false, pinned: false, status: "waiting", reactions: [], attachments: atts,
       };
       m.preview = keepCard(m.id, preview && body.includes(preview) ? structuredClone(previews[preview] ?? null) : null);
+      setEmojis(m);
       (messages[contact] ||= []).push(m);
       return structuredClone(m);
     },
-    edit: ({ id, body }) => Object.assign(find(id), { body, edited: true }),
+    edit: ({ id, body }) => structuredClone(setEmojis(Object.assign(find(id), { body, edited: true }))),
     delete: ({ id }) => {
       for (const k of Object.keys(messages)) messages[k] = messages[k].filter((m) => m.id !== id);
       return null;
@@ -426,7 +479,7 @@
       const m = find(id);
       m.reactions = m.reactions.filter((r) => !(r.emoji === emoji && r.mine));
       if (on) m.reactions.push({ emoji, mine: true });
-      return structuredClone(m);
+      return structuredClone(setEmojis(m));
     },
     pin: ({ id, pinned }) => structuredClone(Object.assign(find(id), { pinned, pin_ts: Date.now() })),
     pinned: ({ contact }) =>
@@ -465,6 +518,14 @@
 
   window.__mock = {
     calls,
+    /** Emoji pictures being read now, and the most at once. */
+    emojiLoads: 0,
+    emojiLoadsMost: 0,
+    /** A picture arrives from the other computer. */
+    emojiArrives(hash, url) {
+      emojiImages[hash] = url;
+      emit("ui-event", { type: "emojis" });
+    },
     /** Links opened in the browser. */
     opened: [],
     /** Text each link preview was asked for. */

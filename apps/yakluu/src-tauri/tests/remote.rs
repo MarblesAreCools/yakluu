@@ -477,3 +477,54 @@ async fn phone_uploads_and_reads_media() {
     let err = s.request("set_poster", poster).await.unwrap_err();
     assert!(!err.contains("can't do that"), "{err}");
 }
+
+#[tokio::test]
+async fn phone_uses_custom_emoji() {
+    use yakluu_core::emoji::{hash_of, MAX_EMOJI_IMAGE};
+    let dir = tempfile::tempdir().unwrap();
+    let core = desktop(dir.path()).await;
+    let offer = remote::pair_start_impl(&core).unwrap();
+    let phone = Phone::new().await;
+    let mut s = phone.connect(&core, Some(secret_of(&offer))).await.unwrap();
+    let other = Node::start(rand::random(), NetMode::LocalOnlyForTests)
+        .await
+        .unwrap();
+    let contact = yakluu_app::commands::add_contact_impl(&core, &other.my_code().encode(), None)
+        .unwrap()
+        .contact
+        .key;
+    // The biggest picture allowed still fits in one answer.
+    let mut pic = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(128, 128)
+        .write_to(&mut pic, image::ImageFormat::Png)
+        .unwrap();
+    let mut pic = pic.into_inner();
+    pic.resize(MAX_EMOJI_IMAGE, 7);
+    let store = &core.running().unwrap().store;
+    store.add_my_emoji("cat", &pic, 1).unwrap();
+
+    let list = s
+        .request("custom_emojis", json!({ "contact": contact }))
+        .await
+        .unwrap();
+    let hash = hex::encode(hash_of(&pic));
+    assert_eq!(list, json!([{ "name": "cat", "hash": hash, "mine": true }]));
+    let url = s
+        .request("emoji_image", json!({ "hash": hash }))
+        .await
+        .unwrap();
+    assert!(url.as_str().unwrap().len() > MAX_EMOJI_IMAGE);
+
+    let sent = s
+        .request("send", json!({ "contact": contact, "body": "hi :cat:" }))
+        .await
+        .unwrap();
+    assert_eq!(sent["emojis"], json!([{ "name": "cat", "hash": hash }]));
+    let args = json!({ "id": sent["id"], "emoji": ":cat:", "on": true });
+    let m = s.request("react", args).await.unwrap();
+    assert_eq!(m["reactions"], json!([{ "emoji": ":cat:", "mine": true }]));
+    // Adding and deleting is for the computer.
+    for cmd in ["emoji_add", "emoji_remove", "emoji_rename", "my_emojis"] {
+        assert!(s.request(cmd, json!({ "name": "cat" })).await.is_err());
+    }
+}

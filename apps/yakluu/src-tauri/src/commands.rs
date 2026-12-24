@@ -1254,6 +1254,7 @@ mod tests {
                 "body",
                 "contact",
                 "edited",
+                "emojis",
                 "from_me",
                 "id",
                 "pinned",

@@ -1,16 +1,18 @@
 <script lang="ts">
   import { fade, fly, scale, slide } from "svelte/transition";
   import { d } from "../motion.svelte";
-  import type { MessageView } from "../types";
+  import type { EmojiRef, MessageView } from "../types";
   import { openLink, pieces } from "../links";
   import Attachments from "./Attachments.svelte";
   import LinkCard from "./LinkCard.svelte";
   import Avatar from "./Avatar.svelte";
+  import CustomEmoji from "./CustomEmoji.svelte";
+  import EmojiText from "./EmojiText.svelte";
 
   let {
-    m, name, avatar, replyText, onreply, onreact, onmenu, onpicker, onopen, onsave, onretry, flash = false,
+    m, name, avatar, replyText, replyEmojis, onreply, onreact, onmenu, onpicker, onopen, onsave, onretry, flash = false,
   }: {
-    m: MessageView; name: string; avatar: string | null; replyText: string | null;
+    m: MessageView; name: string; avatar: string | null; replyText: string | null; replyEmojis?: EmojiRef[];
     /** Briefly highlights the message, after jumping to it from the pins panel. */
     flash?: boolean;
     onreply: () => void; onreact: (emoji: string, on: boolean) => void;
@@ -31,7 +33,7 @@
       g.mine ||= r.mine;
       map.set(r.emoji, g);
     }
-    return [...map.values()];
+    return [...map.values()].map((g) => ({ ...g, custom: m.emojis?.find((e) => `:${e.name}:` === g.emoji) }));
   });
   const time = $derived(new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
   const full = $derived(new Date(m.ts).toLocaleString());
@@ -84,10 +86,10 @@
   {#if !m.from_me}<Avatar {name} src={avatar} size={30} />{/if}
   <div class="col">
     <div class="bub" class:pinned={m.pinned}>
-      {#if replyText !== null}<div class="reply">↪ {replyText}</div>{/if}
+      {#if replyText !== null}<div class="reply">↪ <EmojiText text={replyText} emojis={replyEmojis} /></div>{/if}
       {#if hasAtts}<Attachments {m} {onopen} {onsave} {onretry} />{/if}
       {#if m.body || !hasAtts}<span class="text">{#each pieces(m.body) as piece, i (i)}{#if piece.url}<a href={piece.url}
-        onclick={(e) => { e.preventDefault(); openLink(piece.url).catch(() => {}); }}>{piece.text}</a>{:else}{piece.text}{/if}{/each}</span>{/if}
+        onclick={(e) => { e.preventDefault(); openLink(piece.url).catch(() => {}); }}>{piece.text}</a>{:else}<EmojiText text={piece.text} emojis={m.emojis} />{/if}{/each}</span>{/if}
       {#if m.preview}<LinkCard p={m.preview} msg={m.id} />{/if}
     </div>
     {#if groups.length}
@@ -95,7 +97,7 @@
         {#each groups as g (g.emoji)}
           <button class="react" class:me={g.mine} title={g.mine ? "Remove your reaction" : "React too"}
             in:scale={{ start: 0.6, duration: d(160) }} onclick={() => onreact(g.emoji, !g.mine)}>
-            {g.emoji} {g.count}
+            {#if g.custom}<CustomEmoji name={g.custom.name} hash={g.custom.hash} size="16px" />{:else}{g.emoji}{/if} {g.count}
           </button>
         {/each}
       </div>

@@ -190,6 +190,7 @@ mod tests {
             reactions: vec![],
             attachments: vec![],
             preview: None,
+            emojis: vec![],
         });
         assert_eq!(n.arrived(&changed), None);
     }
