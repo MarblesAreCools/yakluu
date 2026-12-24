@@ -181,12 +181,17 @@ async fn a_message_is_passed_on_while_its_author_is_off() {
     until("A has it", || a.texts(&g) == ["see you"]).await;
     let m = b.store.message(&id).unwrap().unwrap();
     assert_ne!(m.status, MessageStatus::Delivered, "C hasn't got it");
-    assert_eq!(b.store.waiting_for(&id).unwrap(), [store_c.me().unwrap()]);
+    let only_c = [store_c.me().unwrap()];
+    until("A has said so", || {
+        b.store.waiting_for(&id).unwrap() == only_c
+    })
+    .await;
     b.stop().await;
+    // It would go on telling A where C was before.
+    hints.abort();
     let c = start(secret, store_c).await;
     let more = introduce(&[&a, &c]);
     until("C has it from A", || c.texts(&g) == ["see you"]).await;
-    hints.abort();
     more.abort();
 }
 
