@@ -162,7 +162,9 @@ impl AppCore {
         let files_error = |e: std::io::Error| format!("Couldn't open the attachments folder: {e}");
         let media =
             Arc::new(MediaStore::open(&data_dir.join(MEDIA_DIR), &db_key).map_err(files_error)?);
-        let staging = Staging::open(&data_dir.join(STAGING_DIR), &db_key).map_err(files_error)?;
+        let me = store.me().expect("the identity was just set");
+        let staging =
+            Staging::open(&data_dir.join(STAGING_DIR), &db_key, me).map_err(files_error)?;
         let gif_files = MediaStore::open(&data_dir.join(GIFS_DIR), &db_key).map_err(files_error)?;
         let open_vault = |dir: &str| {
             MediaStore::open(&data_dir.join(dir), &db_key)
@@ -590,9 +592,13 @@ impl Running {
             UiEvent::Emojis { picture, .. } => UiEventView::Emojis {
                 picture: picture.map(hex::encode),
             },
-            UiEvent::Group { id } => UiEventView::Group {
-                group: self.group_view(&self.store.group(id).ok()??),
-            },
+            UiEvent::Group { id } => {
+                // News of one I deleted doesn't put it back on the list.
+                let g = self.store.group(id).ok()?.filter(|g| !g.hidden)?;
+                UiEventView::Group {
+                    group: self.group_view(&g),
+                }
+            }
             UiEvent::Vault { .. } => UiEventView::Vault,
             UiEvent::VaultProgress {
                 item, done, total, ..

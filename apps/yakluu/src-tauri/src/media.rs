@@ -11,8 +11,8 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::Serialize;
 use yakluu_core::media::{MediaError, MediaStore, CHUNK};
 use yakluu_core::{
-    clean_file_name, AttId, AttState, Attachment, Message, MsgId, Store, MAX_ATTACHMENTS, MAX_FILE,
-    MAX_THUMB,
+    clean_file_name, own, AttId, AttState, Attachment, Key, Message, MsgId, Store, MAX_ATTACHMENTS,
+    MAX_FILE, MAX_THUMB,
 };
 
 /// Shown inline; anything else is a file card and is served as plain bytes.
@@ -155,6 +155,8 @@ struct Upload {
 /// (the main media folder deletes files no message points to).
 pub struct Staging {
     pub files: MediaStore,
+    /// My key, which marks the files' ids as mine.
+    me: Key,
     items: Mutex<HashMap<AttId, Attachment>>,
     uploads: Mutex<HashMap<AttId, Upload>>,
     /// When each staged file or upload was last added to.
@@ -163,15 +165,20 @@ pub struct Staging {
 
 impl Staging {
     /// Opens the staging folder, clearing anything left from a previous run.
-    pub fn open(dir: &Path, db_key: &[u8; 32]) -> std::io::Result<Staging> {
+    pub fn open(dir: &Path, db_key: &[u8; 32], me: Key) -> std::io::Result<Staging> {
         let files = MediaStore::open(dir, db_key)?;
         files.sweep(&HashSet::new());
         Ok(Staging {
             files,
+            me,
             items: Mutex::new(HashMap::new()),
             uploads: Mutex::new(HashMap::new()),
             touched: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn new_id(&self) -> AttId {
+        own(rand::random(), &self.me)
     }
 
     fn touch(&self, id: &AttId) {
@@ -237,7 +244,7 @@ impl Staging {
             return Err(too_big(&clean_file_name(name)));
         }
         self.room()?;
-        let id: AttId = rand::random();
+        let id = self.new_id();
         let (size, hash) = self
             .files
             .import(&id, &mut Cursor::new(bytes))
@@ -254,7 +261,7 @@ impl Staging {
     fn import(&self, src: &Path, name: &str) -> Result<Staged, String> {
         let unreadable = || format!("Couldn't read “{}”.", clean_file_name(name));
         let mime = sniff(&head_of(src).map_err(|_| unreadable())?);
-        let id: AttId = rand::random();
+        let id = self.new_id();
         let mut file = std::fs::File::open(src).map_err(|_| unreadable())?;
         let (size, hash) = self.files.import(&id, &mut file).map_err(|e| match e {
             MediaError::TooLarge => too_big(&clean_file_name(name)),
@@ -300,7 +307,7 @@ impl Staging {
             return Err(too_big(&clean_file_name(name)));
         }
         self.room()?;
-        let id: AttId = rand::random();
+        let id = self.new_id();
         self.uploads.lock().unwrap().insert(
             id,
             Upload {
@@ -822,7 +829,7 @@ mod tests {
     #[test]
     fn sniff_ignores_extension() {
         let dir = tempfile::tempdir().unwrap();
-        let staging = Staging::open(&dir.path().join("staging"), &[1; 32]).unwrap();
+        let staging = Staging::open(&dir.path().join("staging"), &[1; 32], [2; 32]).unwrap();
         let p = dir.path().join("notes.txt");
         std::fs::write(&p, png(40, 30)).unwrap();
         let s = staging.stage_path(&p).unwrap();
@@ -841,7 +848,7 @@ mod tests {
     #[test]
     fn stale_uploads_and_staged_files_expire() {
         let dir = tempfile::tempdir().unwrap();
-        let staging = Staging::open(&dir.path().join("staging"), &[1; 32]).unwrap();
+        let staging = Staging::open(&dir.path().join("staging"), &[1; 32], [2; 32]).unwrap();
         // An upload abandoned halfway (the phone went away), and a picked file left waiting.
         let up = att_from_hex(&staging.upload_begin("v.mov", 3 * CHUNK as u64).unwrap()).unwrap();
         staging.upload_chunk(&up, 0, &vec![1; CHUNK]).unwrap();
@@ -904,7 +911,7 @@ mod tests {
     #[test]
     fn upload_chunks_must_be_in_order_and_capped() {
         let dir = tempfile::tempdir().unwrap();
-        let staging = Staging::open(&dir.path().join("staging"), &[1; 32]).unwrap();
+        let staging = Staging::open(&dir.path().join("staging"), &[1; 32], [2; 32]).unwrap();
         let data: Vec<u8> = (0..(2 * CHUNK + 1000)).map(|i| (i % 253) as u8).collect();
         let id = att_from_hex(&staging.upload_begin("a.bin", data.len() as u64).unwrap()).unwrap();
         // Out of order, not a whole block, too large, past the end: refused.

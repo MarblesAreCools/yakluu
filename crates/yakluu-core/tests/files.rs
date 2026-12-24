@@ -11,7 +11,7 @@ use yakluu_core::files::{self, What, FILES_ALPN};
 use yakluu_core::media::{MediaStore, CHUNK};
 use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
 use yakluu_core::vault::{self, VaultItem, VaultState, AUTO_FILE, MAX_VAULT_FILE};
-use yakluu_core::{AttState, Attachment, Contact, Key, Store};
+use yakluu_core::{own, AttState, Attachment, Contact, Key, Store};
 use yakluu_net::{NetMode, Node, CHAT_ALPN};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -137,6 +137,30 @@ fn stage(p: &Peer, id: u8, bytes: &[u8]) -> Attachment {
     }
 }
 
+/// `stage`, for a group: the id says whose it is.
+fn stage_own(p: &Peer, id: u8, bytes: &[u8]) -> Attachment {
+    let id = own([id; 16], &p.key());
+    let (size, hash) = p.media.import(&id, &mut Cursor::new(bytes)).unwrap();
+    Attachment {
+        id,
+        name: "file.bin".into(),
+        mime: "application/octet-stream".into(),
+        size,
+        hash,
+        thumb: None,
+        width: None,
+        height: None,
+        duration_ms: None,
+    }
+}
+
+/// The full id of file `n`.
+fn real(p: &Peer, n: u8) -> [u8; 16] {
+    let ids = p.store.attachment_ids().unwrap();
+    let mut mine = ids.into_iter().filter(|i| i[..11] == [n; 11]);
+    mine.next().unwrap_or([n; 16])
+}
+
 fn send(p: &Peer, to: Key, atts: Vec<Attachment>) -> [u8; 16] {
     let m = local_send(&p.store, &to, "files", None, atts).unwrap();
     p.m.notify_outbox(&to);
@@ -154,7 +178,7 @@ async fn wait_until(mut cond: impl FnMut() -> bool) {
 }
 
 fn state(p: &Peer, id: u8) -> Option<AttState> {
-    p.store.att_state(&[id; 16]).unwrap()
+    p.store.att_state(&real(p, id)).unwrap()
 }
 
 fn att(msg: [u8; 16], id: u8) -> What {
@@ -562,7 +586,7 @@ fn meet(all: &[&Peer]) -> tokio::task::JoinHandle<()> {
 
 fn has(p: &Peer, id: u8, bytes: &[u8]) -> bool {
     state(p, id) == Some(AttState::Done)
-        && p.media.read(&[id; 16], 0, bytes.len() as u64).unwrap() == bytes
+        && p.media.read(&real(p, id), 0, bytes.len() as u64).unwrap() == bytes
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -570,7 +594,7 @@ async fn a_file_reaches_everyone_in_a_group_once() {
     let ([a, b, mut c], g, hints) = trio().await;
     let bytes = data(CHUNK * 20, 3);
     wait_until(|| c.m.state(&b.key()) == ConnState::Direct).await;
-    let att = stage(&b, 1, &bytes);
+    let att = stage_own(&b, 1, &bytes);
     send(&b, g, vec![att]);
     wait_until(|| has(&a, 1, &bytes) && has(&c, 1, &bytes)).await;
     // B was on, so nobody else was asked.
@@ -592,7 +616,7 @@ async fn a_member_gives_a_file_on_while_its_author_is_off() {
     let ([a, b, c], g, hints) = trio().await;
     c.m.shutdown().await;
     let (bytes, more) = (data(CHUNK * 8, 3), data(CHUNK * 8, 5));
-    let atts = vec![stage(&b, 1, &bytes), stage(&b, 2, &more)];
+    let atts = vec![stage_own(&b, 1, &bytes), stage_own(&b, 2, &more)];
     let msg = send(&b, g, atts);
     wait_until(|| has(&a, 1, &bytes) && has(&a, 2, &more)).await;
     b.m.shutdown().await;
@@ -600,6 +624,7 @@ async fn a_member_gives_a_file_on_while_its_author_is_off() {
     let secret = c.secret;
     let old = c.store.clone();
     let c = start_with(secret, old).await;
+    hints.abort();
     let again = meet(&[&a, &c]);
     wait_until(|| has(&c, 1, &bytes) && has(&c, 2, &more)).await;
     let served = a.m.served_for_tests();
@@ -616,8 +641,11 @@ async fn a_member_gives_a_file_on_while_its_author_is_off() {
         .connect_alpn(a.key(), Some(addr), FILES_ALPN)
         .await
         .unwrap();
-    assert_eq!(files::request(&conn, att(msg, 1), 0).await.unwrap(), None);
-    hints.abort();
+    let what = What::Att {
+        msg,
+        att: real(&a, 1),
+    };
+    assert_eq!(files::request(&conn, what, 0).await.unwrap(), None);
     again.abort();
 }
 
@@ -627,15 +655,17 @@ async fn a_member_with_a_bad_copy_doesnt_spoil_the_file() {
     let (secret, store) = (b.secret, b.store.clone());
     c.m.shutdown().await;
     let bytes = data(CHUNK * 8, 3);
-    let one = stage(&b, 1, &bytes);
+    let one = stage_own(&b, 1, &bytes);
     let msg = send(&b, g, vec![one]);
     wait_until(|| has(&a, 1, &bytes)).await;
     b.m.shutdown().await;
     // A's copy goes bad: right size, wrong bytes.
-    a.media.remove(&[1; 16]);
+    let id = real(&a, 1);
+    a.media.remove(&id);
     let wrong = data(bytes.len(), 9);
-    a.media.import(&[1; 16], &mut Cursor::new(&wrong)).unwrap();
+    a.media.import(&id, &mut Cursor::new(&wrong)).unwrap();
     let c = start_with(c.secret, c.store.clone()).await;
+    hints.abort();
     let again = meet(&[&a, &c]);
     wait_until(|| !a.m.served_for_tests().is_empty()).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -643,11 +673,42 @@ async fn a_member_with_a_bad_copy_doesnt_spoil_the_file() {
     assert_eq!(a.m.served_for_tests().len(), 1, "not asked again and again");
     // B comes back, with the real one.
     let b = start_with(secret, store).await;
-    b.media.import(&[1; 16], &mut Cursor::new(&bytes)).unwrap();
+    b.media.import(&id, &mut Cursor::new(&bytes)).unwrap();
+    again.abort();
     let all = meet(&[&a, &b, &c]);
     wait_until(|| has(&c, 1, &bytes)).await;
     assert!(c.store.message(&msg).unwrap().is_some());
-    for h in [hints, again, all] {
-        h.abort();
+    all.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn others_give_a_file_when_its_author_left_the_group() {
+    let ([a, b, c], g, hints) = trio().await;
+    add(&a.store, b.key());
+    let (secret, store) = (c.secret, c.store.clone());
+    c.m.shutdown().await;
+    let bytes = data(CHUNK * 8, 3);
+    let one = stage_own(&b, 1, &bytes);
+    send(&b, g, vec![one]);
+    wait_until(|| has(&a, 1, &bytes)).await;
+    yakluu_core::group::leave(&b.store, &g).unwrap();
+    b.m.notify_outbox(&g);
+    let in_it = |s: &Store| s.group(&g).unwrap().unwrap().has(&b.key());
+    wait_until(|| !in_it(&a.store)).await;
+    // C knows B, so they stay connected, but only hears of the file from A.
+    for ev in b.store.pending(&c.key()).unwrap() {
+        b.store.ack(&c.key(), &ev.id).unwrap();
     }
+    add(&store, b.key());
+    add(&b.store, c.key());
+    b.m.add_contact_runtime(c.key());
+    let c = start_with(secret, store).await;
+    hints.abort();
+    let first = meet(&[&b, &c]);
+    wait_until(|| c.m.state(&b.key()) == ConnState::Direct).await;
+    first.abort();
+    let all = meet(&[&a, &b, &c]);
+    wait_until(|| has(&c, 1, &bytes)).await;
+    assert_eq!(c.m.state(&b.key()), ConnState::Direct);
+    all.abort();
 }

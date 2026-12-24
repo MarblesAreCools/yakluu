@@ -23,11 +23,15 @@ Group calls and screen share, a vault shared by a group, changing who runs a gro
 managing groups from a phone, showing earlier messages to someone added later.
 
 ## How it works
-- **A group is a chat key.** A random 32-byte id stands where a contact's key would, so
+- **A group is a chat key.** A 32-byte id stands where a contact's key would, so
   messages, pins, unread counts, trimming to 1000 and phones work as they do now.
 - **Signed events.** Every group event is signed with its author's identity key (Ed25519,
   with its own prefix so it can't be mistaken for another signature). A member can pass
   on another's event, but not change or invent one.
+- **Ids say who made them.** A group's id is a hash of its creator's key and a random
+  number; the ids of events, messages and files end in a mark of their author. So nobody
+  can make a group that passes for a person, or use up the id of what someone else is
+  about to say. If a private message already took such an id, the real one replaces it.
 - **Passing on.** The author queues an event to each member in the existing outbox. Whoever
   gets it for the first time queues it, unchanged, to the others except its author and
   whoever sent it. Ids already seen are acked and dropped. Queues keep their order, so
@@ -37,16 +41,18 @@ managing groups from a phone, showing earlier messages to someone added later.
   highest `rev` counts. No conflicts to settle. If the creator leaves, the group goes on
   with the people it has.
 - **An unknown group is taken in only from a contact who made it**, and only with me in it.
-  Its id can't be a contact's key, or that of a group someone else made.
+  From anyone else the invitation stays unconfirmed with its sender, with all that follows
+  it, until they're added. The same if there's no room for another group.
 - **Joining** shows messages from then on. **Leaving** sends `Leave`; everyone drops that
-  person at once. Someone removed is told, keeps what they had, and can't write any more.
+  person at once. The list says since which `rev` each person is in, and `Leave` repeats
+  it, so a goodbye that comes late can't take out someone who was asked back. Someone removed is told, keeps what they had, and can't write any more.
 - **Names.** The list carries the names people gave themselves, never my nicknames for
   them. A changed name goes round as an event.
 - **Connections.** The messenger keeps a session with every contact and every member of my
   groups. From someone who isn't a contact only group events, custom emoji and requests
   for a group's files count.
 - **Files.** A group's file may be asked of any member, starting with its author, and is
-  given only to members. One download of each file at a time.
+  given only to members. An author who left is passed over. One download of each file at a time.
 - **Older apps** would skip and lose group events, so `Hello.version` goes to 2 and group
   events wait in the outbox until the other side says 2.
 
@@ -59,5 +65,6 @@ managing groups from a phone, showing earlier messages to someone added later.
    that computer is off, and it could change what others wrote.
 
 ## Limits
-10 people, 50 groups; a name up to 50 characters. Someone removed at the very moment they
+10 people, 50 groups (deleted ones don't count). What others said waits here for someone
+who's off up to 5000 events or 50 MB, then the oldest go; its author still keeps it for them. A name up to 50 characters. Someone removed at the very moment they
 write may have that message shown to some and not others.
