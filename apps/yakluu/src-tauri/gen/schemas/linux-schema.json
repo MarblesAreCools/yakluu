@@ -759,6 +759,48 @@
           "markdownDescription": "Enables the upload_finish command without any pre-configured scope."
         },
         {
+          "description": "Enables the vault_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-add",
+          "markdownDescription": "Enables the vault_add command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-download",
+          "markdownDescription": "Enables the vault_download command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_lines command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-lines",
+          "markdownDescription": "Enables the vault_lines command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-list",
+          "markdownDescription": "Enables the vault_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-remove",
+          "markdownDescription": "Enables the vault_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-save",
+          "markdownDescription": "Enables the vault_save command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the vault_seen command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-vault-seen",
+          "markdownDescription": "Enables the vault_seen command without any pre-configured scope."
+        },
+        {
           "description": "Enables the video_listen command without any pre-configured scope.",
           "type": "string",
           "const": "allow-video-listen",
@@ -1195,6 +1237,48 @@
           "type": "string",
           "const": "deny-upload-finish",
           "markdownDescription": "Denies the upload_finish command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-add",
+          "markdownDescription": "Denies the vault_add command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_download command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-download",
+          "markdownDescription": "Denies the vault_download command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_lines command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-lines",
+          "markdownDescription": "Denies the vault_lines command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-list",
+          "markdownDescription": "Denies the vault_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-remove",
+          "markdownDescription": "Denies the vault_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_save command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-save",
+          "markdownDescription": "Denies the vault_save command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the vault_seen command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-vault-seen",
+          "markdownDescription": "Denies the vault_seen command without any pre-configured scope."
         },
         {
           "description": "Denies the video_listen command without any pre-configured scope.",

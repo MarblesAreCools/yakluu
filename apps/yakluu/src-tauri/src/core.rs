@@ -4,6 +4,7 @@ use crate::emojis::EmojiRefView;
 use crate::gifs::Gifs;
 use crate::links::{PreviewView, Previews};
 use crate::net::{Fetch, FetchFuture, HttpFetch};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use yakluu_call::{CallEvent, Calls, CALL_ALPN};
 use yakluu_core::files::FILES_ALPN;
 use yakluu_core::media::MediaStore;
 use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
+use yakluu_core::vault::MAX_VAULT_FILE;
 use yakluu_core::{Contact, Key, Message, MessageStatus, Store, StoreError};
 use yakluu_net::{safety_number, ContactCode, KeyStore, NetMode, Node, CHAT_ALPN};
 use yakluu_remote::REMOTE_ALPN;
@@ -33,6 +35,9 @@ pub const MEDIA_DIR: &str = "media";
 pub const STAGING_DIR: &str = "staging";
 /// Favorite and uploaded GIFs (encrypted like attachments).
 pub const GIFS_DIR: &str = "gifs";
+/// The vault's files, and ones being added (encrypted like attachments).
+pub const VAULT_DIR: &str = "vault";
+pub const VAULT_STAGING_DIR: &str = "vault-staging";
 const FIRST_RUN_MARKER: &str = "how-it-works-seen";
 
 const KEYCHAIN_ERROR: &str =
@@ -50,6 +55,9 @@ pub struct Running {
     pub pusher: Option<Arc<Pusher>>,
     pub media: Arc<MediaStore>,
     pub staging: Staging,
+    /// The vault's bytes, and those of files being added.
+    pub vault: Arc<MediaStore>,
+    pub vault_staged: MediaStore,
     pub calls: Calls,
     /// Fetches from the web (link previews, GIFs).
     fetch: std::sync::Mutex<Arc<dyn Fetch>>,
@@ -153,6 +161,15 @@ impl AppCore {
             Arc::new(MediaStore::open(&data_dir.join(MEDIA_DIR), &db_key).map_err(files_error)?);
         let staging = Staging::open(&data_dir.join(STAGING_DIR), &db_key).map_err(files_error)?;
         let gif_files = MediaStore::open(&data_dir.join(GIFS_DIR), &db_key).map_err(files_error)?;
+        let open_vault = |dir: &str| {
+            MediaStore::open(&data_dir.join(dir), &db_key)
+                .map(|m| m.with_limit(MAX_VAULT_FILE))
+                .map_err(|e| format!("Couldn't open the vault folder: {e}"))
+        };
+        let vault = Arc::new(open_vault(VAULT_DIR)?);
+        let vault_staged = open_vault(VAULT_STAGING_DIR)?;
+        // Left over if the app closed while adding files.
+        vault_staged.sweep(&HashSet::new());
         let alpns = vec![
             CHAT_ALPN.to_vec(),
             REMOTE_ALPN.to_vec(),
@@ -166,6 +183,11 @@ impl AppCore {
         remote.listen(&node, store.clone());
         let (messenger, rx) = Messenger::start(node.clone(), store.clone()).await;
         messenger.enable_files(media.clone());
+        let vault_dir = data_dir.join(VAULT_DIR);
+        messenger.enable_vault(
+            vault.clone(),
+            Box::new(move || crate::vault::free_space(&vault_dir)),
+        );
         // Only stored contacts can ring this computer.
         let known = store.clone();
         let (calls, call_events) = Calls::start(node.clone(), move |k| {
@@ -187,6 +209,8 @@ impl AppCore {
                 pusher,
                 media,
                 staging,
+                vault,
+                vault_staged,
                 calls,
                 fetch: std::sync::Mutex::new(fetch),
                 previews: Previews::default(),
@@ -285,6 +309,15 @@ impl AppCore {
 
     pub fn dismiss_first_run(&self) -> Result<(), String> {
         std::fs::write(self.data_dir.join(FIRST_RUN_MARKER), b"1").map_err(|e| e.to_string())
+    }
+}
+
+/// Who to count something unread from: a new message, or new files in the vault.
+pub fn arrival(ev: &UiEvent) -> Option<Key> {
+    match ev {
+        UiEvent::Arrived { contact, .. } => Some(*contact),
+        UiEvent::Vault { contact, added } if *added > 0 => Some(*contact),
+        _ => None,
     }
 }
 

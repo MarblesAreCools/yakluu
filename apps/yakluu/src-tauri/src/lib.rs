@@ -20,6 +20,7 @@ pub mod remote;
 mod tray;
 mod unread;
 pub mod update;
+pub mod vault;
 pub mod voice;
 
 use std::path::PathBuf;
@@ -365,9 +366,9 @@ pub fn run() {
                         if let Some(view) = running.event_view(&ev) {
                             core.publish(view);
                         }
-                        if let yakluu_core::messenger::UiEvent::Arrived { contact, .. } = &ev {
-                            if core.on_arrived(contact) {
-                                push_arrival(&core, running, contact);
+                        if let Some(contact) = crate::core::arrival(&ev) {
+                            if core.on_arrived(&contact) {
+                                push_arrival(&core, running, &contact);
                             }
                         }
                     }
@@ -400,6 +401,13 @@ pub fn run() {
             commands::messages,
             commands::pinned,
             commands::send,
+            vault::vault_list,
+            vault::vault_lines,
+            vault::vault_seen,
+            vault::vault_add,
+            vault::vault_remove,
+            vault::vault_download,
+            vault::vault_save,
             emojis::my_emojis,
             emojis::custom_emojis,
             emojis::emoji_image,

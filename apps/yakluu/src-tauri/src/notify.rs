@@ -63,8 +63,9 @@ impl Notifier {
     /// The sender, the first time a message arrives. Edits, reactions, pins
     /// and restored messages never count.
     pub fn arrived(&mut self, ev: &UiEvent) -> Option<Key> {
+        // New files in the vault notify like a message: the chat has a line about them.
         let UiEvent::Arrived { contact, id } = ev else {
-            return None;
+            return crate::core::arrival(ev);
         };
         if !self.seen.insert(*id) {
             return None;

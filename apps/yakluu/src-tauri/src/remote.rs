@@ -58,6 +58,7 @@ pub const ALLOWED: &[&str] = &[
     "emoji_image",
     "retry_attachment",
     "call_lines",
+    "vault_lines",
 ];
 
 const NOT_ALLOWED: &str = "YaKluu on your phone can't do that. Use your computer.";
@@ -452,6 +453,10 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
         "custom_emojis" => {
             let x: ContactArg = args(a)?;
             out(crate::emojis::custom_emojis_impl(core, &x.contact)?)
+        }
+        "vault_lines" => {
+            let x: ContactArg = args(a)?;
+            out(crate::vault::vault_lines_impl(core, &x.contact)?)
         }
         "emoji_image" => {
             let x: HashArg = args(a)?;
