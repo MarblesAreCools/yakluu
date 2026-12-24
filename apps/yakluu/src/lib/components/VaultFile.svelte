@@ -12,7 +12,7 @@
     inside?: string;
     onsave: (item: VaultItem, pick: boolean) => void;
     /** The file with all its versions, or just an old one. */
-    onremove: (items: VaultItem[], old: boolean) => void;
+    onremove?: (items: VaultItem[], old: boolean) => void;
     ondownload: (item: VaultItem) => void;
   } = $props();
 
@@ -64,7 +64,9 @@
   {:else if i.state === "failed"}
     <button class="btn small" onclick={() => ondownload(i)}>Try again</button>
   {/if}
-  <button class="act" aria-label="Remove" title="Remove" onclick={() => (i === file.newest ? onremove([i, ...file.older], false) : onremove([i], true))}>🗑</button>
+  {#if onremove}
+    <button class="act" aria-label="Remove" title="Remove" onclick={() => (i === file.newest ? onremove([i, ...file.older], false) : onremove([i], true))}>🗑</button>
+  {/if}
 {/snippet}
 
 {#snippet state(i: VaultItem)}

@@ -58,6 +58,7 @@ pub struct Running {
     /// The vault's bytes, and those of files being added.
     pub vault: Arc<MediaStore>,
     pub vault_staged: MediaStore,
+    pub live: crate::live::Live,
     pub calls: Calls,
     /// Fetches from the web (link previews, GIFs).
     fetch: std::sync::Mutex<Arc<dyn Fetch>>,
@@ -213,6 +214,7 @@ impl AppCore {
                 staging,
                 vault,
                 vault_staged,
+                live: Default::default(),
                 calls,
                 fetch: std::sync::Mutex::new(fetch),
                 previews: Previews::default(),

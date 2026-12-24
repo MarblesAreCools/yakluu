@@ -12,6 +12,7 @@ mod extras;
 mod gifs;
 pub mod groups;
 mod links;
+pub mod live;
 pub mod media;
 mod net;
 mod notify;
@@ -335,6 +336,7 @@ pub fn run() {
 
             if let Some(mut rx) = rx {
                 let handle = app.handle().clone();
+                live::watch(handle.clone());
                 tauri::async_runtime::spawn(remote::serve(CoreRef(handle.clone())));
                 // Every UI event goes to this window (and, through the core, to paired phones).
                 let mut events = handle.state::<AppCore>().subscribe();
@@ -415,6 +417,12 @@ pub fn run() {
             vault::vault_remove,
             vault::vault_download,
             vault::vault_save,
+            live::live_list,
+            live::live_share,
+            live::live_edit,
+            live::live_keep,
+            live::live_stop,
+            live::live_open,
             emojis::my_emojis,
             emojis::custom_emojis,
             emojis::emoji_image,

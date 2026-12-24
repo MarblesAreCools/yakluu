@@ -224,6 +224,27 @@ export interface VaultItem {
   gone: boolean;
   /** Theirs, and new since the page was last looked at. */
   fresh: boolean;
+  /** The live folder it's in. */
+  live?: string | null;
+}
+
+/** A folder that stays the same on two computers. `mine`: I share it with `contact`; else they do with me. */
+export interface LiveFolder {
+  id: string;
+  contact: string;
+  mine: boolean;
+  name: string;
+  /** The one it's shared with may change it. */
+  can_edit: boolean;
+  /** Where it is on this computer. Theirs is nowhere until I keep it. */
+  root: string | null;
+  ts: number;
+  fresh: boolean;
+  problem: string | null;
+  /** Files in it that can't be shared. */
+  left_out: string[];
+  /** Changes of theirs that aren't on this disk yet. */
+  waiting: number;
 }
 
 /** "Sofía added 3 files", for the chat. */
@@ -233,6 +254,8 @@ export interface VaultLine {
   ts: number;
   mine: boolean;
   count: number;
+  /** Not files: a live folder with this name was shared. */
+  folder?: string | null;
 }
 
 export type VideoKind = "screen" | "camera";

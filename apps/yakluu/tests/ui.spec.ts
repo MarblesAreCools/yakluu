@@ -3017,3 +3017,110 @@ test("files_dont_count_as_kept_messages", async ({ page }) => {
   await page.evaluate((c) => (window as any).__mock.receive(c, "hi"), SOFIA_KEY);
   await expect(page.locator(".kept")).toContainText("413 /");
 });
+
+// ---- Live folders ----
+const liveRow = (more = {}) => ({
+  id: (++vaultN).toString(16).padStart(32, "d"), contact: SOFIA_KEY, mine: false, name: "Lobby", can_edit: false, root: null as string | null,
+  ts: Date.now() - 1000, problem: null as string | null, left_out: [] as string[], waiting: 0, ...more,
+});
+const pickFolder = (page: Page, path: string | null) => page.evaluate((p) => (window as any).__mock.setPick(p), path);
+
+test("live_folder_is_shared_with_a_permission_each", async ({ page }) => {
+  await withVault(page, []);
+  await pickFolder(page, "/home/u/games/huge");
+  await page.getByRole("button", { name: "Link a folder" }).first().click();
+  let dlg = page.getByRole("dialog", { name: "Share huge live" });
+  await expect(dlg.getByRole("button", { name: "Share", exact: true })).toBeDisabled(); // Nobody picked.
+  await dlg.getByRole("checkbox", { name: "Sofía" }).check();
+  await dlg.getByRole("button", { name: "Share", exact: true }).click();
+  await expect(dlg.getByRole("alert")).toContainText("more than 1000 files");
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+
+  await pickFolder(page, "/home/u/games/Lobby");
+  await page.getByRole("button", { name: "Link a folder" }).first().click();
+  dlg = page.getByRole("dialog", { name: "Share Lobby live" });
+  await dlg.getByRole("checkbox", { name: "Sofía" }).check();
+  await dlg.getByRole("checkbox", { name: "Pablo" }).check();
+  await dlg.getByRole("combobox", { name: "Sofía can" }).selectOption({ label: "Can edit" });
+  await shot(page, "live_share");
+  await dlg.getByRole("button", { name: "Share", exact: true }).click();
+  await expect(dlg).toBeHidden();
+  expect((await calls(page, "live_share"))[1].args).toEqual({ path: "/home/u/games/Lobby", people: [[SOFIA_KEY, true], [PABLO_KEY, false]] });
+
+  // One folder, one card, everyone it's shared with on it.
+  const card = page.getByRole("listitem", { name: "Live folder Lobby" });
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("/home/u/games/Lobby");
+  await shot(page, "live_mine");
+  await card.getByRole("combobox", { name: "Pablo can" }).selectOption({ label: "Can edit" });
+  expect((await calls(page, "live_edit"))[0].args).toMatchObject({ canEdit: true });
+  await card.getByRole("button", { name: "Open folder" }).click();
+  expect(await calls(page, "live_open")).toHaveLength(1);
+  await card.getByRole("button", { name: "Stop sharing with Pablo" }).click();
+  const ask = page.getByRole("dialog", { name: "Stop sharing Lobby with Pablo?" });
+  await expect(ask).toContainText("Nothing is deleted");
+  await ask.getByRole("button", { name: "Stop sharing" }).click();
+  await expect(card.getByRole("combobox")).toHaveCount(1);
+});
+
+test("live_folder_of_theirs_is_browsed_or_kept", async ({ page }) => {
+  const l = liveRow();
+  const inside = { folder: "Lobby", live: l.id };
+  const [a, old, sub, loose] = [
+    item({ ...inside, name: "map.rbxl" }), item({ ...inside, name: "map.rbxl" }),
+    item({ ...inside, name: "main.luau", folder: "Lobby/src" }), item({ name: "loose.txt" }),
+  ];
+  await withVault(page, [a, old, sub, loose], { live: [l] });
+  const card = page.getByRole("listitem", { name: "Live folder Lobby" });
+  await expect(card).toContainText("From Sofía");
+  await expect(card).toContainText("You can view");
+  await expect(card).toContainText("2 files");
+  // Its files are in it, and nowhere else.
+  await expect(page.locator(".rows > .entry")).toHaveCount(2);
+  await card.getByRole("button", { name: /^Show the files/ }).click();
+  await expect(card.getByRole("listitem", { name: "map.rbxl" })).toContainText("1 older version");
+  await shot(page, "live_theirs");
+  await card.getByRole("listitem", { name: "main.luau" }).getByRole("button", { name: "Save to Downloads" }).click();
+  expect((await calls(page, "vault_save"))[0].args.ids).toEqual([sub.id]);
+
+  await pickFolder(page, "/home/u/full");
+  await card.getByRole("button", { name: "Keep on this computer" }).click();
+  await expect(page.getByRole("alert")).toContainText("Couldn't make a folder there");
+  await pickFolder(page, "/home/u/work");
+  await card.getByRole("button", { name: "Keep on this computer" }).click();
+  await expect(card).toContainText("/home/u/work/Lobby");
+  await card.getByRole("button", { name: "Stop keeping it here" }).click();
+  const ask = page.getByRole("dialog", { name: "Stop keeping Lobby here?" });
+  await expect(ask).toContainText("Nothing is deleted");
+  await ask.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Keep on this computer" })).toBeVisible();
+});
+
+test("live_folder_says_whats_wrong", async ({ page }) => {
+  await withVault(page, [], {
+    live: [
+      liveRow({ mine: true, name: "Gone", root: "/usb/Gone", problem: "The folder isn't there. Was it moved, or is its disk unplugged?" }),
+      liveRow({ name: "Some", root: "/home/u/Some", can_edit: true, waiting: 2, left_out: ["a:b.txt", "big.mov", "link"] }),
+    ],
+  });
+  await expect(page.getByRole("listitem", { name: "Live folder Gone" })).toContainText("The folder isn't there");
+  const some = page.getByRole("listitem", { name: "Live folder Some" });
+  await expect(some).toContainText("2 changes on their way");
+  await expect(some).toContainText("3 files can't be shared");
+  await expect(some.getByText("3 files can't be shared")).toHaveAttribute("title", /a:b\.txt/);
+  await shot(page, "live_problems");
+});
+
+test("live_folder_is_news_once", async ({ page }) => {
+  await withVault(page, []);
+  await page.getByRole("button", { name: /Sofía/ }).first().click();
+  const l = liveRow({ ts: Date.now() });
+  await page.evaluate((l) => (window as any).__mock.liveArrives(l), l);
+  await expect(page.locator(".callline")).toContainText("Sofía shared the folder Lobby with you");
+  await expect(page.locator(".callline")).not.toContainText("file");
+  await page.getByRole("button", { name: "Vault, 1 new" }).click();
+  await expect(page.getByRole("listitem", { name: "Live folder Lobby" })).toContainText("New");
+  await page.getByRole("button", { name: /Sofía/ }).first().click();
+  await expect(page.getByRole("button", { name: "Vault", exact: true })).toBeVisible();
+});

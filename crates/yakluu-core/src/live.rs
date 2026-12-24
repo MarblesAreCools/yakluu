@@ -35,7 +35,7 @@ pub struct Version {
 
 impl Version {
     /// This one knows every edit the other does.
-    fn covers(&self, v: &Version) -> bool {
+    pub fn covers(&self, v: &Version) -> bool {
         self.edits[0] >= v.edits[0] && self.edits[1] >= v.edits[1]
     }
 

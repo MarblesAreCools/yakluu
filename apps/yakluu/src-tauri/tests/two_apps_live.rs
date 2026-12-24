@@ -1,0 +1,450 @@
+//! Two whole apps on this machine and a folder that both keep on disk.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use yakluu_app::commands::add_contact_impl;
+use yakluu_app::core::AppCore;
+use yakluu_app::live::{
+    live_edit_impl, live_keep_impl, live_list_impl, live_share_impl, live_stop_impl, look, LiveView,
+};
+use yakluu_app::vault::{vault_lines_impl, vault_list_impl, vault_remove_impl};
+use yakluu_core::vault::VaultState;
+use yakluu_core::Profile;
+use yakluu_net::{MemoryStore, NetMode};
+
+struct One {
+    dir: tempfile::TempDir,
+    core: AppCore,
+    /// Where the folder is here.
+    root: PathBuf,
+    /// The other one's key.
+    to: String,
+}
+
+impl One {
+    async fn start(name: &str) -> One {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, id) = (MemoryStore::default(), MemoryStore::default());
+        let at = dir.path().join("app");
+        let (core, _rx) = AppCore::start(&at, &db, &id, NetMode::LocalOnlyForTests).await;
+        assert_eq!(core.startup_error, None);
+        let me = Profile {
+            name: name.into(),
+            avatar: None,
+        };
+        core.running().unwrap().store.set_my_profile(&me).unwrap();
+        One {
+            root: dir.path().join("games/Lobby"),
+            dir,
+            core,
+            to: String::new(),
+        }
+    }
+
+    /// What the app does every two seconds.
+    fn look(&self) {
+        let bin = self.dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let throw = move |p: &Path| {
+            std::fs::rename(p, bin.join(p.file_name().unwrap())).map_err(|e| e.to_string())
+        };
+        look(&self.core, &throw).unwrap();
+    }
+
+    fn put(&self, path: &str, text: &str) {
+        let p = self.root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn remove(&self, path: &str) {
+        std::fs::remove_file(self.root.join(path)).unwrap();
+    }
+
+    fn files(&self) -> BTreeMap<String, String> {
+        fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<String, String>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    walk(&e.path(), root, out);
+                } else if let Ok(t) = std::fs::read_to_string(e.path()) {
+                    let p = e.path().strip_prefix(root).unwrap().to_path_buf();
+                    out.insert(p.to_string_lossy().into_owned(), t);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(&self.root, &self.root, &mut out);
+        out
+    }
+
+    fn folder(&self) -> LiveView {
+        live_list_impl(&self.core).unwrap().remove(0)
+    }
+
+    fn binned(&self) -> Vec<String> {
+        let mut v: Vec<_> = std::fs::read_dir(self.dir.path().join("bin"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+/// Looks at both folders until it's so.
+async fn until(a: &One, b: &One, what: &str, ok: impl Fn() -> bool) {
+    let start = Instant::now();
+    loop {
+        a.look();
+        b.look();
+        if ok() {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out: {what}\nA {:?} {:?}\nB {:?} {:?}",
+            a.files(),
+            live_list_impl(&a.core),
+            b.files(),
+            live_list_impl(&b.core),
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Long enough for anything wrong to have happened.
+async fn a_while(a: &One, b: &One) {
+    for _ in 0..25 {
+        a.look();
+        b.look();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn have(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let own = |(p, t): &(&str, &str)| (p.to_string(), t.to_string());
+    files.iter().map(own).collect()
+}
+
+/// Marco shares a folder with one file in it, and Sofía keeps it on her side too.
+async fn pair(can_edit: bool, keep: bool) -> (One, One) {
+    let (mut a, mut b) = (One::start("Marco").await, One::start("Sofía").await);
+    let (ra, rb) = (a.core.running().unwrap(), b.core.running().unwrap());
+    let to_b = add_contact_impl(&a.core, &rb.node.my_code().encode(), None).unwrap();
+    let to_a = add_contact_impl(&b.core, &ra.node.my_code().encode(), None).unwrap();
+    ra.messenger
+        .set_addr_hint_for_tests(rb.node.public_key(), rb.node.local_addr_for_tests().await);
+    rb.messenger
+        .set_addr_hint_for_tests(ra.node.public_key(), ra.node.local_addr_for_tests().await);
+    a.to = to_b.contact.key;
+    b.to = to_a.contact.key;
+    a.put("map.txt", "one");
+    let people = [(a.to.clone(), can_edit)];
+    live_share_impl(&a.core, &a.root.to_string_lossy(), &people).unwrap();
+    until(&a, &b, "the folder is offered", || {
+        !live_list_impl(&b.core).unwrap().is_empty()
+    })
+    .await;
+    if keep {
+        let parent = b.dir.path().join("work");
+        std::fs::create_dir_all(&parent).unwrap();
+        live_keep_impl(&b.core, &b.folder().id, &parent.to_string_lossy()).unwrap();
+        b.root = b.folder().root.unwrap().into();
+        assert_eq!(b.root.file_name().unwrap(), "Lobby");
+        until(&a, &b, "the first file", || {
+            b.files() == have(&[("map.txt", "one")])
+        })
+        .await;
+    }
+    (a, b)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_i_do_in_my_folder_happens_in_theirs() {
+    let (a, b) = pair(false, true).await;
+    a.put("src/deep/main.luau", "print()");
+    a.put("map.txt", "two");
+    a.put(".env", "SECRET=1");
+    a.put(".git/config", "x");
+    until(&a, &b, "new and changed files", || {
+        b.files() == have(&[("map.txt", "two"), ("src/deep/main.luau", "print()")])
+    })
+    .await;
+    a.remove("src/deep/main.luau");
+    until(&a, &b, "a deleted file", || {
+        b.files() == have(&[("map.txt", "two")])
+    })
+    .await;
+    assert_eq!(b.binned(), ["main.luau"]);
+    assert!(!b.root.join("src").exists(), "no empty folders left");
+    // One line about it in the chat, not one per save.
+    let lines = vault_lines_impl(&b.core, &b.to).unwrap();
+    let lines: Vec<_> = lines
+        .iter()
+        .map(|l| (l.count, l.folder.as_deref()))
+        .collect();
+    assert_eq!(lines, [(0, Some("Lobby"))]);
+    assert_eq!(b.folder().status, Default::default());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_who_can_only_view_keeps_their_edits_to_themselves() {
+    let (a, b) = pair(false, true).await;
+    b.put("map.txt", "sofía's");
+    b.put("notes.txt", "mine");
+    a_while(&a, &b).await;
+    assert_eq!(a.files(), have(&[("map.txt", "one")]));
+    // A new version comes, and hers isn't lost to it.
+    a.put("map.txt", "two");
+    let want = [
+        ("map (Sofía's copy).txt", "sofía's"),
+        ("map.txt", "two"),
+        ("notes.txt", "mine"),
+    ];
+    until(&a, &b, "both versions", || b.files() == have(&want)).await;
+    assert_eq!(a.files(), have(&[("map.txt", "two")]));
+    // Allowed to edit after all: what she made meanwhile comes over.
+    live_edit_impl(&a.core, &a.folder().id, true).unwrap();
+    until(&a, &b, "her files", || a.files() == have(&want)).await;
+    // And no more.
+    live_edit_impl(&a.core, &a.folder().id, false).unwrap();
+    until(&a, &b, "she knows", || !b.folder().can_edit).await;
+    b.put("notes.txt", "changed");
+    a_while(&a, &b).await;
+    assert_eq!(a.files(), have(&want));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_go_both_ways_and_nothing_is_lost() {
+    let (a, b) = pair(true, true).await;
+    b.put("map.txt", "two");
+    b.put("new.txt", "hers");
+    until(&a, &b, "her edits", || {
+        a.files() == have(&[("map.txt", "two"), ("new.txt", "hers")])
+    })
+    .await;
+    // Both change one file, each deletes one the other changes.
+    a.put("map.txt", "marco");
+    b.put("map.txt", "sofía");
+    a.put("new.txt", "kept");
+    b.remove("new.txt");
+    let want = have(&[
+        ("map (Sofía's copy).txt", "sofía"),
+        ("map.txt", "marco"),
+        ("new.txt", "kept"),
+    ]);
+    // Neither hears of the other's before having done their own.
+    a.look();
+    b.look();
+    until(&a, &b, "everything on both sides", || {
+        a.files() == want && b.files() == want
+    })
+    .await;
+    b.remove("map.txt");
+    until(&a, &b, "her delete", || !a.root.join("map.txt").exists()).await;
+    assert_eq!(a.binned(), ["map.txt"]);
+    a_while(&a, &b).await;
+    assert_eq!(a.files(), b.files());
+}
+
+/// A folder that isn't there is never one where everything was deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_folder_deletes_nothing() {
+    let (a, b) = pair(true, true).await;
+    for (one, other) in [(&a, &b), (&b, &a)] {
+        let away = one.dir.path().join("away");
+        std::fs::rename(&one.root, &away).unwrap();
+        a_while(&a, &b).await;
+        let problem = one.folder().status.problem.unwrap();
+        assert!(problem.contains("isn't there"), "{problem}");
+        assert_eq!(other.files(), have(&[("map.txt", "one")]));
+        std::fs::rename(&away, &one.root).unwrap();
+        a_while(&a, &b).await;
+        assert_eq!(one.folder().status.problem, None);
+        assert_eq!(one.files(), have(&[("map.txt", "one")]));
+    }
+    assert!(a.binned().is_empty() && b.binned().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_kept_only_in_the_vault_has_the_newest_files() {
+    let (a, b) = pair(true, false).await;
+    let here = |b: &One| -> Vec<(String, u64, bool)> {
+        let l = vault_list_impl(&b.core).unwrap();
+        assert!(l.iter().all(|i| i.folder == "Lobby" && !i.fresh));
+        let l = l.into_iter().filter(|i| i.state == VaultState::Done);
+        l.map(|i| (i.name, i.size, i.gone)).collect()
+    };
+    until(&a, &b, "the first version", || here(&b).len() == 1).await;
+    a.put("map.txt", "a second one");
+    until(&a, &b, "the second", || here(&b).len() == 2).await;
+    assert_eq!(here(&b)[0], ("map.txt".into(), 12, false));
+    // The sender can't take one out behind the folder's back.
+    let mine = vault_list_impl(&a.core).unwrap()[0].id.clone();
+    assert!(vault_remove_impl(&a.core, &[mine]).is_err());
+    // What he deletes stays in her vault: it's her only copy.
+    a.remove("map.txt");
+    until(&a, &b, "marked as removed", || here(&b).iter().all(|i| i.2)).await;
+    assert_eq!(here(&b)[0], ("map.txt".into(), 12, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_leaves_the_files_where_they_are() {
+    let (a, b) = pair(true, true).await;
+    live_stop_impl(&b.core, &b.folder().id).unwrap();
+    assert_eq!(b.folder().root, None);
+    a.put("map.txt", "two");
+    a_while(&a, &b).await;
+    assert_eq!(b.files(), have(&[("map.txt", "one")]));
+    assert_eq!(a.files(), have(&[("map.txt", "two")]));
+    live_stop_impl(&a.core, &a.folder().id).unwrap();
+    until(&a, &b, "no longer offered", || {
+        live_list_impl(&b.core).unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(a.files(), have(&[("map.txt", "two")]));
+    assert!(vault_list_impl(&a.core).unwrap().is_empty());
+}
+
+/// She made a file, he has it, and she stops keeping the folder: he's the one
+/// who offers it from then on.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_outlive_the_one_who_made_them() {
+    let (a, b) = pair(true, true).await;
+    b.put("hers.txt", "from sofía");
+    until(&a, &b, "her file", || a.root.join("hers.txt").exists()).await;
+    live_stop_impl(&b.core, &b.folder().id).unwrap();
+    let again = b.dir.path().join("again");
+    std::fs::create_dir(&again).unwrap();
+    live_keep_impl(&b.core, &b.folder().id, &again.to_string_lossy()).unwrap();
+    until(&a, &b, "both files, from him", || {
+        ["map.txt", "hers.txt"]
+            .iter()
+            .all(|f| again.join("Lobby").join(f).exists())
+    })
+    .await;
+    assert_eq!(a.files().len(), 2);
+}
+
+/// Saved often while they're away: one version goes, not all of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_settled_and_newest_versions_are_kept_to_send() {
+    let (a, b) = pair(true, true).await;
+    b.core.shutdown().await;
+    for n in 0..6 {
+        a.put("map.txt", &"x".repeat(n + 10));
+        a.look();
+        a.look();
+    }
+    let mine = |a: &One| -> Vec<u64> {
+        let l = vault_list_impl(&a.core).unwrap();
+        l.iter().filter(|i| i.mine).map(|i| i.size).collect()
+    };
+    // The newest, and the one she has.
+    assert_eq!(mine(&a), [15, 3]);
+    // One that's still growing isn't taken yet.
+    for n in 0..4 {
+        a.put("video.mp4", &"x".repeat(n + 100));
+        a.look();
+    }
+    assert_eq!(mine(&a), [15, 3]);
+    a.look();
+    assert_eq!(mine(&a), [103, 15, 3]);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_written_through_a_link() {
+    let (a, b) = pair(true, true).await;
+    let elsewhere = b.dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, b.root.join("src")).unwrap();
+    a.put("src/main.luau", "print()");
+    until(&a, &b, "she's told", || b.folder().status.problem.is_some()).await;
+    a_while(&a, &b).await;
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+    assert_eq!(b.folder().status.waiting, 1);
+    assert_eq!(a.files().len(), 2, "and it isn't deleted on his side");
+    // Nor out of one: links aren't shared.
+    std::fs::write(elsewhere.join("private.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("private.txt"), b.root.join("l.txt")).unwrap();
+    a_while(&a, &b).await;
+    assert_eq!(a.files().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn some_folders_cant_be_shared() {
+    let (a, _b) = pair(false, false).await;
+    let share = |p: &Path| live_share_impl(&a.core, &p.to_string_lossy(), &[(a.to.clone(), true)]);
+    let said = |p: &Path| share(p).unwrap_err();
+    assert!(said(&a.root).contains("already share"));
+    assert!(said(a.root.parent().unwrap()).contains("already share"));
+    assert!(said(&a.dir.path().join("app")).contains("its own files"));
+    assert!(said(a.dir.path()).contains("its own files"));
+    assert!(said(Path::new("/")).contains("too much"));
+    assert!(said(&a.dir.path().join("nope")).contains("isn't there"));
+    let hidden = a.dir.path().join(".ssh");
+    std::fs::create_dir(&hidden).unwrap();
+    assert!(said(&hidden).contains("hidden"));
+    let big = a.dir.path().join("big");
+    std::fs::create_dir(&big).unwrap();
+    for n in 0..1001 {
+        std::fs::write(big.join(format!("{n}")), "").unwrap();
+    }
+    assert!(said(&big).contains("1000"));
+    assert_eq!(live_list_impl(&a.core).unwrap().len(), 1);
+}
+
+/// Some apps save by deleting first, and a file can grow past the limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_only_seems_gone_isnt_deleted() {
+    let (a, b) = pair(true, true).await;
+    a.remove("map.txt");
+    a.look();
+    a.put("map.txt", "one");
+    a_while(&a, &b).await;
+    assert!(b.binned().is_empty());
+    // Three gigabytes of nothing: takes no room.
+    let f = std::fs::File::create(a.root.join("map.txt")).unwrap();
+    f.set_len(3 << 30).unwrap();
+    a_while(&a, &b).await;
+    assert_eq!(a.folder().status.left_out, ["map.txt"]);
+    assert_eq!(b.files(), have(&[("map.txt", "one")]));
+    assert!(b.binned().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changed_while_the_app_was_closed_is_noticed() {
+    let mut a = One::start("Marco").await;
+    let (db, id) = (MemoryStore::default(), MemoryStore::default());
+    let at = a.dir.path().join("again");
+    let start = || AppCore::start(&at, &db, &id, NetMode::LocalOnlyForTests);
+    a.core = start().await.0;
+    let b = One::start("Sofía").await;
+    let code = b.core.running().unwrap().node.my_code().encode();
+    a.to = add_contact_impl(&a.core, &code, None).unwrap().contact.key;
+    a.put("stays.txt", "1");
+    a.put("goes.txt", "22");
+    live_share_impl(&a.core, &a.root.to_string_lossy(), &[(a.to.clone(), true)]).unwrap();
+    let items = |a: &One| -> Vec<(String, u64, String)> {
+        let l = vault_list_impl(&a.core).unwrap();
+        l.into_iter().map(|i| (i.name, i.size, i.id)).collect()
+    };
+    a.look();
+    a.look();
+    let before = items(&a);
+    assert_eq!(before.len(), 2);
+    a.core.shutdown().await;
+    a.core = One::start("nobody").await.core;
+    a.remove("goes.txt");
+    a.put("new.txt", "333");
+    a.core = start().await.0;
+    a.look();
+    a.look();
+    let after = items(&a);
+    assert_eq!((after[0].0.as_str(), after[0].1), ("new.txt", 3));
+    let stays = before.iter().find(|i| i.0 == "stays.txt").unwrap();
+    assert_eq!(&after[1..], std::slice::from_ref(stays), "not sent again");
+}

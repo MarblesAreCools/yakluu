@@ -20,7 +20,7 @@ use crate::core::{AppCore, UiEventView};
 /// Left behind by the system in folders; nobody means to send them.
 const JUNK: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 /// Disk space left over after adding files.
-const SPARE: u64 = 1024 * 1024 * 1024;
+pub(crate) const SPARE: u64 = 1024 * 1024 * 1024;
 /// When the vault page was last looked at.
 const SEEN: &str = "vault_seen";
 /// Lines shown in a chat, newest ones.
@@ -45,6 +45,8 @@ pub struct VaultItemView {
     pub gone: bool,
     /// Theirs, and new since the page was last looked at.
     pub fresh: bool,
+    /// The live folder it's in.
+    pub live: Option<String>,
 }
 
 /// "Sofía added 3 files", for the chat.
@@ -55,6 +57,8 @@ pub struct VaultLine {
     pub ts: i64,
     pub mine: bool,
     pub count: u32,
+    /// Not files: a live folder with this name was shared.
+    pub folder: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -68,7 +72,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-fn seen_at(core: &AppCore) -> Result<i64, String> {
+pub(crate) fn seen_at(core: &AppCore) -> Result<i64, String> {
     let s = core.running()?.store.setting(SEEN).map_err(err)?;
     Ok(s.and_then(|s| s.parse().ok()).unwrap_or(0))
 }
@@ -90,7 +94,9 @@ pub fn vault_list_impl(core: &AppCore) -> Result<Vec<VaultItemView>, String> {
             state: r.state,
             delivered: r.delivered,
             gone: r.gone,
-            fresh: !r.mine && r.seen > seen,
+            // In a live folder, only the folder itself is news.
+            fresh: !r.mine && r.seen > seen && r.item.live.is_none(),
+            live: r.item.live.map(hex::encode),
         })
         .collect())
 }
@@ -108,7 +114,8 @@ pub fn vault_lines_impl(core: &AppCore, contact: &str) -> Result<Vec<VaultLine>,
     let key = key_from_hex(contact)?;
     let rows = core.running()?.store.vault_rows(Some(&key)).map_err(err)?;
     let mut out: Vec<VaultLine> = Vec::new();
-    for r in rows {
+    // Saves in a live folder say nothing: the folder said it.
+    for r in rows.into_iter().filter(|r| r.item.live.is_none()) {
         let full = out.len() == MAX_LINES;
         match out.last_mut() {
             Some(l) if l.ts == r.seen && l.mine == r.mine => l.count += 1,
@@ -119,17 +126,32 @@ pub fn vault_lines_impl(core: &AppCore, contact: &str) -> Result<Vec<VaultLine>,
                 ts: r.seen,
                 mine: r.mine,
                 count: 1,
+                folder: None,
             }),
         }
     }
-    out.reverse();
+    let shared = core.running()?.store.live_rows().map_err(err)?;
+    out.extend(
+        shared
+            .into_iter()
+            .filter(|l| l.contact == key)
+            .map(|l| VaultLine {
+                id: hex::encode(l.id),
+                contact: contact.into(),
+                ts: l.ts,
+                mine: l.mine,
+                count: 0,
+                folder: Some(l.name),
+            }),
+    );
+    out.sort_by_key(|l| l.ts);
     Ok(out)
 }
 
 // ---- Adding ----
 
 /// A name any computer can keep. macOS allows some that Windows doesn't.
-fn portable(name: &str) -> String {
+pub(crate) fn portable(name: &str) -> String {
     let allowed = |c: char| valid_name(&format!("a{c}a"));
     let n: String = name
         .chars()
@@ -150,7 +172,7 @@ struct Found {
     size: u64,
 }
 
-fn file_name(p: &Path) -> String {
+pub(crate) fn file_name(p: &Path) -> String {
     p.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -345,6 +367,9 @@ pub fn vault_remove_impl(core: &AppCore, ids: &[String]) -> Result<(), String> {
         let id = id_from_hex(id)?;
         // One that's already gone is fine.
         if let Some(row) = r.store.vault_row(&id).map_err(err)? {
+            if row.mine && row.item.live.is_some() {
+                return Err("That file is in a live folder. Delete it there.".into());
+            }
             r.store.vault_remove(&id).map_err(err)?;
             contacts.insert(row.contact);
         }
@@ -368,7 +393,7 @@ fn numbered(name: &str, n: u32) -> String {
 }
 
 /// `name`, or the first number of it that isn't there yet.
-fn unused(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unused(dir: &Path, name: &str) -> PathBuf {
     (1..)
         .map(|n| dir.join(numbered(name, n)))
         .find(|p| std::fs::symlink_metadata(p).is_err())

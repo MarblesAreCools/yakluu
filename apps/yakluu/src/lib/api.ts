@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, FilePage, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, FilePage, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, LiveFolder, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -60,6 +60,15 @@ export const api = {
   vaultDownload: (id: string) => invoke<null>("vault_download", { id }),
   /** Saves to Downloads (or, with `pick`, asks where). `base`: the folder these make up. False if cancelled. */
   vaultSave: (ids: string[], base: string | null, pick: boolean) => invoke<boolean>("vault_save", { ids, base, pick }),
+  // Live folders (desktop only).
+  liveList: () => invoke<LiveFolder[]>("live_list"),
+  /** `people`: each contact, and whether they may change it. */
+  liveShare: (path: string, people: [string, boolean][]) => invoke<null>("live_share", { path, people }),
+  liveEdit: (id: string, canEdit: boolean) => invoke<null>("live_edit", { id, canEdit }),
+  /** Makes a folder in `parent` that follows theirs. */
+  liveKeep: (id: string, parent: string) => invoke<null>("live_keep", { id, parent }),
+  liveStop: (id: string) => invoke<null>("live_stop", { id }),
+  liveOpen: (id: string) => invoke<null>("live_open", { id }),
   // Attachments.
   attachPaths: (paths: string[]) => invoke<Staged[]>("attach_paths", { paths }),
   uploadBegin: (name: string, size: number) => invoke<string>("upload_begin", { name, size }),

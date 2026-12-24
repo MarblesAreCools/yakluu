@@ -5,8 +5,10 @@
   import { app } from "../app.svelte";
   import { sizeText } from "../media";
   import { d } from "../motion.svelte";
-  import type { VaultItem } from "../types";
+  import type { LiveFolder, VaultItem } from "../types";
   import { entries, here, plain, vault, versions, type VaultEntry } from "../vault.svelte";
+  import LiveCard from "./LiveCard.svelte";
+  import LiveShare from "./LiveShare.svelte";
   import Modal from "./Modal.svelte";
   import VaultAdd from "./VaultAdd.svelte";
   import VaultFile from "./VaultFile.svelte";
@@ -15,6 +17,8 @@
   let error = $state<string | null>(null);
   let adding = $state<string[] | null>(null);
   let removing = $state<{ title: string; items: VaultItem[]; versions?: boolean } | null>(null);
+  let linking = $state<string | null>(null);
+  let stopping = $state<LiveFolder | null>(null);
   let dropping = $state(false);
   let open = $state<Record<string, boolean>>({});
 
@@ -28,7 +32,18 @@
       return words.every((w) => text.includes(w));
     }),
   );
-  const list = $derived(entries(found));
+  const live = $derived(vault.live.filter((l) => !who || l.contact === who));
+  /** One card per folder: one of mine can be shared with several people. */
+  const cards = $derived.by(() => {
+    const out = new Map<string, LiveFolder[]>();
+    for (const l of live) {
+      const key = l.mine ? `mine\n${l.root}` : l.id;
+      out.set(key, [...(out.get(key) ?? []), l]);
+    }
+    return [...out].map(([key, rows]) => ({ key, rows }));
+  });
+  const linked = $derived(new Set(live.map((l) => l.id)));
+  const list = $derived(entries(found.filter((f) => !f.newest.live || !linked.has(f.newest.live))));
   const total = $derived(vault.items.filter(here).reduce((n, i) => n + i.size, 0));
   const nameOf = (key: string) => app.contact(key)?.name ?? "them";
 
@@ -41,7 +56,7 @@
         getCurrentWebview().onDragDropEvent((e) => {
           const p = e.payload;
           // Something else is open on top, or there's nobody to add files for.
-          const free = !app.modal && !removing && app.contacts.length > 0;
+          const free = !app.modal && !removing && !linking && !stopping && app.contacts.length > 0;
           dropping = free && (p.type === "enter" || (p.type === "over" && dropping));
           if (p.type === "drop" && free && p.paths.length) add(p.paths);
         }),
@@ -74,6 +89,25 @@
     } catch (e) {
       error = errText(e);
     }
+  }
+
+  async function pickFolder(title: string): Promise<string | null> {
+    const dialog = await import("@tauri-apps/plugin-dialog");
+    const p = await dialog.open({ directory: true, title });
+    return Array.isArray(p) ? (p[0] ?? null) : p;
+  }
+
+  const link = () => act(async () => (linking = await pickFolder("Pick a folder to share live")));
+  const keep = (l: LiveFolder) =>
+    act(async () => {
+      const parent = await pickFolder(`Where to keep ${l.name}`);
+      if (parent) await api.liveKeep(l.id, parent);
+    });
+
+  function stop() {
+    const l = stopping!;
+    stopping = null;
+    act(() => api.liveStop(l.id));
   }
 
   async function act(fn: () => Promise<unknown>) {
@@ -119,6 +153,24 @@
 {#if adding}
   <VaultAdd paths={adding} contact={who} onclose={() => (adding = null)} onadded={added} />
 {/if}
+{#if linking}
+  <LiveShare path={linking} contact={who} onclose={() => (linking = null)} />
+{/if}
+{#if stopping}
+  {@const l = stopping}
+  {@const name = nameOf(l.contact)}
+  <Modal title={l.mine ? `Stop sharing ${l.name} with ${name}?` : `Stop keeping ${l.name} here?`} onclose={() => (stopping = null)} width={420}>
+    <p class="hint">
+      Nothing is deleted.
+      {#if l.mine}Your folder stays as it is, and {name} keeps what's already on their computer. What you change from now on stays with you.
+      {:else}The folder on this computer stays as it is, but no longer changes along with {name}'s. You can still get the files here in the vault.{/if}
+    </p>
+    <div class="actions">
+      <button class="btn ghost" onclick={() => (stopping = null)}>Cancel</button>
+      <button class="btn danger" onclick={stop}>{l.mine ? "Stop sharing" : "Stop"}</button>
+    </div>
+  </Modal>
+{/if}
 {#if removing}
   {@const r = removing}
   {@const mine = r.items[0].mine}
@@ -145,6 +197,7 @@
       <div class="sub">🔒 encrypted, only on your computers{total ? ` · ${sizeText(total)} here` : ""}</div>
     </div>
     <input type="search" aria-label="Search the vault" placeholder="Search" bind:value={query} spellcheck="false" />
+    <button class="btn" onclick={link} disabled={!app.contacts.length} title="A folder of yours that stays up to date on their side">🔗 Link a folder</button>
     <button class="btn" onclick={() => pick(true)} disabled={!app.contacts.length}>Add folder</button>
     <button class="btn primary" onclick={() => pick(false)} disabled={!app.contacts.length}>Add files</button>
   </header>
@@ -160,22 +213,29 @@
   {#if error}<div class="banner bad" role="alert">{error}</div>{/if}
 
   <div class="body">
-    {#if !files.length}
+    {#if !files.length && !live.length}
       <div class="empty">
         <div class="big">🗄️</div>
         {#if app.contacts.length}
           <h2>Drop files or folders here</h2>
           <p>They go straight to {who ? `${nameOf(who)}'s` : "the other person's"} computer, encrypted. No links, no uploads to anyone's cloud.</p>
+          <p>Or <button class="inline" onclick={link}>link a folder</button>: whatever you put in it is there for them by itself.</p>
           <p class="hint">Files travel while both computers are on with YaKluu open, up to 2 GB each. Once one arrives, both of you have it.</p>
         {:else}
           <h2>Add a contact first</h2>
           <p>Then drop files here and they land on their computer.</p>
         {/if}
       </div>
-    {:else if !list.length}
+    {:else if words.length && !found.length}
       <p class="none">Nothing matches “{query.trim()}”.</p>
     {:else}
       <ul class="rows">
+        {#if !words.length}
+          {#each cards as c (c.key)}
+            <LiveCard rows={c.rows} {files} onopen={(l) => act(() => api.liveOpen(l.id))} onedit={(l, on) => act(() => api.liveEdit(l.id, on))}
+              onkeep={keep} onstop={(l) => (stopping = l)} onsave={save} ondownload={download} onremove={ask} />
+          {/each}
+        {/if}
         {#each words.length ? found.map((f) => ({ key: f.key, name: f.newest.name, folder: false, files: [f], newest: f.newest })) : list as e (e.key)}
           {#if e.folder}
             {@const ready = saveable(e)}
@@ -251,6 +311,7 @@
   .big { font-size: 40px; }
   h2 { margin: 8px 0 6px; font-size: 18px; }
   .empty p { margin: 0 0 10px; }
+  .inline { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; }
   .hint { color: var(--muted); font-size: 13px; margin: 6px 0 14px; }
   .none { color: var(--muted); text-align: center; margin: auto; }
   .actions { display: flex; justify-content: flex-end; gap: 10px; }

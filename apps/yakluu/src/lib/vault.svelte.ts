@@ -1,7 +1,7 @@
 // The vault: files people share with each other, and the lines about them in chats.
 import { api } from "./api";
 import { isWeb } from "./transport";
-import type { VaultItem, VaultLine } from "./types";
+import type { LiveFolder, VaultItem, VaultLine } from "./types";
 
 /** One file with its versions, newest first. */
 export interface VaultFile {
@@ -30,7 +30,8 @@ export const here = (i: VaultItem) => i.state === "local" || i.state === "done";
 export function versions(items: VaultItem[]): VaultFile[] {
   const files = new Map<string, VaultFile>();
   for (const i of items) {
-    const key = [i.contact, i.mine, i.folder, i.name].join("\n");
+    // In a live folder both of us make versions of the same file.
+    const key = [i.contact, i.live ?? i.mine, i.folder, i.name].join("\n");
     const f = files.get(key);
     if (f) f.older.push(i);
     else files.set(key, { key, newest: i, older: [] });
@@ -57,6 +58,7 @@ const QUIET_MS = 10_000;
 
 class Vault {
   items = $state.raw<VaultItem[]>([]);
+  live = $state.raw<LiveFolder[]>([]);
   /** What was added, per chat. */
   lines = $state<Record<string, VaultLine[]>>({});
   /** Files on their way, by item id. */
@@ -90,13 +92,17 @@ class Vault {
 
   private async read() {
     // Phones, and computers that don't have a vault yet, go without.
-    if (!isWeb) this.take(await api.vaultList().catch(() => this.items));
+    if (!isWeb) {
+      const [items, live] = await Promise.all([api.vaultList().catch(() => this.items), api.liveList().catch(() => this.live)]);
+      this.take(items, live);
+    }
     await Promise.all(Object.keys(this.lines).map((k) => this.loadLines(k)));
   }
 
-  private take(items: VaultItem[]) {
+  private take(items: VaultItem[], live: LiveFolder[]) {
     this.items = items;
-    const fresh = items.filter((i) => i.fresh).map((i) => i.id);
+    this.live = live;
+    const fresh = [...items, ...live].filter((i) => i.fresh).map((i) => i.id);
     this.fresh = new Set(this.shown ? [...this.fresh, ...fresh] : fresh);
     const moving = new Set(items.filter((i) => (i.mine ? !i.delivered : i.state === "fetching")).map((i) => i.id));
     for (const id of Object.keys(this.progress)) if (!moving.has(id)) this.stopped(id);
@@ -105,7 +111,8 @@ class Vault {
 
   /** Everything listed has been seen. */
   private see() {
-    if (this.items.some((i) => i.fresh)) api.vaultSeen(Math.max(...this.items.map((i) => i.ts))).catch(() => {});
+    const fresh = [...this.items, ...this.live].filter((i) => i.fresh);
+    if (fresh.length) api.vaultSeen(Math.max(...fresh.map((i) => i.ts))).catch(() => {});
   }
 
   opened() {
@@ -146,5 +153,6 @@ class Vault {
 export const vault = new Vault();
 
 export function vaultLineText(l: VaultLine, name: string): string {
+  if (l.folder) return l.mine ? `You shared the folder ${l.folder}, live` : `${name} shared the folder ${l.folder} with you`;
   return `${l.mine ? "You" : name} added ${l.count === 1 ? "a file" : `${l.count} files`} to the vault`;
 }

@@ -144,6 +144,13 @@
   let vault = structuredClone(cfg.vault || []);
   const vaultLines = structuredClone(cfg.vault_lines || {});
   let vaultSeen = 0;
+  // Live folders, mine and theirs.
+  let live = structuredClone(cfg.live || []);
+  const liveRow = (id) => live.find((l) => l.id === id);
+  const vaultChanged = () => {
+    emit("ui-event", { type: "vault" });
+    return null;
+  };
   const TINY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
 
   const handlers = {
@@ -178,6 +185,29 @@
       return null;
     },
     vault_download: () => null,
+    live_list: () => structuredClone(live).map((l) => ({ ...l, fresh: !l.mine && l.ts > vaultSeen })),
+    live_share: ({ path, people }) => {
+      if (path.endsWith("/huge")) throw "There are more than 1000 files in it, so it isn't kept up to date. Share a smaller folder.";
+      const name = path.split("/").pop();
+      for (const [contact, can_edit] of people)
+        live.push({ id: hexId(), contact, mine: true, name, can_edit, root: path, ts: Date.now(), problem: null, left_out: [], waiting: 0 });
+      return vaultChanged();
+    },
+    live_edit: ({ id, canEdit }) => {
+      liveRow(id).can_edit = canEdit;
+      return vaultChanged();
+    },
+    live_keep: ({ id, parent }) => {
+      if (parent.endsWith("/full")) throw "Couldn't make a folder there. Try another place.";
+      liveRow(id).root = `${parent}/${liveRow(id).name}`;
+      return vaultChanged();
+    },
+    live_stop: ({ id }) => {
+      if (liveRow(id).mine) live = live.filter((l) => l.id !== id);
+      else liveRow(id).root = null;
+      return vaultChanged();
+    },
+    live_open: () => null,
     vault_save: () => cfg.vault_save ?? true,
     my_emojis: () => structuredClone(myEmojis),
     custom_emojis: ({ contact }) => {
@@ -611,6 +641,12 @@
       vault = [...items, ...vault];
       (vaultLines[contact] ||= []).push({ id: items[0].id, contact, ts: items[0].ts, mine: false, count: items.length });
       emit("ui-event", { type: "vault" });
+    },
+    /** A live folder of theirs shows up (with its line). */
+    liveArrives(row) {
+      live.push(row);
+      (vaultLines[row.contact] ||= []).push({ id: row.id, contact: row.contact, ts: row.ts, mine: false, count: 0, folder: row.name });
+      vaultChanged();
     },
     vaultUpdate(id, patch) {
       Object.assign(vault.find((i) => i.id === id), patch);
