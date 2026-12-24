@@ -57,7 +57,7 @@ test("phone_list_then_chat_and_back", async ({ page }) => {
   await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
   await expect(list).toBeHidden();
   const box = page.getByPlaceholder("Message Sofía…").boundingBox();
-  expect((await box)!.width).toBeGreaterThan(250);
+  expect((await box)!.width).toBeGreaterThan(200); // Beside the buttons.
 
   await page.getByRole("button", { name: "Back to chats" }).tap();
   await expect(list.getByRole("button", { name: /Pablo/ })).toBeVisible();
@@ -581,5 +581,130 @@ test("a_game_is_started_and_played_by_touch", async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: "test-results/phone_game.png" });
   await page.getByRole("button", { name: "Back to the chat" }).tap();
-  await expect(page.locator(".game")).toContainText("Waiting for Sofía");
+  await expect(page.locator(".game")).toContainText("1/20");
+});
+
+// Found by a cold read of the code.
+
+test("a tapped notification opens its group", async ({ page }) => {
+  const GROUP = "dd".repeat(32);
+  const person = (key: string, name: string, more = {}) => ({ key, name, avatar_b64: null, state: "direct", me: false, owner: false, code: null, ...more });
+  const group = {
+    id: GROUP, name: "Map team", past: [], mine: true, active: true, kept: 0, unread: 0,
+    members: [person("11".repeat(32), "Marco", { me: true, owner: true }), person(SOFIA_KEY, "Sofía")],
+  };
+  await open(page, { cfg: { contacts: two.contacts, groups: [group] } });
+  await expect(page.getByRole("navigation").getByRole("button", { name: /Map team/ })).toBeVisible();
+  await page.evaluate((chat) => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { chat } })), GROUP);
+  await expect(page.getByPlaceholder("Message Map team…")).toBeVisible();
+});
+
+test("a message that comes while everything loads again stays", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 2) } } });
+  await expect(page.getByRole("list").getByText("message 1")).toBeVisible();
+  await page.evaluate(() => {
+    // The answer is made at once, and takes a while to get here.
+    const T = (window as any).__TAURI_INTERNALS__;
+    const real = T.invoke.bind(T);
+    T.invoke = async (c: string, a: unknown) => {
+      const out = await real(c, a);
+      if (c === "messages") {
+        (window as any).__asked = true;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return out;
+    };
+    (window as any).__fake.setState({ state: "offline", since_ms: Date.now() });
+    (window as any).__fake.setState({ state: "online" });
+  });
+  await page.waitForFunction(() => (window as any).__asked);
+  await page.evaluate((k) => (window as any).__mock.receive(k, "just now"), SOFIA_KEY);
+  const late = page.locator(".msg").filter({ hasText: "just now" });
+  await expect(late).toBeVisible();
+  await page.waitForTimeout(900);
+  await expect(late).toBeVisible();
+});
+
+test("text fields don't make an iPhone zoom in", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")] } });
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  const sizes = () => page.locator("input:visible, textarea:visible, select:visible").evaluateAll((l) => l.map((x) => parseFloat(getComputedStyle(x).fontSize)));
+  const seen = await sizes();
+  await page.getByRole("button", { name: "Files in this chat" }).tap();
+  await expect(page.getByLabel("Search files")).toBeVisible();
+  seen.push(...(await sizes()));
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Games" }).tap();
+  await expect(page.getByLabel("Find a game")).toBeVisible();
+  seen.push(...(await sizes()));
+  expect(seen.length).toBeGreaterThan(3);
+  expect(Math.min(...seen)).toBeGreaterThanOrEqual(16);
+});
+
+test("nothing to tap is under the status bar", async ({ page }) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setSafeAreaInsetsOverride" as any, { insets: { top: 59, bottom: 34 } } as any);
+  const png = new PNG({ width: 40, height: 30 });
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")] } });
+  await page.locator('input[type="file"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: PNG.sync.write(png) });
+  await expect(page.getByRole("list", { name: "Files to send" })).toContainText("a.png");
+  await page.getByRole("button", { name: "Send" }).tap();
+  await page.getByRole("button", { name: "Open photo a.png" }).tap();
+  const viewer = page.getByRole("dialog", { name: "Photo viewer" });
+  for (const b of await viewer.locator("header button").all()) expect((await b.boundingBox())!.y).toBeGreaterThanOrEqual(59);
+  await viewer.getByRole("button", { name: "Close" }).tap();
+  await page.getByRole("button", { name: "Games" }).tap();
+  const games = page.getByRole("dialog").filter({ has: page.getByLabel("Find a game") });
+  await page.waitForTimeout(400);
+  expect((await games.getByRole("button", { name: "Close", exact: true }).boundingBox())!.y).toBeGreaterThanOrEqual(59);
+});
+
+test("the app starts once the computer is back", async ({ page }) => {
+  await open(page, { cfg: { ...two, broken: { get_state: "The connection was lost." } } });
+  await expect(page.getByText("The connection was lost.")).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__mock.broken = {};
+    (window as any).__fake.setState({ state: "offline", since_ms: Date.now() });
+    (window as any).__fake.setState({ state: "online" });
+  });
+  await expect(page.getByRole("navigation").getByRole("button", { name: /Sofía/ })).toBeVisible();
+});
+
+test("a video from the phone gets its picture", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")] } });
+  await expect(page.getByPlaceholder("Message Sofía…")).toBeVisible();
+  const clip = Buffer.from(await recordWebm(page), "base64");
+  await page.locator('input[type="file"]').setInputFiles({ name: "clip.webm", mimeType: "video/webm", buffer: clip });
+  await expect.poll(async () => (await phoneCalls(page, "set_poster")).length).toBe(1);
+});
+
+test("notifications move to the computer this phone is paired with now", async ({ page }) => {
+  await page.addInitScript(() => {
+    const made: number[][] = ((window as any).__made = []);
+    const sub = (key: ArrayBuffer) => ({
+      options: { applicationServerKey: key },
+      unsubscribe: async () => ((current = null), true),
+      toJSON: () => ({ endpoint: "https://push.example/" + new Uint8Array(key)[0] }),
+    });
+    let current: ReturnType<typeof sub> | null = sub(new Uint8Array([1, 2, 3]).buffer);
+    const pushManager = {
+      getSubscription: async () => current,
+      subscribe: async (o: { applicationServerKey: Uint8Array }) => {
+        made.push([...o.applicationServerKey]);
+        return (current = sub(o.applicationServerKey.slice().buffer as ArrayBuffer));
+      },
+    };
+    Object.defineProperty(navigator.serviceWorker, "ready", { value: Promise.resolve({ pushManager }) });
+    Object.defineProperty(Notification, "permission", { value: "granted" });
+  });
+  await open(page, { cfg: { ...two, vapid: "CQgH" } });
+  await expect.poll(async () => (await phoneCalls(page, "push_subscribe")).at(-1)?.args.subscription.endpoint).toBe("https://push.example/9");
+  expect(await page.evaluate(() => (window as any).__made)).toEqual([[9, 8, 7]]);
+  // The same computer again: nothing to change.
+  await page.evaluate(() => {
+    (window as any).__fake.setState({ state: "offline", since_ms: Date.now() });
+    (window as any).__fake.setState({ state: "online" });
+  });
+  await expect.poll(async () => (await phoneCalls(page, "push_subscribe")).length).toBe(2);
+  expect(await page.evaluate(() => (window as any).__made)).toHaveLength(1);
 });

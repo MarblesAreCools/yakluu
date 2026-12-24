@@ -78,3 +78,20 @@ test("pong: the one who misses gives the point", async ({ browser }) => {
   await expect(b.locator(".players")).toContainText(/Marco\s*3/);
   await t.close();
 });
+
+test("a start that gets lost on the way comes again", async ({ browser }) => {
+  const t = await table(browser, { g: "snake", seed: 4, opt: { to: 1 } }, { players: 3 });
+  const c = t.pages[2];
+  await c.evaluate(() => {
+    const m = (window as any).__mock;
+    const real = m.fromOutside.bind(m);
+    let lost = false;
+    m.fromOutside = (who: string, chat: string, x: any) => {
+      if (!lost && x.data?.includes('"go"')) return void (lost = true);
+      real(who, chat, x);
+    };
+  });
+  await Promise.all(t.pages.map(ready));
+  await expect(c.locator(".count")).toBeVisible();
+  await t.close();
+});

@@ -120,6 +120,10 @@ class CallState {
         }
         return true;
       }
+      case "connection":
+        // Updating restarts their app, so it's worth another try.
+        if (ev.state !== "direct" && ev.state !== "relay") delete this.needsUpdate[ev.contact];
+        return false;
       default:
         return false;
     }

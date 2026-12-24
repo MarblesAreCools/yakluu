@@ -44,7 +44,7 @@
       if (s.state === "online") {
         saved.set(client.creds());
         if (!started) started = true;
-        else if (missed) app.reload().catch(() => {});
+        else if (missed) (app.startupError ? app.init() : app.reload()).catch(() => {});
         missed = false;
         offerNotifications(client);
       } else if (s.state === "offline" || s.state === "waiting") {
@@ -61,7 +61,7 @@
   onMount(async () => {
     navigator.serviceWorker?.addEventListener("message", (e: MessageEvent) => {
       const chat = (e.data as { chat?: string } | null)?.chat;
-      if (chat && app.contact(chat)) app.select(chat);
+      if (chat && app.chats.some((c) => c.key === chat)) app.select(chat);
     });
     const creds = saved.get();
     if (!creds) {

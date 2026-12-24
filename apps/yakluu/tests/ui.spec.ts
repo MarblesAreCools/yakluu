@@ -3239,3 +3239,100 @@ test("vault_header_fits_the_smallest_window", async ({ page }) => {
   expect(add.x + add.width).toBeLessThanOrEqual(720);
   await shot(page, "vault_small");
 });
+
+// Found by a cold read of the code.
+
+/** From now on `cmd` takes `ms` and then goes wrong. */
+const breaks = (page: Page, cmd: string, ms: number) =>
+  page.evaluate(([cmd, ms]) => {
+    const m = (window as any).__mock;
+    m.delay[cmd] = ms;
+    m.broken[cmd] = "The disk is full.";
+  }, [cmd, ms] as const);
+
+test("a message that couldn't be sent stays, with what was typed meanwhile", async ({ page }) => {
+  await withSofia(page);
+  await breaks(page, "send", 300);
+  await sendText(page, "the first one");
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.pressSequentially("and more");
+  await expect(page.getByText("The disk is full.")).toBeVisible();
+  await expect(box).toHaveValue("the first one\nand more");
+});
+
+test("a message that couldn't be sent is there after looking at another chat", async ({ page }) => {
+  const pablo = { ...sofia(), key: "cc".repeat(32), name: "Pablo" };
+  await open(page, { first_run: false, contacts: [sofia(), pablo] });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await breaks(page, "send", 600);
+  await sendText(page, "keep me");
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await expect(page.getByPlaceholder(/Message Pablo/)).toBeVisible();
+  await page.getByRole("button", { name: /Sofía/ }).first().click();
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill("newer");
+  await expect(box).toHaveValue("keep me\nnewer");
+});
+
+test("editing a message gives back what was being written", async ({ page }) => {
+  await withSofia(page);
+  await sendText(page, "helo");
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await box.fill("half a thought");
+  const edit = async () => {
+    await page.locator(".msg").filter({ hasText: "helo" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Edit message" }).click();
+    await expect(box).toHaveValue("helo");
+  };
+  await edit();
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveValue("half a thought");
+  await edit();
+  await box.fill("hello");
+  await box.press("Enter");
+  await expect(page.locator(".msg").filter({ hasText: "hello" })).toBeVisible();
+  await expect(box).toHaveValue("half a thought");
+});
+
+test("deleting the newest message isn't a new message", async ({ page }) => {
+  const messages = Array.from({ length: 60 }, (_, i) => ({
+    id: (i + 1).toString(16).padStart(32, "0"), contact: SOFIA_KEY, from_me: false, ts: Date.now() - (60 - i) * 60_000, body: `message ${i}`,
+    reply_to: null, edited: false, pinned: false, status: "received", reactions: [],
+  }));
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: messages } });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.locator(".msg").last()).toContainText("message 59");
+  await page.locator(".msg").last().hover();
+  await page.mouse.wheel(0, -900);
+  await page.waitForTimeout(300);
+  const pill = page.getByRole("button", { name: /New message/ });
+  await page.evaluate(([c, id]) => (window as any).__mock.emit("ui-event", { type: "message_removed", contact: c, id }), [SOFIA_KEY, messages[59].id]);
+  await page.waitForTimeout(300);
+  await expect(pill).toHaveCount(0);
+  await page.evaluate((c) => (window as any).__mock.receive(c, "a real one"), SOFIA_KEY);
+  await expect(pill).toBeVisible();
+});
+
+test("someone who updated can be called", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia()], call_error: "Sofía needs to update YaKluu" });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const btn = page.getByRole("button", { name: "Call", exact: true });
+  await btn.click();
+  await expect(btn).toBeDisabled();
+  // Updating restarts it.
+  for (const s of ["offline", "direct"]) await page.evaluate(([c, s]) => (window as any).__mock.connection(c, s), [SOFIA_KEY, s]);
+  await expect(btn).toBeEnabled();
+});
+
+test("files dropped just before leaving a chat aren't kept", async ({ page }) => {
+  const pablo = { ...sofia(), key: "cc".repeat(32), name: "Pablo" };
+  await open(page, { first_run: false, contacts: [sofia(), pablo], delay: { attach_paths: 500 }, files: { "/x/a.txt": { size: 3 } } });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  await page.evaluate(() => {
+    (window as any).__mock.setFile("/x/a.txt", { size: 3, kind: "file", mime: "text/plain" });
+    (window as any).__mock.setPick(["/x/a.txt"]);
+  });
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await page.getByRole("button", { name: /Pablo/ }).click();
+  await expect.poll(async () => (await calls(page, "discard_staged")).length).toBe(1);
+});

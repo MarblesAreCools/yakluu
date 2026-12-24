@@ -1,7 +1,7 @@
 //! GIFs: searching the GIF service (KLIPY, in the Tenor v2 format), and the
 //! favorites and uploads kept on this computer for the picker.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use base64::Engine;
@@ -177,21 +177,19 @@ pub async fn download(f: &dyn Fetch, hit: &GifHit) -> Result<Vec<u8>, String> {
 
 /// Search results remembered so a pick can find its GIF.
 #[derive(Default)]
-pub struct Gifs(Mutex<HashMap<String, GifHit>>);
+pub struct Gifs(Mutex<VecDeque<GifHit>>);
 
 impl Gifs {
     fn remember(&self, hits: &[GifHit]) {
-        let mut m = self.0.lock().unwrap();
-        if m.len() + hits.len() > KEEP_HITS {
-            m.clear();
-        }
-        for h in hits {
-            m.insert(h.id.clone(), h.clone());
-        }
+        let mut kept = self.0.lock().unwrap();
+        kept.retain(|k| hits.iter().all(|h| h.id != k.id));
+        kept.extend(hits.iter().cloned());
+        let over = kept.len().saturating_sub(KEEP_HITS);
+        kept.drain(..over);
     }
 
     fn get(&self, id: &str) -> Option<GifHit> {
-        self.0.lock().unwrap().get(id).cloned()
+        self.0.lock().unwrap().iter().find(|h| h.id == id).cloned()
     }
 }
 
@@ -572,6 +570,29 @@ mod tests {
         ],
         "next": "abc"
     }"#;
+
+    #[test]
+    fn whats_on_screen_can_be_picked() {
+        let gifs = Gifs::default();
+        let page = |from: usize| -> Vec<GifHit> {
+            let hit = |i: usize| GifHit {
+                id: i.to_string(),
+                title: String::new(),
+                small: None,
+                full: vec![],
+            };
+            (from..from + 30).map(hit).collect()
+        };
+        for p in 0..40 {
+            gifs.remember(&page(p * 30));
+            // Scrolled up a little, and shown again.
+            gifs.remember(&page(p * 30));
+            for i in (p * 30).saturating_sub(300)..p * 30 + 30 {
+                assert!(gifs.get(&i.to_string()).is_some(), "{i} after page {p}");
+            }
+        }
+        assert_eq!(gifs.get("0"), None);
+    }
 
     #[test]
     fn parse_results_reads_tenor_v2_shape() {

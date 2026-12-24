@@ -109,7 +109,7 @@
     staged[id] = { id, name, mime, size, kind: kindOf(mime) };
     return structuredClone(staged[id]);
   };
-  const sniff = (b) => (b.startsWith("\x89PNG") ? "image/png" : b.startsWith("\xff\xd8") ? "image/jpeg" : "application/octet-stream");
+  const sniff = (b) => (b.startsWith("\x1aE\xdf\xa3") ? "video/webm" : b.startsWith("\x89PNG") ? "image/png" : b.startsWith("\xff\xd8") ? "image/jpeg" : "application/octet-stream");
 
   // Link previews and GIFs.
   const extras = { link_previews: cfg.link_previews ?? true, gif_search: cfg.gif_search ?? true, gif_available: cfg.gif_available ?? true };
@@ -662,6 +662,7 @@
       if (!h) throw `mock: unknown command ${cmd}`;
       const wait = window.__mock.delay[cmd];
       if (wait) await new Promise((r) => setTimeout(r, wait));
+      if (window.__mock.broken[cmd]) throw window.__mock.broken[cmd];
       return h(args);
     },
     convertFileSrc: (p) => p,
@@ -787,6 +788,8 @@
     emit,
     /** Milliseconds to stall each command, to expose races: { send: 300 }. */
     delay: cfg.delay || {},
+    /** What each command says instead of working. */
+    broken: cfg.broken || {},
     /** Changes a stored message and emits the update, as a peer's edit or reaction would. */
     update(id, patch) {
       const m = Object.assign(find(id), patch);

@@ -229,6 +229,13 @@ fn real_name(dir: &Path, name: &str) -> std::io::Result<String> {
     Ok(file_name(&std::fs::canonicalize(dir.join(name))?))
 }
 
+/// Whether a folder between `root` and `disk` is a link: what's behind it isn't ours.
+fn through_link(root: &Path, disk: &Path) -> bool {
+    let folders = disk.ancestors().skip(1).take_while(|d| *d != root);
+    let link = |d: &Path| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_symlink());
+    folders.into_iter().any(link)
+}
+
 /// Makes the folders a file goes in. A link among them could lead anywhere.
 fn make_parents(root: &Path, path: &str) -> Result<(), String> {
     let mut dir = root.to_path_buf();
@@ -610,7 +617,7 @@ impl Folder<'_> {
     fn throw_away(&mut self, path: &str, mine: &LiveState, version: Version) -> Result<(), String> {
         let disk = on_disk(&self.root, path);
         if mine.version.hash.is_some() {
-            if !self.untouched(&disk, mine) {
+            if through_link(&self.root, &disk) || !self.untouched(&disk, mine) {
                 return Ok(());
             }
             (self.bin)(&disk).map_err(|_| {

@@ -17,9 +17,15 @@ export function pushSupported(): boolean {
 export async function subscribe(vapidPublic: string): Promise<void> {
   if (!vapidPublic) throw "Your computer can't send notifications yet. Update YaKluu on your computer.";
   const reg = await navigator.serviceWorker.ready;
-  const sub =
-    (await reg.pushManager.getSubscription()) ??
-    (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(vapidPublic) }));
+  const key = keyBytes(vapidPublic);
+  let sub = await reg.pushManager.getSubscription();
+  // Made for a computer this phone was paired with before: this one can't use it.
+  const made = sub?.options.applicationServerKey;
+  if (sub && made && String(new Uint8Array(made)) !== String(key)) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
   await api.pushSubscribe(sub.toJSON());
 }
 

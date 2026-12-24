@@ -531,6 +531,23 @@ async fn moved_away_isnt_deleted() {
     until(&a, &b, "a new version", || b.files()["map.txt"] == "two").await;
 }
 
+/// The user moved it out of the folder: it's not the folder's to bin.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_deleted_through_a_link() {
+    let (a, b) = pair(true, true).await;
+    a.put("src/main.luau", "print()");
+    until(&a, &b, "both files", || b.files().len() == 2).await;
+    let away = b.dir.path().join("away");
+    std::fs::rename(b.root.join("src"), &away).unwrap();
+    std::os::unix::fs::symlink(&away, b.root.join("src")).unwrap();
+    a.remove("src/main.luau");
+    a_while(&a, &b).await;
+    a_while(&a, &b).await;
+    assert!(b.binned().is_empty(), "{:?}", b.binned());
+    assert!(away.join("main.luau").exists());
+}
+
 /// On disks that ignore capitals the old folder is the new one, and it stays
 /// when something hidden is in it.
 #[tokio::test(flavor = "multi_thread")]

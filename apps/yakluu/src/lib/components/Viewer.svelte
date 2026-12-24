@@ -67,7 +67,7 @@
 <style>
   .viewer { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.88); display: flex; align-items: center;
     justify-content: center; outline: none; }
-  header { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+  header { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 12px; padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
     background: linear-gradient(rgba(0, 0, 0, 0.6), transparent); color: #fff; }
   .name { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .count { color: #bbb; font-size: 13px; flex: none; }

@@ -56,6 +56,8 @@ export class Room {
 
   private beat() {
     if (this.me >= 0) this.live.send({ k: "h", r: this.ready[this.me], o: this.out[this.me] });
+    // "Go" can get lost on its way to one of several, who'd be left out of the round.
+    if (this.me === 0 && this.round >= 0 && this.count > 0) this.live.send({ k: "go", n: this.round });
     const now = performance.now();
     this.here.forEach((was, i) => {
       const is = i === this.me || now - this.heard[i] < GONE_MS;

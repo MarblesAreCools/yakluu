@@ -14,6 +14,8 @@ body {
 }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, textarea { font: inherit; color: var(--text); }
+/* An iPhone zooms in on a smaller field, and stays zoomed. */
+@media (pointer: coarse) { input, textarea, select { font-size: 16px !important; } }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Text, with or without an icon in front. */

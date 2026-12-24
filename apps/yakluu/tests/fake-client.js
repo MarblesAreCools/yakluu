@@ -4,7 +4,7 @@
   const T = window.__TAURI_INTERNALS__;
   const stateCbs = [];
   let state = { state: "online" };
-  const creds = JSON.stringify({ secret: "11".repeat(32), computer: "22".repeat(32), vapid_public: "" });
+  const creds = JSON.stringify({ secret: "11".repeat(32), computer: "22".repeat(32), vapid_public: window.__MOCK_CONFIG__?.vapid ?? "" });
   const client = {
     creds: () => creds,
     on_event(f) {

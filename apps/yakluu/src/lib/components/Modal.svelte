@@ -56,9 +56,10 @@
 </div>
 
 <style>
-  .scrim { position: fixed; inset: 0; background: rgba(5, 6, 9, 0.62); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; z-index: 20; padding: 16px;
+  .scrim { position: fixed; inset: 0; background: rgba(5, 6, 9, 0.62); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; z-index: 20; padding: var(--top) 16px var(--bottom);
+    --top: max(16px, env(safe-area-inset-top, 0px)); --bottom: max(16px, env(safe-area-inset-bottom, 0px));
     backdrop-filter: blur(2px); }
-  .modal { position: relative; max-width: 100%; max-height: calc(100vh - 32px); overflow: auto; background: var(--panel);
+  .modal { position: relative; max-width: 100%; max-height: calc(100vh - var(--top) - var(--bottom)); overflow: auto; background: var(--panel);
     border: 1px solid var(--line); border-radius: 14px; padding: 22px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45); }
   h2 { margin: 0 34px 6px 0; font-size: 20px; }
   .close { position: absolute; top: 14px; right: 14px; width: 28px; height: 28px; border-radius: 8px; border: 0; background: transparent;

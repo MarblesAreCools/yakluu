@@ -328,7 +328,7 @@ pub fn vault_add_impl(
         // The same file again (a folder dropped twice) isn't a new version.
         let newest = mine
             .iter()
-            .rfind(|i| i.folder == f.folder && i.name == name);
+            .rfind(|i| i.live.is_none() && i.folder == f.folder && i.name == name);
         if newest.is_some_and(|i| i.hash == hash) {
             r.vault_staged.remove(&id);
             skipped += 1;
@@ -746,6 +746,28 @@ mod tests {
         let mut want = want.to_vec();
         want.insert(1, "config (2).json");
         assert_eq!(listed(&core), want);
+    }
+
+    #[tokio::test]
+    async fn a_linked_folders_file_isnt_an_earlier_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path()).await;
+        let path = file(dir.path().join("map.txt"), b"same");
+        let store = &core.running().unwrap().store;
+        let live = VaultItem {
+            id: yakluu_core::new_id(1),
+            folder: String::new(),
+            name: "map.txt".into(),
+            size: 4,
+            hash: *blake3::hash(b"same").as_bytes(),
+            ts: 1,
+            note: String::new(),
+            live: Some([5; 16]),
+        };
+        assert!(store.vault_add(&SOFIA, &[live], 1).unwrap());
+        let count = |added, skipped| VaultAdded { added, skipped };
+        assert_eq!(add(&core, &[path.clone()], "").unwrap(), count(1, 0));
+        assert_eq!(add(&core, &[path], "").unwrap(), count(0, 1));
     }
 
     #[tokio::test]

@@ -6,7 +6,7 @@
   import { app } from "../app.svelte";
   import { callLineText, calls } from "../calls.svelte";
   import { customEmojis } from "../customEmoji.svelte";
-  import { drafts } from "../drafts";
+  import { drafts, giveBack, open, together, type Aside, type Draft } from "../drafts";
   import { run, suggestions, type Command } from "../games/commands";
   import { games } from "../games/games.svelte";
   import type { Options } from "../games/engine";
@@ -93,6 +93,8 @@
   let error = $state<string | null>(null);
   let replyTo = $state<MessageView | null>(still(left?.replyTo));
   let editing = $state<MessageView | null>(still(left?.editing));
+  /** What was being written when an edit began. */
+  let aside: Aside | null = left?.aside ?? null;
   let list: HTMLDivElement | undefined = $state();
   let box: HTMLTextAreaElement | undefined = $state();
   let pill = $state(false);
@@ -313,6 +315,10 @@
     error = null;
     try {
       const staged = await api.attachPaths(paths);
+      if (closed) {
+        for (const s of staged) api.discardStaged(s.id).catch(() => {});
+        return;
+      }
       for (const s of staged) {
         chips.push({ ...s, preview: s.kind === "image" ? stagedUrl(s.id) : undefined });
         addPoster(s, stagedUrl(s.id));
@@ -350,8 +356,8 @@
             return;
           }
           chips[k] = { ...s, preview: s.kind === "image" ? local : undefined };
-          addPoster(s, local);
-          if (s.kind !== "image") URL.revokeObjectURL(local);
+          // Its picture is made from this, so it's let go after.
+          if (s.kind !== "image") addPoster(s, local).finally(() => URL.revokeObjectURL(local));
         } catch (e) {
           error = errText(e);
           const k = at();
@@ -413,10 +419,16 @@
   let closed = false;
   /** Files in the message being sent right now. */
   const going = new Set<string>();
+  const draft = (): Draft => ({ text, chips: [...chips], replyTo, editing, aside });
+  function takeBack(back: Draft) {
+    ({ text, chips, replyTo, editing, aside } = together(back, draft()));
+  }
+  open.set(chat, takeBack);
   onDestroy(() => {
     closed = true;
+    if (open.get(chat) === takeBack) open.delete(chat);
     const ready = chips.filter((c) => c.uploading === undefined && !going.has(c.id));
-    if (text || ready.length || replyTo) drafts.set(chat, { text, chips: ready, replyTo, editing });
+    if (text || ready.length || replyTo || aside) drafts.set(chat, { ...draft(), chips: ready });
   });
 
   const showRelay = $derived(contact?.state === "relay" && !app.relayDismissed[chat]);
@@ -449,6 +461,7 @@
   // When the newest message changes: follow it if we're at the bottom (or sent it),
   // otherwise offer a jump button instead of yanking the view.
   let newest = "";
+  let newestTs = 0;
   let first = true;
   // Measure where the view is just before the DOM changes, so a scroll event
   // that hasn't fired yet can't leave us following (or not) by mistake.
@@ -464,8 +477,11 @@
     const id = last?.id ?? "";
     untrack(() => {
       if (id === newest) return;
+      // The newest one went away: what's last now isn't new.
+      const gone = !!last && last.ts < newestTs;
       newest = id;
-      if (!last) return;
+      newestTs = last?.ts ?? 0;
+      if (!last || gone) return;
       if (first || atBottom || last.from_me) {
         const smooth = !first;
         first = false;
@@ -524,34 +540,27 @@
     if (!editing && !files.length && (await command(body))) return;
     sending = true;
     error = null;
-    const draft = text;
     const target = editing;
-    const reply = replyTo;
+    const back: Draft = { text, chips: files, replyTo, editing, aside: null };
     const preview = !target && card && body.includes(card.url) ? card.url : null;
     // Clear now, so a second Enter can't resend and typing during the send is kept.
     for (const c of files) going.add(c.id);
     text = "";
     card = null;
     cardOff = null;
-    editing = null;
-    replyTo = null;
+    if (target) editDone();
+    else replyTo = null;
     try {
       if (target) app.upsert(await api.edit(target.id, body));
       else {
-        await app.send(chat, body, reply?.id ?? null, files.map((c) => c.id), preview);
+        await app.send(chat, body, back.replyTo?.id ?? null, files.map((c) => c.id), preview);
         const sent = new Set(files.map((c) => c.id));
         for (const c of files) if (c.preview?.startsWith("blob:")) URL.revokeObjectURL(c.preview);
         chips = chips.filter((c) => !sent.has(c.id));
       }
     } catch (e) {
       error = errText(e);
-      if (closed && !drafts.has(chat)) drafts.set(chat, { text: draft, chips: files, replyTo: reply, editing: target });
-      // Put it back so nothing is lost, unless they've already started something new.
-      if (!text) {
-        text = draft;
-        editing = target;
-        replyTo = reply;
-      }
+      giveBack(chat, back);
     } finally {
       going.clear();
       sending = false;
@@ -674,8 +683,15 @@
   }
 
   function cancelContext() {
-    if (editing) text = "";
-    replyTo = editing = null;
+    if (editing) editDone();
+    else replyTo = null;
+  }
+
+  /** Back to what was being written before the edit. */
+  function editDone() {
+    text = aside?.text ?? "";
+    replyTo = aside?.replyTo ?? null;
+    editing = aside = null;
   }
 
   async function act(fn: () => Promise<MessageView | null>) {
@@ -689,6 +705,7 @@
   }
 
   function startEdit(m: MessageView) {
+    if (!editing) aside = { text, replyTo };
     editing = m;
     replyTo = null;
     text = m.body;
@@ -699,8 +716,8 @@
   }
 
   function reply(m: MessageView) {
+    if (editing) editDone();
     replyTo = m;
-    editing = null;
     box?.focus();
   }
 

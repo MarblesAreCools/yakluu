@@ -97,6 +97,8 @@ class AppState {
     this.unread = Object.fromEntries(this.chats.map((c) => [c.key, (c.contact ?? c.group)!.unread]));
   }
 
+  private listening = false;
+
   async init() {
     try {
       const s = await api.getState();
@@ -106,7 +108,8 @@ class AppState {
       this.firstRun = s.first_run;
       if (s.first_run && !s.startup_error && !isWeb) this.modal = "how";
       if (!s.startup_error) {
-        await api.onUiEvent((ev) => this.onEvent(ev));
+        if (!this.listening) await api.onUiEvent((ev) => this.onEvent(ev));
+        this.listening = true;
         // A few contacts at most: load each chat's latest page for previews and order.
         await Promise.all([
           ...this.chats.map((c) => this.loadHistory(c.key)),
@@ -129,11 +132,12 @@ class AppState {
   }
 
   /** Loads a chat's newest page once, merging anything that arrived meanwhile.
-   *  `fresh` replaces what's loaded (after the phone was offline and missed updates). */
+   *  `fresh` replaces what was loaded (after the phone was offline and missed updates). */
   loadHistory(key: string, fresh = false): Promise<void> {
+    const old = new Set(fresh ? this.messages[key]?.map((m) => m.id) : []);
     this.history[key] ??= api.messages(key).then(
       (page) => {
-        const live = fresh ? [] : (this.messages[key] ?? []);
+        const live = (this.messages[key] ?? []).filter((m) => !old.has(m.id));
         const ids = new Set(page.map((m) => m.id));
         const older = page.length === PAGE;
         // Updates to messages before this page arrive when paging back, fresh.

@@ -1326,6 +1326,7 @@ mod tests {
                 "emojis",
                 "from",
                 "from_me",
+                "game",
                 "id",
                 "pinned",
                 "preview",
