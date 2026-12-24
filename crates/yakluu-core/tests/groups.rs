@@ -339,6 +339,7 @@ async fn being_in_a_group_together_isnt_being_contacts() {
     // B adds C, who had written to B: now it comes through.
     add(&store_c, b.key(), "Sofía");
     let c = start(secret, store_c).await;
+    hints.abort(); // It still says where C used to be.
     let more = introduce(&[&a, &b, &c]);
     c.send(&g, "back");
     until("they talk again", || b.texts(&g).len() == 2).await;
@@ -348,7 +349,6 @@ async fn being_in_a_group_together_isnt_being_contacts() {
     add(&b.store, c.key(), "Pablo");
     b.m.add_contact_runtime(c.key());
     until("it comes through", || b.texts(&c.key()) == ["just you"]).await;
-    hints.abort();
     more.abort();
 }
 
