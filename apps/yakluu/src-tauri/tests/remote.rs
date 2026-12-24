@@ -522,7 +522,8 @@ async fn phone_uses_custom_emoji() {
     assert_eq!(sent["emojis"], json!([{ "name": "cat", "hash": hash }]));
     let args = json!({ "id": sent["id"], "emoji": ":cat:", "on": true });
     let m = s.request("react", args).await.unwrap();
-    assert_eq!(m["reactions"], json!([{ "emoji": ":cat:", "mine": true }]));
+    let mine = json!([{ "emoji": ":cat:", "mine": true, "who": null }]);
+    assert_eq!(m["reactions"], mine);
     // Adding and deleting is for the computer.
     for cmd in ["emoji_add", "emoji_remove", "emoji_rename", "my_emojis"] {
         assert!(s.request(cmd, json!({ "name": "cat" })).await.is_err());

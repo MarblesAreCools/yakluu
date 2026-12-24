@@ -1259,6 +1259,7 @@ mod tests {
                 "contact",
                 "edited",
                 "emojis",
+                "from",
                 "from_me",
                 "id",
                 "pinned",
@@ -1266,7 +1267,8 @@ mod tests {
                 "reactions",
                 "reply_to",
                 "status",
-                "ts"
+                "ts",
+                "waiting_for"
             ]
         );
         assert_eq!(
@@ -1284,8 +1286,26 @@ mod tests {
         );
         assert_eq!(
             keys(serde_json::to_value(get_state_impl(&core)).unwrap()),
-            ["contacts", "first_run", "me", "startup_error", "warning"]
+            [
+                "contacts",
+                "first_run",
+                "groups",
+                "me",
+                "startup_error",
+                "warning"
+            ]
         );
+        let g = crate::groups::group_create_impl(&core, "Map team", &[c.key]).unwrap();
+        assert_eq!(
+            keys(serde_json::to_value(&g).unwrap()),
+            ["active", "id", "kept", "members", "mine", "name", "past", "unread"]
+        );
+        assert_eq!(
+            keys(serde_json::to_value(&g.members[0]).unwrap()),
+            ["avatar_b64", "code", "key", "me", "name", "owner", "state"]
+        );
+        let ev = serde_json::to_value(UiEventView::GroupGone { id: "a".into() }).unwrap();
+        assert_eq!(ev, serde_json::json!({"type": "group_gone", "id": "a"}));
         let ev = serde_json::to_value(UiEventView::MessageRemoved {
             contact: "a".into(),
             id: "b".into(),
