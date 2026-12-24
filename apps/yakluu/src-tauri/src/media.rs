@@ -195,7 +195,8 @@ impl Staging {
             return Err(unreadable());
         }
         if meta.len() > MAX_FILE {
-            return Err(too_big(&clean_file_name(&shown)));
+            let big = too_big(&clean_file_name(&shown));
+            return Err(format!("{big} The vault takes files up to 2 GB."));
         }
         self.room()?;
         let mime = sniff(&head_of(path).map_err(|_| unreadable())?);

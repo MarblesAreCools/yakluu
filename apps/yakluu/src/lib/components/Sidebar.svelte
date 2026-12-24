@@ -11,6 +11,7 @@
   import { errText } from "../api";
   import { mediaPreview } from "../media";
   import { isWeb } from "../transport";
+  import { vault } from "../vault.svelte";
 
   let notifyError = $state<string | null>(null);
   async function enableNotifications() {
@@ -40,6 +41,14 @@
 
 <aside class="side">
   <div class="brand"><div class="lock">🔒</div>YaKluu</div>
+  {#if !isWeb}
+    {@const fresh = app.vault ? 0 : vault.fresh.size}
+    <button class="vaultbtn" class:on={!!app.vault} aria-label={fresh ? `Vault, ${fresh} new` : "Vault"} aria-pressed={!!app.vault}
+      title="Files you share with your contacts" onclick={() => (app.vault = app.vault ? null : { contact: null })}>
+      <span aria-hidden="true">🗄️</span> Vault
+      {#if fresh}<span class="unread" in:scale={{ start: 0.4, duration: d(180) }}>{fresh > 99 ? "99+" : fresh}</span>{/if}
+    </button>
+  {/if}
   <div class="sect">
     <span>Direct messages</span>
     {#if !isWeb}
@@ -55,7 +64,7 @@
   <nav class="list">
     {#each app.sorted as c (c.key)}
       {@const unread = app.unread[c.key] ?? 0}
-      <button class="dm" class:on={app.selected === c.key} class:bold={unread > 0} onclick={() => app.select(c.key)}
+      <button class="dm" class:on={!app.vault && app.selected === c.key} class:bold={unread > 0} onclick={() => app.select(c.key)}
         animate:flip={{ duration: d(220) }} in:fly={{ x: -16, duration: d(200) }}>
         <Avatar name={c.name} src={c.avatar_b64} presence={c.state} />
         <div class="t">
@@ -98,6 +107,11 @@
   .sect { padding: 10px 12px 6px 16px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; display: flex; justify-content: space-between; align-items: center; }
   .plus { background: none; border: 0; color: var(--muted); font-size: 16px; border-radius: 6px; width: 24px; height: 24px; transition: background-color 120ms ease, color 120ms ease, transform 160ms ease; }
   .plus:hover { background: var(--panel2); color: var(--text); transform: scale(1.1); }
+  .vaultbtn { display: flex; align-items: center; gap: 10px; margin: 0 8px 4px; padding: 8px 10px; border: 0; border-radius: 8px; background: none;
+    text-align: left; font-weight: 600; transition: background-color 120ms ease; }
+  .vaultbtn:hover { background: rgba(255, 255, 255, 0.04); }
+  .vaultbtn.on { background: var(--panel2); }
+  .vaultbtn .unread { margin-left: auto; background: var(--accent2); }
   .list { flex: 1; overflow-y: auto; overflow-x: clip; min-height: 0; }
   .dm { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin: 2px 8px; border-radius: 8px; width: calc(100% - 16px);
     background: transparent; border: 0; text-align: left; transition: background-color 120ms ease; }

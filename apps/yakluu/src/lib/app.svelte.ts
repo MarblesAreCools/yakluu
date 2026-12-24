@@ -3,6 +3,7 @@ import { api, errText, PAGE, RETAIN } from "./api";
 import { calls } from "./calls.svelte";
 import { customEmojis } from "./customEmoji.svelte";
 import { isWeb } from "./transport";
+import { vault } from "./vault.svelte";
 import type { ContactView, DeviceView, Me, MessageView, RemoteState, UiEvent } from "./types";
 
 const TOAST_MS = 4000;
@@ -28,6 +29,8 @@ class AppState {
   /** Bumped when a message arrives in the open chat, so it can offer a "new message" jump. */
   arrivals = $state(0);
   firstRun = $state(false);
+  /** The vault page is open (instead of a chat), showing one person's files or everyone's. */
+  vault = $state<{ contact: string | null } | null>(null);
   /** Only one dialog is ever open; opening another replaces it. */
   modal = $state<Modal>(null);
   relayDismissed = $state<Record<string, boolean>>({});
@@ -67,7 +70,8 @@ class AppState {
       if (!s.startup_error) {
         await api.onUiEvent((ev) => this.onEvent(ev));
         // A few contacts at most: load each chat's latest page for previews and order.
-        await Promise.all(s.contacts.flatMap((c) => [this.loadHistory(c.key), calls.loadLines(c.key)]));
+        await Promise.all(s.contacts.flatMap((c) => [this.loadHistory(c.key), calls.loadLines(c.key), vault.loadLines(c.key)]));
+        vault.refresh();
         await calls.init();
         // Tapping a phone notification opens its chat.
         const linked = isWeb ? new URLSearchParams(location.search).get("chat") : null;
@@ -102,6 +106,7 @@ class AppState {
   }
 
   async select(key: string) {
+    this.vault = null;
     this.selected = key;
     this.unread[key] = 0;
     // Opening a chat reads it, on the phones too.
@@ -130,6 +135,7 @@ class AppState {
     await Promise.all(s.contacts.map((c) => this.loadHistory(c.key, true)));
     if (this.selected) this.loadPins(this.selected);
     customEmojis.refresh();
+    vault.refresh();
   }
 
   /** Phone: sending waits until the computer is reachable. */
@@ -233,6 +239,12 @@ class AppState {
         if (ev.picture) customEmojis.arrived(ev.picture);
         else customEmojis.refresh();
         break;
+      case "vault":
+        vault.refresh();
+        break;
+      case "vault_progress":
+        vault.moved(ev.id, ev.done, ev.total);
+        break;
       case "devices":
         if (this.devices !== null) this.loadDevices();
         break;
@@ -266,7 +278,7 @@ class AppState {
 
   setFocused(on: boolean) {
     this.focused = on;
-    if (on && this.selected) this.unread[this.selected] = 0;
+    if (on && this.selected && !this.vault) this.unread[this.selected] = 0;
   }
 
   showToast(text: string) {
@@ -293,6 +305,7 @@ class AppState {
     if (!this.contact(c.key)) this.contacts.push(c);
     this.messages[c.key] ??= [];
     calls.lines[c.key] ??= [];
+    vault.lines[c.key] ??= [];
     this.history[c.key] ??= Promise.resolve();
   }
 

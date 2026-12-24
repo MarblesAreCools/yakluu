@@ -139,11 +139,42 @@ export type UiEvent =
   | { type: "devices" }
   /** `picture`: only that one arrived; without it, a list changed. */
   | { type: "emojis"; picture?: string | null }
+  | { type: "vault" }
+  | { type: "vault_progress"; id: string; done: number; total: number }
   | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number }
   | { type: "call"; call: CallView }
   | { type: "call_line"; line: CallLineView }
   | { type: "call_ended"; contact: string; outcome: CallOutcome }
   | { type: "video_keyframe"; kind: VideoKind };
+
+/** A file in the vault. `mine`: I added it for `contact`; else they added it for me. */
+export interface VaultItem {
+  id: string;
+  contact: string;
+  folder: string;
+  name: string;
+  size: number;
+  /** When it was added here. */
+  ts: number;
+  note: string;
+  mine: boolean;
+  /** `waiting`: too big to come by itself, so it waits for a Download press. */
+  state: "local" | "waiting" | "fetching" | "done" | "failed";
+  delivered: boolean;
+  /** They took it off their list; my copy stays. */
+  gone: boolean;
+  /** Theirs, and new since the page was last looked at. */
+  fresh: boolean;
+}
+
+/** "Sofía added 3 files", for the chat. */
+export interface VaultLine {
+  id: string;
+  contact: string;
+  ts: number;
+  mine: boolean;
+  count: number;
+}
 
 export type VideoKind = "screen" | "camera";
 export type ScreenQuality = "1080p60" | "720p30";

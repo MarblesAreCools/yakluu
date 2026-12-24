@@ -129,6 +129,10 @@
       .map(({ name, hash }) => ({ name, hash }));
     return m;
   };
+  // The vault: everyone's items, newest first, and the lines in each chat.
+  let vault = structuredClone(cfg.vault || []);
+  const vaultLines = structuredClone(cfg.vault_lines || {});
+  let vaultSeen = 0;
   const TINY_GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==";
 
   const handlers = {
@@ -137,6 +141,32 @@
       window.__mock.opened.push(url);
       return null;
     },
+    vault_list: () => structuredClone(vault).map((i) => ({ ...i, fresh: !i.mine && i.ts > vaultSeen })),
+    vault_lines: ({ contact }) => {
+      if (cfg.no_vault) throw "YaKluu on your phone can't do that. Use your computer.";
+      return structuredClone(vaultLines[contact] || []);
+    },
+    vault_seen: ({ ts }) => {
+      vaultSeen = Math.max(vaultSeen, ts);
+      return null;
+    },
+    vault_add: ({ contact, paths, folder, note }) => {
+      const bad = paths.find((p) => p.endsWith(".huge"));
+      if (bad) throw `“${bad.split("/").pop()}” is bigger than 2 GB.`;
+      const ts = Date.now();
+      for (const p of paths)
+        vault.unshift({ id: hexId(), contact, folder, name: p.split("/").pop(), size: 2048, ts, note, mine: true, state: "local", delivered: false, gone: false });
+      (vaultLines[contact] ||= []).push({ id: vault[0].id, contact, ts, mine: true, count: paths.length });
+      emit("ui-event", { type: "vault" });
+      return { added: paths.length, skipped: 0 };
+    },
+    vault_remove: ({ ids }) => {
+      vault = vault.filter((i) => !ids.includes(i.id));
+      emit("ui-event", { type: "vault" });
+      return null;
+    },
+    vault_download: () => null,
+    vault_save: () => cfg.vault_save ?? true,
     my_emojis: () => structuredClone(myEmojis),
     custom_emojis: ({ contact }) => {
       if (cfg.no_custom_emoji) throw "YaKluu on your phone can't do that. Use your computer.";
@@ -526,6 +556,16 @@
     emojiArrives(hash, url) {
       emojiImages[hash] = url;
       emit("ui-event", { type: "emojis", picture: hash });
+    },
+    /** Vault items arrive from `contact` (with their line), or change. */
+    vaultArrives(contact, items) {
+      vault = [...items, ...vault];
+      (vaultLines[contact] ||= []).push({ id: items[0].id, contact, ts: items[0].ts, mine: false, count: items.length });
+      emit("ui-event", { type: "vault" });
+    },
+    vaultUpdate(id, patch) {
+      Object.assign(vault.find((i) => i.id === id), patch);
+      emit("ui-event", { type: "vault" });
     },
     /** Links opened in the browser. */
     opened: [],

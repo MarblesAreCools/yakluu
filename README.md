@@ -163,6 +163,27 @@ starts when you log in; you can turn that off in your system's login items.
   version of YaKluu with this; an older one shows `:name:`, and messages it got
   before updating stay that way.
 
+### The vault: sharing files for work
+
+- **🗄️ Vault** in the sidebar holds files you and your contacts send each other to keep:
+  maps, builds, scripts, art. Drop files or whole folders on the page (or press **Add
+  files**), pick who they're for, and add a folder name or a note if you like.
+- They land on the other computer by themselves, encrypted, with no link to send. Each
+  file says whether it's waiting, on its way or **Delivered**.
+- Adding a file with the same name to the same folder makes a new **version**; the older
+  ones stay one click away.
+- **⬇** saves a copy to Downloads and shows it there; a folder comes back with its
+  folders inside. Nothing is ever opened or replaced for you.
+- **There's no server in between**, so a file travels while both computers are on with
+  YaKluu open, and picks up where it left off if the connection drops. After that you
+  both have it.
+- Up to 2 GB per file and 1000 files per person. Files over 500 MB, or once someone's
+  files here pass 10 GB or your disk runs low, wait for you to press **Download**.
+- The vault keeps its own encrypted copy, so a 1 GB file takes 1 GB on each computer.
+  Removing yours never deletes a copy the other person already has.
+- It's on computers only, and both need a version of YaKluu with it. Only open files
+  from people you trust, as with any download.
+
 ### On your phone
 
 YaKluu also runs on your iPhone as a free Home Screen web app that connects to

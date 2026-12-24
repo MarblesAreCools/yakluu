@@ -2448,3 +2448,210 @@ test("emoji_settings_add_rename_delete", async ({ page }) => {
   await expect(group.getByRole("button", { name: ":fiesta:" })).toBeVisible();
   await expect(group.getByRole("button", { name: ":cat:" })).toHaveCount(0);
 });
+
+// ---- The vault ----
+
+const HOUR = 3600e3;
+let vaultN = 0;
+const item = (extra: Record<string, unknown> = {}) => ({
+  id: (++vaultN).toString(16).padStart(32, "c"), contact: SOFIA_KEY, folder: "", name: "notes.txt", size: 2048,
+  ts: Date.now() - vaultN * 1000, note: "", mine: false, state: "done", delivered: false, gone: false, ...extra,
+});
+
+async function withVault(page: Page, vault: unknown[], cfg: Record<string, unknown> = {}) {
+  await open(page, { first_run: false, contacts: [sofia(), { ...sofia("offline"), key: PABLO_KEY, name: "Pablo" }], vault, ...cfg });
+  await page.getByRole("button", { name: /^Vault/ }).click();
+  await expect(page.getByRole("heading", { name: "Vault" })).toBeVisible();
+}
+const drop = (page: Page, paths: string[]) =>
+  page.evaluate((paths) => (window as any).__mock.emit("tauri://drag-drop", { paths, position: { x: 5, y: 5 } }), paths);
+const entry = (page: Page, name: string) => page.getByRole("listitem", { name, exact: true });
+
+test("vault_empty_says_how_it_works", async ({ page }) => {
+  await withVault(page, []);
+  await expect(page.getByText("Drop files or folders here")).toBeVisible();
+  await expect(page.getByText(/both computers are on/)).toBeVisible();
+  await shot(page, "vault_empty");
+  // Picking a chat leaves the vault, and the chat isn't "being looked at" until then.
+  await expect.poll(async () => (await calls(page, "set_viewing")).at(-1).args.contact).toBe(null);
+  await page.getByRole("navigation").getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.getByPlaceholder(/Message Sofía/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Vault" })).toBeHidden();
+  await page.getByRole("button", { name: "Shared files" }).click();
+  await expect(page.getByRole("button", { name: "Sofía", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("vault_drop_asks_who_it_is_for", async ({ page }) => {
+  await withVault(page, [item({ folder: "Map/v2", name: "old.txt" })]);
+  await page.evaluate(() => (window as any).__mock.emit("tauri://drag-enter", { paths: ["/x"], position: { x: 5, y: 5 } }));
+  await expect(page.getByText("Drop to add to the vault")).toBeVisible();
+  await drop(page, ["/home/u/map.rbxl", "C:\\Users\\u\\Lobby"]);
+  await expect(page.getByText("Drop to add to the vault")).toBeHidden();
+  const dlg = page.getByRole("dialog", { name: "Add 2 items to the vault" });
+  await expect(dlg).toContainText("map.rbxl");
+  await expect(dlg.getByText("Lobby", { exact: true })).toBeVisible();
+  // Two people, no filter: nobody is picked for you.
+  const add = dlg.getByRole("button", { name: "Add", exact: true });
+  await expect(add).toBeDisabled();
+  await dlg.getByLabel("For").selectOption({ label: "Sofía" });
+  await dlg.getByLabel(/Folder/).fill("Map/v3");
+  await dlg.getByLabel(/Note/).fill("new spawn");
+  await shot(page, "vault_add");
+  await add.click();
+  await expect(dlg).toBeHidden();
+  expect((await calls(page, "vault_add"))[0].args).toEqual({
+    contact: SOFIA_KEY, paths: ["/home/u/map.rbxl", "C:\\Users\\u\\Lobby"], folder: "Map/v3", note: "new spawn",
+  });
+  await expect(page.getByRole("status")).toContainText("Added 2 files for Sofía");
+});
+
+test("vault_add_error_keeps_what_was_typed", async ({ page }) => {
+  await withVault(page, [], { pick: ["/home/u/world.huge"] });
+  await page.getByRole("button", { name: "Pablo", exact: true }).click();
+  await page.getByRole("button", { name: "Add files" }).first().click();
+  const dlg = page.getByRole("dialog", { name: "Add world.huge to the vault" });
+  await expect(dlg.getByLabel("For")).toHaveValue(PABLO_KEY);
+  await dlg.getByLabel(/Note/).fill("careful");
+  await dlg.getByLabel(/Note/).press("Enter");
+  await expect(dlg.getByRole("alert")).toHaveText("“world.huge” is bigger than 2 GB.");
+  await expect(dlg.getByLabel(/Note/)).toHaveValue("careful");
+  await page.keyboard.press("Escape");
+  await expect(dlg).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Vault" })).toBeVisible();
+});
+
+test("vault_shows_versions_as_one_file", async ({ page }) => {
+  const now = Date.now();
+  const [v3, v2, v1] = [1, 2, 3].map((h) => item({ name: "map.rbxl", ts: now - h * HOUR, note: `v${4 - h}` }));
+  // The same name from me, or for someone else, is another file.
+  await withVault(page, [v3, v2, v1, item({ name: "map.rbxl", mine: true, state: "local", ts: now - 5 * HOUR }), item({ name: "map.rbxl", contact: PABLO_KEY, ts: now - 6 * HOUR })]);
+  await expect(entry(page, "map.rbxl")).toHaveCount(3);
+  const first = entry(page, "map.rbxl").first();
+  await expect(first).toContainText("v3");
+  await expect(first).not.toContainText("v1");
+  await first.getByRole("button", { name: "2 older versions" }).click();
+  const older = first.getByRole("list", { name: "Older versions of map.rbxl" });
+  await expect(older.getByRole("listitem")).toHaveCount(2);
+  await shot(page, "vault_versions");
+  await older.getByRole("button", { name: "Save to Downloads" }).last().click();
+  expect((await calls(page, "vault_save"))[0].args).toEqual({ ids: [v1.id], base: null, pick: false });
+});
+
+test("vault_folders_open_save_and_go_as_one", async ({ page }) => {
+  const files = [
+    item({ folder: "Lobby", name: "a.txt" }), item({ folder: "Lobby/scripts", name: "main.luau" }),
+    item({ folder: "Lobby/scripts", name: "main.luau", ts: 5 }), item({ folder: "Lobby", name: "big.zip", state: "waiting" }),
+  ];
+  await withVault(page, files);
+  const folder = entry(page, "Lobby");
+  await expect(folder).toContainText("3 files");
+  await expect(page.getByText("main.luau")).toHaveCount(0);
+  await folder.getByRole("button", { name: /^Lobby/ }).click();
+  await expect(entry(page, "main.luau")).toContainText("scripts");
+  await shot(page, "vault_folder");
+  // Only the newest of each, and only what's here.
+  await folder.getByRole("button", { name: "Save folder to Downloads" }).click();
+  expect((await calls(page, "vault_save"))[0].args).toEqual({ ids: [files[0].id, files[1].id], base: "Lobby", pick: false });
+  await folder.getByRole("button", { name: "Remove folder" }).click();
+  const dlg = page.getByRole("dialog", { name: "Remove Lobby?" });
+  await expect(dlg).toContainText("only your copies");
+  await dlg.getByRole("button", { name: "Remove", exact: true }).click();
+  expect((await calls(page, "vault_remove"))[0].args.ids.sort()).toEqual(files.map((f) => f.id).sort());
+  await expect(folder).toHaveCount(0);
+});
+
+test("vault_filter_and_search", async ({ page }) => {
+  await withVault(page, [
+    item({ name: "Árbol.png" }), item({ name: "main.luau", folder: "Lobby/scripts" }), item({ name: "sky.png", contact: PABLO_KEY, note: "for the lobby" }),
+  ]);
+  const people = page.getByRole("group", { name: "Show files with" });
+  await people.getByRole("button", { name: "Pablo" }).click();
+  await expect(entry(page, "sky.png")).toBeVisible();
+  await expect(entry(page, "Árbol.png")).toHaveCount(0);
+  await people.getByRole("button", { name: "Everyone" }).click();
+  const search = page.getByRole("searchbox", { name: "Search the vault" });
+  // Names, folders and notes; accents don't matter. Folders open up while searching.
+  await search.fill("lobby");
+  await expect(entry(page, "main.luau")).toBeVisible();
+  await expect(entry(page, "sky.png")).toBeVisible();
+  await search.fill("arbol");
+  await expect(page.locator(".vault .entry")).toHaveCount(1);
+  await search.fill("nope");
+  await expect(page.getByText("Nothing matches “nope”.")).toBeVisible();
+});
+
+test("vault_says_where_each_file_is", async ({ page }) => {
+  const mine = item({ name: "mine.zip", mine: true, state: "local" });
+  const big = item({ name: "big.zip", state: "waiting", size: 1.5 * 2 ** 30 });
+  await withVault(page, [
+    mine, item({ name: "sent.zip", mine: true, state: "local", delivered: true }), big,
+    item({ name: "for-pablo.zip", mine: true, state: "local", contact: PABLO_KEY }), item({ name: "lost.zip", state: "failed" }),
+    item({ name: "coming.zip", state: "fetching", contact: PABLO_KEY }), item({ name: "kept.zip", gone: true }),
+  ]);
+  await expect(entry(page, "mine.zip")).toContainText("Not on Sofía's computer yet");
+  await expect(entry(page, "for-pablo.zip")).toContainText("Waiting for Pablo's computer");
+  await expect(entry(page, "coming.zip")).toContainText("Waiting for Pablo's computer");
+  await expect(entry(page, "sent.zip")).toContainText("Delivered");
+  await expect(entry(page, "kept.zip")).toContainText("Removed by Sofía");
+  await expect(entry(page, "lost.zip").getByRole("button", { name: "Try again" })).toBeVisible();
+  await expect(entry(page, "coming.zip").getByRole("button", { name: /Save/ })).toHaveCount(0);
+  await expect(entry(page, "big.zip")).toContainText("1.5 GB");
+  await shot(page, "vault_states");
+  await entry(page, "big.zip").getByRole("button", { name: "Download" }).click();
+  expect((await calls(page, "vault_download"))[0].args).toEqual({ id: big.id });
+  const progress = (id: string, done: number) =>
+    page.evaluate(([id, done]) => (window as any).__mock.emit("ui-event", { type: "vault_progress", id, done, total: 100 }), [id, done] as const);
+  await progress(mine.id, 40);
+  await expect(entry(page, "mine.zip")).toContainText("Sending 40%");
+  await progress(big.id, 7);
+  await expect(entry(page, "big.zip")).toContainText("Receiving 7%");
+  await page.evaluate((id) => (window as any).__mock.vaultUpdate(id, { delivered: true }), mine.id);
+  await expect(entry(page, "mine.zip")).toContainText("Delivered");
+  await expect(entry(page, "mine.zip")).not.toContainText("40%");
+});
+
+test("vault_removing_mine_says_what_they_keep", async ({ page }) => {
+  await withVault(page, [item({ name: "mine.zip", mine: true, state: "local", delivered: true }), item({ name: "theirs.zip" })]);
+  await entry(page, "mine.zip").getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Sofía keeps any copy that already arrived");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await entry(page, "theirs.zip").getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("dialog")).toContainText("only your copy");
+  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(entry(page, "theirs.zip")).toHaveCount(0);
+  await expect(entry(page, "mine.zip")).toHaveCount(1);
+});
+
+test("vault_new_files_dot_and_chat_line", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()] });
+  await page.getByRole("button", { name: /Sofía/ }).click();
+  const btn = page.getByRole("button", { name: /^Vault/ });
+  await expect(btn).toHaveAccessibleName("Vault");
+  const two = [item({ ts: Date.now() }), item({ name: "b.txt", ts: Date.now() })];
+  await page.evaluate(([k, two]) => (window as any).__mock.vaultArrives(k, two), [SOFIA_KEY, two] as const);
+  await expect(btn).toHaveAccessibleName("Vault, 2 new");
+  await expect(page.locator(".callline")).toContainText("Sofía added 2 files to the vault");
+  await shot(page, "vault_chat_line");
+  await page.locator(".callline").getByRole("button", { name: "Open the vault" }).click();
+  // Opened from a chat: just that person's. The dot stays while you look, then it's old.
+  await expect(page.getByRole("button", { name: "Sofía", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(entry(page, "b.txt").getByText("New")).toBeVisible();
+  await expect(btn).toHaveAccessibleName("Vault");
+  await btn.click();
+  await expect(page.getByPlaceholder(/Message Sofía/)).toBeVisible();
+  await btn.click();
+  await expect(entry(page, "b.txt")).toBeVisible();
+  await expect(page.getByText("New", { exact: true })).toHaveCount(0);
+});
+
+test("vault_stays_quick_with_many_files", async ({ page }) => {
+  await withVault(page, Array.from({ length: 1000 }, (_, i) => item({ name: `f${i}.txt` })));
+  await expect(entry(page, "f0.txt")).toBeVisible();
+  // A thousand files finishing one by one don't load the list a thousand times.
+  const before = (await calls(page, "vault_list")).length;
+  await page.evaluate(() => {
+    for (let i = 0; i < 1000; i++) (window as any).__mock.emit("ui-event", { type: "vault" });
+  });
+  await page.waitForTimeout(600);
+  expect((await calls(page, "vault_list")).length - before).toBeLessThan(6);
+});

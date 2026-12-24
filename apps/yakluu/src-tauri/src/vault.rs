@@ -1,6 +1,7 @@
 //! The vault on this computer: adding files and folders for someone, listing
 //! what's there, and saving copies. The rules and the syncing are in the core.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -94,10 +95,11 @@ pub fn vault_list_impl(core: &AppCore) -> Result<Vec<VaultItemView>, String> {
         .collect())
 }
 
-/// The page was looked at: nothing on it is new any more.
-pub fn vault_seen_impl(core: &AppCore) -> Result<(), String> {
+/// The page showed everything up to `ts`: none of that is new any more.
+pub fn vault_seen_impl(core: &AppCore, ts: i64) -> Result<(), String> {
+    let ts = ts.max(seen_at(core)?);
     let store = &core.running()?.store;
-    store.set_setting(SEEN, &now_ms().to_string()).map_err(err)
+    store.set_setting(SEEN, &ts.to_string()).map_err(err)
 }
 
 /// What was added in the chat with `contact`, oldest first. Files that came in
@@ -307,14 +309,20 @@ pub fn vault_add_impl(
     })
 }
 
-pub fn vault_remove_impl(core: &AppCore, id: &str) -> Result<(), String> {
+pub fn vault_remove_impl(core: &AppCore, ids: &[String]) -> Result<(), String> {
     let r = core.running()?;
-    let id = id_from_hex(id)?;
-    let Some(row) = r.store.vault_row(&id).map_err(err)? else {
-        return Ok(()); // Already gone.
-    };
-    r.store.vault_remove(&id).map_err(err)?;
-    r.messenger.vault_changed(&row.contact);
+    let mut contacts = HashSet::new();
+    for id in ids {
+        let id = id_from_hex(id)?;
+        // One that's already gone is fine.
+        if let Some(row) = r.store.vault_row(&id).map_err(err)? {
+            r.store.vault_remove(&id).map_err(err)?;
+            contacts.insert(row.contact);
+        }
+    }
+    for c in &contacts {
+        r.messenger.vault_changed(c);
+    }
     core.publish(UiEventView::Vault);
     Ok(())
 }
@@ -426,8 +434,8 @@ pub fn vault_lines(core: State<'_, AppCore>, contact: String) -> Result<Vec<Vaul
 }
 
 #[tauri::command]
-pub fn vault_seen(core: State<'_, AppCore>) -> Result<(), String> {
-    vault_seen_impl(&core)
+pub fn vault_seen(core: State<'_, AppCore>, ts: i64) -> Result<(), String> {
+    vault_seen_impl(&core, ts)
 }
 
 #[tauri::command]
@@ -445,8 +453,8 @@ pub async fn vault_add(
 }
 
 #[tauri::command]
-pub async fn vault_remove(app: AppHandle, id: String) -> Result<(), String> {
-    blocking(app, move |core| vault_remove_impl(core, &id)).await
+pub async fn vault_remove(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+    blocking(app, move |core| vault_remove_impl(core, &ids)).await
 }
 
 #[tauri::command]
@@ -649,11 +657,11 @@ mod tests {
         let mut events = core.subscribe();
         let bytes = id_from_hex(&id).unwrap();
         assert_eq!(core.running().unwrap().vault.len(&bytes), Some(1));
-        vault_remove_impl(&core, &id).unwrap();
+        vault_remove_impl(&core, std::slice::from_ref(&id)).unwrap();
         assert_eq!(core.running().unwrap().vault.len(&bytes), None);
         assert_eq!(events.try_recv().unwrap(), UiEventView::Vault);
         assert!(listed(&core).is_empty());
-        vault_remove_impl(&core, &id).unwrap();
+        vault_remove_impl(&core, std::slice::from_ref(&id)).unwrap();
         assert!(save_to(&core, &[id], None, dir.path()).is_err());
     }
 
@@ -696,7 +704,11 @@ mod tests {
                 .count()
         };
         assert_eq!(fresh(), 3, "mine is never new");
-        vault_seen_impl(&core).unwrap();
+        // One that came in while the page was drawing stays new.
+        vault_seen_impl(&core, 1000).unwrap();
+        assert_eq!(fresh(), 1);
+        vault_seen_impl(&core, 2000).unwrap();
+        vault_seen_impl(&core, 1).unwrap();
         assert_eq!(fresh(), 0);
     }
 

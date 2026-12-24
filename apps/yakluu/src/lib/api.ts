@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, GifKind, GifPage, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VideoKind, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, GifKind, GifPage, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -38,6 +38,17 @@ export const api = {
   emojiAdd: (paths: string[]) => invoke<EmojiRef[]>("emoji_add", { paths }),
   emojiRename: (name: string, to: string) => invoke<null>("emoji_rename", { name, to }),
   emojiRemove: (name: string) => invoke<null>("emoji_remove", { name }),
+  // The vault (desktop only, except the lines).
+  vaultList: () => invoke<VaultItem[]>("vault_list"),
+  vaultLines: (contact: string) => invoke<VaultLine[]>("vault_lines", { contact }),
+  /** Everything added up to `ts` has been looked at. */
+  vaultSeen: (ts: number) => invoke<null>("vault_seen", { ts }),
+  vaultAdd: (contact: string, paths: string[], folder: string, note: string) =>
+    invoke<{ added: number; skipped: number }>("vault_add", { contact, paths, folder, note }),
+  vaultRemove: (ids: string[]) => invoke<null>("vault_remove", { ids }),
+  vaultDownload: (id: string) => invoke<null>("vault_download", { id }),
+  /** Saves to Downloads (or, with `pick`, asks where). `base`: the folder these make up. False if cancelled. */
+  vaultSave: (ids: string[], base: string | null, pick: boolean) => invoke<boolean>("vault_save", { ids, base, pick }),
   // Attachments.
   attachPaths: (paths: string[]) => invoke<Staged[]>("attach_paths", { paths }),
   uploadBegin: (name: string, size: number) => invoke<string>("upload_begin", { name, size }),

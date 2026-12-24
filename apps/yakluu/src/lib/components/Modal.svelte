@@ -9,7 +9,7 @@
   const id = `dlg-${Math.random().toString(36).slice(2)}`;
   let box: HTMLDivElement | undefined = $state();
 
-  const FOCUSABLE = 'input:not([hidden]):not([disabled]), textarea, button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+  const FOCUSABLE = 'input:not([hidden]):not([disabled]), textarea, select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
   const focusables = () =>
     [...(box?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter((el) => el.offsetParent !== null);
 

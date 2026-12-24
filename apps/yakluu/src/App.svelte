@@ -13,11 +13,12 @@
   import Settings from "./lib/components/Settings.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import StartupError from "./lib/components/StartupError.svelte";
+  import Vault from "./lib/components/Vault.svelte";
 
   // Tell the app which chat is on screen, so only that chat's notifications are skipped.
   $effect(() => {
     // Only while the window is focused: an open chat in a background window isn't "read".
-    const on = app.modal || !app.focused ? null : app.selected;
+    const on = app.modal || app.vault || !app.focused ? null : app.selected;
     // Phone: the computer forgets this when the link drops, so say it again once back.
     if (app.remote && app.remote.state !== "online") return;
     api.setViewing(on).catch(() => {});
@@ -53,7 +54,9 @@
     {/if}
     <div class="shell" class:chatting={!!app.current}>
       <Sidebar />
-      {#if app.current}
+      {#if app.vault}
+        <div class="pane" in:fade={{ duration: d(160) }}><Vault /></div>
+      {:else if app.current}
         {#key app.current.key}
           <div class="pane" in:fade={{ duration: d(160) }}><Chat contact={app.current} /></div>
         {/key}

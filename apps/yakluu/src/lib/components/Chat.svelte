@@ -8,8 +8,9 @@
   import { d, motion } from "../motion.svelte";
   import { addPoster, mediaPreview, saveFile, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
   import { isWeb } from "../transport";
+  import { vault, vaultLineText } from "../vault.svelte";
   import { pieces } from "../links";
-  import type { AttachmentView, CallLineView, ContactView, LinkPreviewView, MessageView, Staged } from "../types";
+  import type { AttachmentView, CallLineView, ContactView, LinkPreviewView, MessageView, Staged, VaultLine } from "../types";
   import AttachChips, { type Chip } from "./AttachChips.svelte";
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
@@ -147,15 +148,17 @@
   let atBottom = true;
 
   const msgs = $derived(app.messages[contact.key] ?? []);
-  // Call lines sit among the messages by time. With older messages not loaded yet,
+  // Call and vault lines sit among the messages by time. With older messages not loaded yet,
   // only lines from the loaded stretch show, so they don't pile up at the top.
-  type Row = { m: MessageView; line?: undefined; ts: number; key: string } | { line: CallLineView; m?: undefined; ts: number; key: string };
+  type Row = { ts: number; key: string; m?: MessageView; line?: CallLineView; added?: VaultLine };
   const rows = $derived.by<Row[]>(() => {
     const from = app.hasOlder[contact.key] && msgs.length ? msgs[0].ts : -Infinity;
     const lines = (calls.lines[contact.key] ?? []).filter((l) => l.ts >= from);
+    const added = (vault.lines[contact.key] ?? []).filter((l) => l.ts >= from);
     const out: Row[] = msgs.map((m) => ({ m, ts: m.ts, key: m.id }));
     for (const line of lines) out.push({ line, ts: line.ts, key: `call-${line.id}` });
-    return lines.length ? out.sort((a, b) => a.ts - b.ts) : out;
+    for (const l of added) out.push({ added: l, ts: l.ts, key: `vault-${l.id}` });
+    return lines.length || added.length ? out.sort((a, b) => a.ts - b.ts) : out;
   });
   const lineTime = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   const call = $derived(calls.with(contact.key));
@@ -614,6 +617,8 @@
       📌{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
     </button>
     {#if !isWeb}
+      <button class="callbtn" aria-label="Shared files" title="Files in the vault"
+        onclick={() => (app.vault = { contact: contact.key })}>🗄️</button>
       <button class="callbtn" aria-label="Call" title={cantCall ?? `Call ${contact.name}`} disabled={!!cantCall}
         onclick={startCall}>📞</button>
     {/if}
@@ -665,7 +670,12 @@
         {/if}
         {#if row.line}
           <div class="callline" role="listitem">{callLineText(row.line, contact.name, lineTime(row.ts))}</div>
-        {:else}
+        {:else if row.added}
+          <div class="callline" role="listitem">
+            {vaultLineText(row.added, contact.name)}
+            {#if !isWeb}<button class="openvault" onclick={() => (app.vault = { contact: contact.key })}>Open the vault</button>{/if}
+          </div>
+        {:else if row.m}
         {@const m = row.m}
         <Message
           {m}
@@ -791,6 +801,8 @@
   .msgs { flex: 1; overflow-y: auto; overflow-x: clip; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
   .callline { align-self: center; color: var(--muted); font-size: 12px; background: var(--panel2); border: 1px solid var(--line);
     border-radius: 999px; padding: 3px 12px; flex: none; }
+  .openvault { background: none; border: 0; padding: 0 0 0 6px; color: var(--accent); font-size: 12px; }
+  .openvault:hover { text-decoration: underline; }
   .callbtn { background: none; border: 1px solid transparent; border-radius: 8px; padding: 5px 9px; font-size: 15px; color: var(--text);
     transition: background-color 120ms ease; }
   .callbtn:hover:not(:disabled) { background: var(--panel2); border-color: var(--line); }

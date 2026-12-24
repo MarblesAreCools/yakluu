@@ -512,3 +512,17 @@ test("phone_with_an_older_computer_has_no_custom_emoji", async ({ page }) => {
   await expect(picker.getByRole("button", { name: "Custom emoji" })).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+test("phone_shows_vault_lines_but_no_vault", async ({ page }) => {
+  const line = { id: "l1", contact: SOFIA_KEY, ts: Date.now(), mine: false, count: 1 };
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 3) }, vault_lines: { [SOFIA_KEY]: [line] } } });
+  await expect(page.locator(".callline")).toHaveText("Sofía added a file to the vault");
+  await expect(page.getByRole("button", { name: /vault/i })).toHaveCount(0);
+  expect(await phoneCalls(page, "vault_list")).toHaveLength(0);
+});
+
+test("phone_with_an_older_computer_has_no_vault_lines", async ({ page }) => {
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: history(SOFIA_KEY, 3) }, no_vault: true } });
+  await expect(page.locator(".msg").first()).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
