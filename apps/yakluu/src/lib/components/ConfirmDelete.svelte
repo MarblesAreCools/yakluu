@@ -1,11 +1,11 @@
 <script lang="ts">
   import Modal from "./Modal.svelte";
 
-  let { body, onconfirm, oncancel }: { body: string; onconfirm: () => void; oncancel: () => void } = $props();
+  let { body, group = false, onconfirm, oncancel }: { body: string; group?: boolean; onconfirm: () => void; oncancel: () => void } = $props();
 </script>
 
 <Modal title="Delete this message?" onclose={oncancel} width={420}>
-  <p class="hint">It's removed for both of you. This can't be undone.</p>
+  <p class="hint">It's removed for {group ? "everyone in the group" : "both of you"}. This can't be undone.</p>
   <blockquote>{body}</blockquote>
   <div class="actions">
     <button class="btn ghost" onclick={oncancel}>Cancel</button>

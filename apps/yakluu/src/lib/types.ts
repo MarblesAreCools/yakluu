@@ -18,9 +18,45 @@ export interface ContactView {
   unread: number;
 }
 
+/** Someone in a group. */
+export interface PersonView {
+  key: string;
+  name: string;
+  avatar_b64: string | null;
+  state: ConnState;
+  me: boolean;
+  owner: boolean;
+  /** For adding them as a contact, unless they are one. */
+  code: string | null;
+}
+
+export interface GroupView {
+  id: string;
+  name: string;
+  members: PersonView[];
+  /** People who left, for the names on their messages. */
+  past: PersonView[];
+  /** I made it, so I decide who's in. */
+  mine: boolean;
+  /** False once I left or was taken out. */
+  active: boolean;
+  kept: number;
+  unread: number;
+}
+
+/** A chat in the list: with a contact, or a group. */
+export interface ChatItem {
+  key: string;
+  name: string;
+  contact?: ContactView;
+  group?: GroupView;
+}
+
 export interface Reaction {
   emoji: string;
   mine: boolean;
+  /** In a group, whose it is, if not mine. */
+  who?: string | null;
 }
 
 export type AttKind = "image" | "video" | "file";
@@ -66,6 +102,10 @@ export interface MessageView {
   preview?: LinkPreviewView | null;
   /** The pictures behind the `:name:`s in the text and the reactions. */
   emojis?: EmojiRef[];
+  /** In a group, who wrote it, if not me. */
+  from?: string | null;
+  /** In a group, who hasn't got this message of mine yet. */
+  waiting_for?: string[];
 }
 
 /** A custom emoji: its name, and its picture's hash. */
@@ -124,6 +164,8 @@ export interface SavedGif {
 export interface InitialState {
   me: Me | null;
   contacts: ContactView[];
+  /** Missing from a computer app older than groups. */
+  groups?: GroupView[];
   first_run: boolean;
   warning: string | null;
   startup_error: string | null;
@@ -134,6 +176,8 @@ export type UiEvent =
   | { type: "arrived"; contact: string; id: string }
   | { type: "message_removed"; contact: string; id: string }
   | { type: "contact"; contact: ContactView }
+  | { type: "group"; group: GroupView }
+  | { type: "group_gone"; id: string }
   | { type: "connection"; contact: string; state: ConnState }
   | { type: "unread"; contact: string; count: number }
   | { type: "devices" }

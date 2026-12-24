@@ -6,6 +6,7 @@
   const state = {
     me,
     contacts: cfg.contacts || [],
+    groups: cfg.groups || [],
     first_run: cfg.first_run ?? true,
     warning: cfg.warning ?? null,
     startup_error: cfg.startup_error ?? null,
@@ -22,6 +23,16 @@
   let viewing = null;
   const unread = {};
   for (const c of state.contacts) unread[c.key] = c.unread ?? 0;
+  for (const g of state.groups) unread[g.id] = g.unread ?? 0;
+  const group = (id) => state.groups.find((g) => g.id === id);
+  const asPerson = (key) => {
+    const c = state.contacts.find((x) => x.key === key);
+    return { key, name: c.name, avatar_b64: c.avatar_b64, state: c.state, me: false, owner: false, code: null };
+  };
+  const groupChanged = (g) => {
+    emit("ui-event", { type: "group", group: structuredClone(g) });
+    return structuredClone(g);
+  };
   const setUnread = (contact, count) => {
     unread[contact] = count;
     emit("ui-event", { type: "unread", contact, count });
@@ -445,6 +456,30 @@
     },
     "plugin:event|unlisten": () => null,
     get_state: () => structuredClone({ ...state, contacts: state.contacts.map((c) => ({ ...c, unread: unread[c.key] ?? 0 })) }),
+    group_create: ({ name, members }) => {
+      if (!name.trim()) throw "Give the group a name of up to 50 characters.";
+      const mine = { key: "11".repeat(32), name: me.name, avatar_b64: null, state: "offline", me: true, owner: true, code: null };
+      const g = { id: "ee".repeat(32), name: name.trim(), members: [mine, ...members.map(asPerson)], past: [], mine: true, active: true, kept: 0, unread: 0 };
+      state.groups.push(g);
+      return groupChanged(g);
+    },
+    group_rename: ({ id, name }) => groupChanged(Object.assign(group(id), { name })),
+    group_add: ({ id, members }) => {
+      group(id).members.push(...members.map(asPerson));
+      return groupChanged(group(id));
+    },
+    group_remove: ({ id, member }) => {
+      const g = group(id);
+      g.past.push(g.members.find((m) => m.key === member));
+      g.members = g.members.filter((m) => m.key !== member);
+      return groupChanged(g);
+    },
+    group_leave: ({ id }) => groupChanged(Object.assign(group(id), { active: false })),
+    group_hide: ({ id }) => {
+      state.groups = state.groups.filter((g) => g.id !== id);
+      emit("ui-event", { type: "group_gone", id });
+      return null;
+    },
     get_autostart: () => autostart,
     set_autostart: ({ on }) => {
       autostart = on;

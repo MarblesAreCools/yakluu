@@ -526,3 +526,29 @@ test("phone_with_an_older_computer_has_no_vault_lines", async ({ page }) => {
   await expect(page.locator(".msg").first()).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
+
+test("phone_groups", async ({ page }) => {
+  const GROUP = "dd".repeat(32);
+  const person = (key: string, name: string, more = {}) => ({ key, name, avatar_b64: null, state: "direct", me: false, owner: false, code: null, ...more });
+  const group = {
+    id: GROUP, name: "Map team", past: [], mine: true, active: true, kept: 1, unread: 0,
+    members: [person("11".repeat(32), "Marco", { me: true, owner: true }), person(SOFIA_KEY, "Sofía"), person(PABLO_KEY, "Pablo")],
+  };
+  const msg = { ...history(GROUP, 1)[0], from_me: false, from: SOFIA_KEY, body: "hola" };
+  await open(page, { cfg: { contacts: two.contacts, groups: [group], messages: { [GROUP]: [msg] } } });
+  await expect(page.getByRole("button", { name: "New group" })).toHaveCount(0);
+  await page.getByRole("navigation").getByRole("button", { name: /Map team/ }).tap();
+  await expect(page.locator(".author")).toHaveText("Sofía");
+  await page.getByPlaceholder("Message Map team…").fill("hey");
+  await page.getByRole("button", { name: "Send" }).tap();
+  await expect(page.getByRole("listitem").filter({ hasText: "hey" })).toBeVisible();
+  await page.getByRole("button", { name: "People in the group" }).tap();
+  const dlg = page.getByRole("dialog", { name: "Map team" });
+  await expect(dlg.getByRole("listitem")).toHaveCount(3);
+  // Seen from the phone, changed on the computer.
+  await expect(dlg.getByRole("button", { name: /Rename|Remove|Leave|Add/ })).toHaveCount(0);
+  await page.waitForTimeout(400);
+  const b = (await dlg.boundingBox())!;
+  expect(b.x + b.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  await page.screenshot({ path: "test-results/phone-group.png" });
+});

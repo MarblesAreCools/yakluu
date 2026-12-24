@@ -4,7 +4,7 @@
   import { app } from "../app.svelte";
   import { calls } from "../calls.svelte";
   import { d } from "../motion.svelte";
-  import type { ContactView } from "../types";
+  import type { ChatItem } from "../types";
   import Avatar from "./Avatar.svelte";
   import EmojiText from "./EmojiText.svelte";
   import Badge from "./Badge.svelte";
@@ -31,11 +31,12 @@
   };
 
   /** The last message as a one-line preview, or the connection state. */
-  function preview(c: ContactView): string {
+  function preview(c: ChatItem): string {
     const m = app.messages[c.key]?.at(-1);
-    if (!m) return IDLE[c.state];
+    if (!m) return c.contact ? IDLE[c.contact.state] : `${c.group!.members.length} people`;
     const text = mediaPreview(m) ?? m.body.replace(/\s+/g, " ");
-    return m.from_me ? `You: ${text}` : text;
+    if (m.from_me) return `You: ${text}`;
+    return c.group ? `${app.personIn(c.group, m.from).name}: ${text}` : text;
   }
 </script>
 
@@ -50,8 +51,11 @@
     </button>
   {/if}
   <div class="sect">
-    <span>Direct messages</span>
+    <span>Chats</span>
     {#if !isWeb}
+      {#if app.contacts.length}
+        <button class="plus" aria-label="New group" title="New group" onclick={() => (app.modal = "group")}>👥</button>
+      {/if}
       <button class="plus" aria-label="Add contact" title="Add contact" onclick={() => (app.modal = "add")}>＋</button>
     {/if}
   </div>
@@ -66,12 +70,12 @@
       {@const unread = app.unread[c.key] ?? 0}
       <button class="dm" class:on={!app.vault && app.selected === c.key} class:bold={unread > 0} onclick={() => app.select(c.key)}
         animate:flip={{ duration: d(220) }} in:fly={{ x: -16, duration: d(200) }}>
-        <Avatar name={c.name} src={c.avatar_b64} presence={c.state} />
+        <Avatar name={c.name} src={c.contact?.avatar_b64 ?? null} presence={c.contact?.state ?? null} group={!!c.group} />
         <div class="t">
           <div class="row">
             <span class="n">{c.name}</span>
             {#if calls.with(c.key)}<span class="incall" role="img" aria-label="In a call" title="In a call">📞</span>{/if}
-            <Badge state={c.state} />
+            {#if c.contact}<Badge state={c.contact.state} />{/if}
           </div>
           <div class="row">
             <span class="sub"><EmojiText text={preview(c)} emojis={app.messages[c.key]?.at(-1)?.emojis} /></span>
@@ -82,7 +86,7 @@
         </div>
       </button>
     {:else}
-      <p class="none">No contacts yet.</p>
+      <p class="none">No chats yet.</p>
     {/each}
   </nav>
   <div class="me">
@@ -105,6 +109,7 @@
   .brand { padding: 16px; font-weight: 700; letter-spacing: 0.3px; display: flex; align-items: center; gap: 8px; }
   .lock { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, var(--accent), #b28cff); display: grid; place-items: center; font-size: 12px; }
   .sect { padding: 10px 12px 6px 16px; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; display: flex; justify-content: space-between; align-items: center; }
+  .sect span { flex: 1; }
   .plus { background: none; border: 0; color: var(--muted); font-size: 16px; border-radius: 6px; width: 24px; height: 24px; transition: background-color 120ms ease, color 120ms ease, transform 160ms ease; }
   .plus:hover { background: var(--panel2); color: var(--text); transform: scale(1.1); }
   .vaultbtn { display: flex; align-items: center; gap: 10px; margin: 0 8px 4px; padding: 8px 10px; border: 0; border-radius: 8px; background: none;

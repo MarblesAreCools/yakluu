@@ -4,7 +4,8 @@
   import type { ContactView } from "../types";
   import Modal from "./Modal.svelte";
 
-  let code = $state("");
+  let code = $state(app.addCode);
+  app.addCode = "";
   let nickname = $state("");
   let error = $state<string | null>(null);
   let busy = $state(false);

@@ -1345,7 +1345,10 @@ mod tests {
             ]
         );
         assert_eq!(av["state"], "fetching");
-        let ev = serde_json::to_value(UiEventView::Message { message: m }).unwrap();
+        let ev = serde_json::to_value(UiEventView::Message {
+            message: Box::new(m),
+        })
+        .unwrap();
         assert_eq!(ev["type"], "message");
         assert_eq!(ev["message"]["status"], "waiting");
     }

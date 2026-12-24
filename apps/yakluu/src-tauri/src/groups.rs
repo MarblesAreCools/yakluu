@@ -155,7 +155,7 @@ pub fn group_remove_impl(core: &AppCore, id: &str, member: &str) -> Result<Group
     for id in done {
         if let Some(m) = r.store.message(&id).map_err(err)? {
             core.publish(UiEventView::Message {
-                message: r.message_view(&m),
+                message: Box::new(r.message_view(&m)),
             });
         }
     }

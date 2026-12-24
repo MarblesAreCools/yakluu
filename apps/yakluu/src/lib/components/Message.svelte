@@ -11,10 +11,17 @@
 
   let {
     m, name, avatar, replyText, replyEmojis, onreply, onreact, onmenu, onpicker, onopen, onsave, onretry, flash = false,
+    author = null, nameOf = () => "", readonly = false,
   }: {
     m: MessageView; name: string; avatar: string | null; replyText: string | null; replyEmojis?: EmojiRef[];
     /** Briefly highlights the message, after jumping to it from the pins panel. */
     flash?: boolean;
+    /** In a group: the name over the first message of a run by one person. */
+    author?: string | null;
+    /** In a group: what someone is called. */
+    nameOf?: (key: string) => string;
+    /** A group I'm no longer in. */
+    readonly?: boolean;
     onreply: () => void; onreact: (emoji: string, on: boolean) => void;
     /** Open the emoji picker to react, with its corner at (x, y). */
     onpicker: (x: number, y: number) => void;
@@ -26,14 +33,27 @@
   const attAt = (t: EventTarget | null) => (t as HTMLElement | null)?.closest?.("[data-att]")?.getAttribute("data-att") ?? undefined;
 
   const groups = $derived.by(() => {
-    const map = new Map<string, { emoji: string; count: number; mine: boolean }>();
+    const map = new Map<string, { emoji: string; count: number; mine: boolean; who: string[] }>();
     for (const r of m.reactions) {
-      const g = map.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false };
+      const g = map.get(r.emoji) ?? { emoji: r.emoji, count: 0, mine: false, who: [] };
       g.count += 1;
       g.mine ||= r.mine;
+      if (r.who) g.who.push(nameOf(r.who));
       map.set(r.emoji, g);
     }
     return [...map.values()].map((g) => ({ ...g, custom: m.emojis?.find((e) => `:${e.name}:` === g.emoji) }));
+  });
+  const names = new Intl.ListFormat("en", { type: "conjunction" });
+  /** "Sofía and you · Remove your reaction" */
+  function reactTitle(g: { mine: boolean; who: string[] }) {
+    const act = readonly ? "" : g.mine ? "Remove your reaction" : "React too";
+    if (!g.who.length) return act;
+    return [names.format(g.mine ? [...g.who, "you"] : g.who), act].filter(Boolean).join(" · ");
+  }
+  /** "Pablo", or "Pablo and 2 others". */
+  const waiting = $derived.by(() => {
+    const l = (m.waiting_for ?? []).map(nameOf);
+    return l.length > 2 ? `${l[0]} and ${l.length - 1} others` : names.format(l);
   });
   const time = $derived(new Date(m.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
   const full = $derived(new Date(m.ts).toLocaleString());
@@ -85,6 +105,7 @@
   onpointercancel={pressEnd} role="listitem">
   {#if !m.from_me}<Avatar {name} src={avatar} size={30} />{/if}
   <div class="col">
+    {#if author}<div class="author">{author}</div>{/if}
     <div class="bub" class:pinned={m.pinned}>
       {#if replyText !== null}<div class="reply">↪ <EmojiText text={replyText} emojis={replyEmojis} /></div>{/if}
       {#if hasAtts}<Attachments {m} {onopen} {onsave} {onretry} />{/if}
@@ -95,7 +116,7 @@
     {#if groups.length}
       <div class="reacts" transition:slide={{ duration: d(140) }}>
         {#each groups as g (g.emoji)}
-          <button class="react" class:me={g.mine} title={g.mine ? "Remove your reaction" : "React too"}
+          <button class="react" class:me={g.mine} title={reactTitle(g)} disabled={readonly}
             in:scale={{ start: 0.6, duration: d(160) }} onclick={() => onreact(g.emoji, !g.mine)}>
             {#if g.custom}<CustomEmoji name={g.custom.name} hash={g.custom.hash} size="16px" />{:else}{g.emoji}{/if} {g.count}
           </button>
@@ -109,12 +130,13 @@
       {#if m.from_me}
         {#key m.status}
           <span class="status {m.status}" in:fade={{ duration: d(200) }}>
-            {#if m.status === "delivered"}· ✓✓ delivered{:else if m.status === "waiting"}· ⏳ waiting{:else if m.status === "sending"}· sending…{/if}
+            {#if m.status === "delivered"}· ✓✓ delivered{:else if m.status === "waiting"}· ⏳ waiting{#if waiting}{" for "}{waiting}{/if}{:else if m.status === "sending"}· sending…{/if}
           </span>
         {/key}
       {/if}
     </div>
   </div>
+  {#if !readonly}
   <!-- Sits beside the bubble in space the message reserves, so it never covers another message. -->
   <div class="actions">
     <button title="Add reaction" aria-label="Add reaction" aria-haspopup="dialog" data-emoji-opener onclick={(e) => {
@@ -124,6 +146,7 @@
     <button title="Reply" aria-label="Reply" onclick={onreply}>↪</button>
     <button title="More" aria-label="More" aria-haspopup="menu" onclick={fromButton}>⋯</button>
   </div>
+  {/if}
 </div>
 
 <style>
@@ -139,6 +162,7 @@
   .msg.mine { align-self: flex-end; flex-direction: row-reverse; }
   .col { min-width: 0; display: flex; flex-direction: column; }
   .mine .col { align-items: flex-end; }
+  .author { font-size: 12px; font-weight: 600; color: var(--muted); margin: 4px 0 3px 2px; }
   .bub { background: var(--bubble); padding: 9px 12px; border-radius: 14px; border-top-left-radius: 4px; max-width: 100%;
     transition: box-shadow 200ms ease; }
   .mine .bub { background: var(--accent2); border-top-left-radius: 14px; border-top-right-radius: 4px; }

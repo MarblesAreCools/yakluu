@@ -184,6 +184,23 @@ starts when you log in; you can turn that off in your system's login items.
 - It's on computers only, and both need a version of YaKluu with it. Only open files
   from people you trust, as with any download.
 
+### Group chats
+
+- **👥** next to **＋** in the sidebar makes a group: give it a name and pick up to 9 of
+  your contacts. It shows up on their computers by itself.
+- It works like any other chat, on your phone too. Every message says who wrote it, and
+  yours says who hasn't got it yet ("waiting for Pablo").
+- People in a group don't have to be each other's contacts. They can only talk there: for
+  private messages and calls, add them with **👥 → Add contact** in the group.
+- **Whoever is on passes messages along.** If Sofía wrote while Pablo was off and has gone
+  since, he gets it from anyone else in the group. There's still no server.
+- Whoever made the group can rename it and add or remove people. Anyone can leave.
+  Someone added later sees the messages from then on.
+- Everyone needs this version of YaKluu. Someone on an older one gets the group's messages
+  once they update.
+- Calls and the vault are still between two people, and groups are made and changed on a
+  computer, not on a phone.
+
 ### On your phone
 
 YaKluu also runs on your iPhone as a free Home Screen web app that connects to

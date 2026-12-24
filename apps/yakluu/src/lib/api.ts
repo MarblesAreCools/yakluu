@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, GifKind, GifPage, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -13,6 +13,14 @@ export const api = {
   getState: () => invoke<InitialState>("get_state"),
   addContact: (code: string, nickname: string | null) =>
     invoke<{ safety_number: string; contact: ContactView }>("add_contact", { code, nickname }),
+  // Groups (made and changed on the computer only).
+  groupCreate: (name: string, members: string[]) => invoke<GroupView>("group_create", { name, members }),
+  groupRename: (id: string, name: string) => invoke<GroupView>("group_rename", { id, name }),
+  groupAdd: (id: string, members: string[]) => invoke<GroupView>("group_add", { id, members }),
+  groupRemove: (id: string, member: string) => invoke<GroupView>("group_remove", { id, member }),
+  groupLeave: (id: string) => invoke<GroupView>("group_leave", { id }),
+  /** Deletes a group I'm no longer in, with its messages, from this computer. */
+  groupHide: (id: string) => invoke<null>("group_hide", { id }),
   messages: (contact: string, before: string | null = null) =>
     invoke<MessageView[]>("messages", { contact, before }),
   /** `preview`: the address of a link preview fetched for this text, to send with it. */

@@ -244,7 +244,7 @@ impl Files {
                 online.remove(peer);
             }
         }
-        for (_, w) in self.wakes.lock().expect("wakes lock").iter() {
+        for w in self.wakes.lock().expect("wakes lock").values() {
             w.notify_one();
         }
     }
@@ -295,7 +295,7 @@ impl Files {
             self.set_tries(id, Some(t));
         }
         self.refuse(peer, id, how_long);
-        for (_, w) in self.wakes.lock().expect("wakes lock").iter() {
+        for w in self.wakes.lock().expect("wakes lock").values() {
             w.notify_one();
         }
         true

@@ -186,6 +186,8 @@ mod tests {
             attachments: vec![],
             preview: None,
             emojis: vec![],
+            from: None,
+            others: vec![],
         });
         assert_eq!(n.arrived(&changed), None);
     }

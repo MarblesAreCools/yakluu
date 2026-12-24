@@ -7,9 +7,11 @@
   import type { AttachmentView, MessageView } from "../types";
 
   let {
-    m, x, y, att = null, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact, onmore, onsave, onfavorite,
+    m, x, y, att = null, readonly = false, onclose, onreply, onedit, onpin, oncopy, ondelete, onreact, onmore, onsave, onfavorite,
   }: {
     m: MessageView; x: number; y: number; onclose: () => void;
+    /** A group I'm no longer in: nothing here can be changed. */
+    readonly?: boolean;
     /** The attachment the menu was opened on, if any: offers "Save as…". */
     att?: AttachmentView | null;
     onsave: (att: AttachmentView) => void;
@@ -86,27 +88,31 @@
 <div class="menu" role="menu" tabindex="-1" aria-label="Message actions" bind:this={el}
   style:left="{left}px" style:top="{top}px" onkeydown={keydown}
   transition:scale={{ start: 0.96, duration: d(120), easing: cubicOut }}>
+  {#if !readonly}
   <div class="quick" role="group" aria-label="Quick reactions">
     {#each QUICK as e}
       <button title="React {e}" aria-label="React {e}" class:on={mineReacted(e)} onclick={pick(() => onreact(e, !mineReacted(e)))}>{e}</button>
     {/each}
     <button class="more" title="More reactions" aria-label="More reactions" onclick={pick(() => onmore(left, top))}>＋</button>
   </div>
+  {/if}
   {#if att && present(att)}
     <button role="menuitem" onclick={pick(() => onsave(att))}><span>Save as…</span><span class="ic">⤓</span></button>
     {#if onfavorite && att.mime === "image/gif"}
       <button role="menuitem" onclick={pick(() => onfavorite(att))}><span>Add to favorite GIFs</span><span class="ic">⭐</span></button>
     {/if}
   {/if}
+  {#if !readonly}
   <button role="menuitem" onclick={pick(onreply)}><span>Reply</span><span class="ic">↪</span></button>
   {#if m.from_me}
     <button role="menuitem" onclick={pick(onedit)}><span>Edit message</span><span class="ic">✎</span></button>
   {/if}
   <button role="menuitem" onclick={pick(onpin)}><span>{m.pinned ? "Unpin message" : "Pin message"}</span><span class="ic">📌</span></button>
+  {/if}
   {#if m.body}
     <button role="menuitem" onclick={pick(oncopy)}><span>Copy text</span><span class="ic">⧉</span></button>
   {/if}
-  {#if m.from_me}
+  {#if m.from_me && !readonly}
     <div class="sep" role="separator"></div>
     <button role="menuitem" class="danger" onclick={pick(ondelete)}><span>Delete message</span><span class="ic">🗑</span></button>
   {/if}

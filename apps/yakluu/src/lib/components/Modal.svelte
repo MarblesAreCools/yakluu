@@ -52,7 +52,7 @@
 </div>
 
 <style>
-  .scrim { position: fixed; inset: 0; background: rgba(5, 6, 9, 0.62); display: grid; place-items: center; z-index: 20; padding: 16px;
+  .scrim { position: fixed; inset: 0; background: rgba(5, 6, 9, 0.62); display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; z-index: 20; padding: 16px;
     backdrop-filter: blur(2px); }
   .modal { position: relative; max-width: 100%; max-height: calc(100vh - 32px); overflow: auto; background: var(--panel);
     border: 1px solid var(--line); border-radius: 14px; padding: 22px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45); }

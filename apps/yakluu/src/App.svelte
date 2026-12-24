@@ -8,6 +8,7 @@
   import { d } from "./lib/motion.svelte";
   import AddContact from "./lib/components/AddContact.svelte";
   import Chat from "./lib/components/Chat.svelte";
+  import NewGroup from "./lib/components/NewGroup.svelte";
   import HowItWorks from "./lib/components/HowItWorks.svelte";
   import IncomingCall from "./lib/components/IncomingCall.svelte";
   import Settings from "./lib/components/Settings.svelte";
@@ -58,22 +59,22 @@
         <div class="pane" in:fade={{ duration: d(160) }}><Vault /></div>
       {:else if app.current}
         {#key app.current.key}
-          <div class="pane" in:fade={{ duration: d(160) }}><Chat contact={app.current} /></div>
+          <div class="pane" in:fade={{ duration: d(160) }}><Chat contact={app.current.contact} group={app.current.group} /></div>
         {/key}
       {:else}
         <div class="welcome" in:fade={{ duration: d(200) }}>
           <div class="card">
             <div class="big">👋</div>
-            {#if app.contacts.length === 0 && isWeb}
+            {#if app.chats.length === 0 && isWeb}
               <h2>No chats yet</h2>
               <p>Add your partner in YaKluu on your computer; the chat shows up here too.</p>
-            {:else if app.contacts.length === 0}
+            {:else if app.chats.length === 0}
               <h2>Add your partner to start chatting</h2>
               <p>Swap contact codes, compare safety numbers, and you're connected directly.</p>
               <button class="btn primary" onclick={() => (app.modal = "add")}>Add contact</button>
             {:else}
               <h2>Pick a chat</h2>
-              <p>Choose someone on the left.</p>
+              <p>Choose one on the left.</p>
             {/if}
           </div>
         </div>
@@ -81,6 +82,7 @@
     </div>
   </div>
   {#if app.modal === "add"}<AddContact />
+  {:else if app.modal === "group"}<NewGroup />
   {:else if app.modal === "settings"}<Settings />
   {:else if app.modal === "how"}<HowItWorks />{/if}
   {#if calls.call.phase === "incoming" && calls.call.peer && app.contact(calls.call.peer)}

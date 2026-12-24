@@ -2,13 +2,17 @@
 import { api, errText, PAGE, RETAIN } from "./api";
 import { calls } from "./calls.svelte";
 import { customEmojis } from "./customEmoji.svelte";
+import { drafts } from "./drafts";
 import { isWeb } from "./transport";
 import { vault } from "./vault.svelte";
-import type { ContactView, DeviceView, Me, MessageView, RemoteState, UiEvent } from "./types";
+import type { ChatItem, ContactView, DeviceView, GroupView, InitialState, Me, MessageView, PersonView, RemoteState, UiEvent } from "./types";
 
 const TOAST_MS = 4000;
 
-export type Modal = "add" | "settings" | "how" | null;
+/** Most people in a group, me included. */
+export const MAX_PEOPLE = 10;
+
+export type Modal = "add" | "group" | "settings" | "how" | null;
 
 const byTime = (a: MessageView, b: MessageView) => a.ts - b.ts || (a.id < b.id ? -1 : 1);
 
@@ -18,6 +22,9 @@ class AppState {
   warning = $state<string | null>(null);
   me = $state<Me | null>(null);
   contacts = $state<ContactView[]>([]);
+  groups = $state<GroupView[]>([]);
+  /** The code Add contact opens with (someone met in a group). */
+  addCode = "";
   selected = $state<string | null>(null);
   messages = $state<Record<string, MessageView[]>>({});
   hasOlder = $state<Record<string, boolean>>({});
@@ -46,14 +53,41 @@ class AppState {
   private history: Record<string, Promise<void> | undefined> = {};
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-  get current(): ContactView | undefined {
-    return this.contacts.find((c) => c.key === this.selected);
+  get chats(): ChatItem[] {
+    return [
+      ...this.contacts.map((contact) => ({ key: contact.key, name: contact.name, contact })),
+      ...this.groups.map((group) => ({ key: group.id, name: group.name, group })),
+    ];
   }
 
-  /** Contacts with the most recent conversation first. */
-  get sorted(): ContactView[] {
-    const last = (c: ContactView) => this.messages[c.key]?.at(-1)?.ts ?? 0;
-    return [...this.contacts].sort((a, b) => last(b) - last(a));
+  get current(): ChatItem | undefined {
+    return this.chats.find((c) => c.key === this.selected);
+  }
+
+  /** Chats with the most recent conversation first. */
+  get sorted(): ChatItem[] {
+    const last = (c: ChatItem) => this.messages[c.key]?.at(-1)?.ts ?? 0;
+    return this.chats.sort((a, b) => last(b) - last(a));
+  }
+
+  /** Someone in a group, as the contact they are now if they're one of mine. */
+  person(p: PersonView): { name: string; avatar_b64: string | null } {
+    if (p.me) return { name: this.me?.name || "You", avatar_b64: this.me?.avatar_b64 ?? null };
+    return this.contact(p.key) ?? p;
+  }
+
+  /** Who's behind a key in `group`, also if they left. */
+  personIn(group: GroupView, key: string | null | undefined): { name: string; avatar_b64: string | null } {
+    const p = [...group.members, ...group.past].find((x) => x.key === key);
+    return p ? this.person(p) : { name: "Someone", avatar_b64: null };
+  }
+
+  private take(s: InitialState) {
+    this.me = s.me;
+    this.contacts = s.contacts;
+    this.groups = s.groups ?? [];
+    // Unread counts are kept by the computer, shared with paired phones.
+    this.unread = Object.fromEntries(this.chats.map((c) => [c.key, (c.contact ?? c.group)!.unread]));
   }
 
   async init() {
@@ -61,22 +95,23 @@ class AppState {
       const s = await api.getState();
       this.startupError = s.startup_error;
       this.warning = s.warning;
-      this.me = s.me;
-      this.contacts = s.contacts;
-      // Unread counts are kept by the computer, shared with paired phones.
-      this.unread = Object.fromEntries(s.contacts.map((c) => [c.key, c.unread]));
+      this.take(s);
       this.firstRun = s.first_run;
       if (s.first_run && !s.startup_error && !isWeb) this.modal = "how";
       if (!s.startup_error) {
         await api.onUiEvent((ev) => this.onEvent(ev));
         // A few contacts at most: load each chat's latest page for previews and order.
-        await Promise.all(s.contacts.flatMap((c) => [this.loadHistory(c.key), calls.loadLines(c.key), vault.loadLines(c.key)]));
+        await Promise.all([
+          ...this.chats.map((c) => this.loadHistory(c.key)),
+          ...s.contacts.flatMap((c) => [calls.loadLines(c.key), vault.loadLines(c.key)]),
+        ]);
         vault.refresh();
         await calls.init();
         // Tapping a phone notification opens its chat.
         const linked = isWeb ? new URLSearchParams(location.search).get("chat") : null;
-        if (linked && this.contact(linked)) await this.select(linked);
-        else if (s.contacts.length === 1) await this.select(s.contacts[0].key);
+        const all = this.chats;
+        if (linked && all.some((c) => c.key === linked)) await this.select(linked);
+        else if (all.length === 1) await this.select(all[0].key);
         if (!isWeb) api.getAutostart().then((on) => (this.autostart = on)).catch(() => {});
       }
     } catch (e) {
@@ -128,11 +163,9 @@ class AppState {
   /** Phone: the computer is back after a gap; load everything again. */
   async reload() {
     const s = await api.getState();
-    this.me = s.me;
-    this.contacts = s.contacts;
-    this.unread = Object.fromEntries(s.contacts.map((c) => [c.key, c.unread]));
+    this.take(s);
     this.history = {};
-    await Promise.all(s.contacts.map((c) => this.loadHistory(c.key, true)));
+    await Promise.all(this.chats.map((c) => this.loadHistory(c.key, true)));
     if (this.selected) this.loadPins(this.selected);
     customEmojis.refresh();
     vault.refresh();
@@ -188,6 +221,29 @@ class AppState {
     return this.contacts.find((c) => c.key === key);
   }
 
+  /** What counts the messages kept in a chat. */
+  private counted(key: string): { kept: number } | undefined {
+    return this.contact(key) ?? this.groups.find((g) => g.id === key);
+  }
+
+  /** Adds or replaces a group. */
+  putGroup(g: GroupView) {
+    const i = this.groups.findIndex((x) => x.id === g.id);
+    if (i >= 0) {
+      this.groups[i] = { ...g, kept: this.groups[i].kept };
+      return;
+    }
+    this.groups.push(g);
+    this.loadHistory(g.id);
+  }
+
+  private dropGroup(id: string) {
+    this.groups = this.groups.filter((g) => g.id !== id);
+    if (this.selected === id) this.selected = null;
+    for (const by of [this.messages, this.unread, this.pins, this.hasOlder, this.history]) delete by[id];
+    drafts.delete(id);
+  }
+
   /** Adds or replaces a message. New, unpinned messages count toward the 1000 kept. */
   upsert(m: MessageView) {
     this.trackPin(m);
@@ -203,7 +259,7 @@ class AppState {
     if (this.hasOlder[m.contact] && list.length && m.ts < list[0].ts) return;
     list.push(m);
     list.sort(byTime);
-    const c = this.contact(m.contact);
+    const c = this.counted(m.contact);
     if (c && !m.pinned) c.kept = Math.min(RETAIN, c.kept + 1);
   }
 
@@ -215,7 +271,7 @@ class AppState {
     const gone = list.find((m) => m.id === id);
     if (!gone) return;
     this.messages[contact] = list.filter((m) => m.id !== id);
-    const c = this.contact(contact);
+    const c = this.counted(contact);
     if (c && !gone.pinned) c.kept = Math.max(0, c.kept - 1);
   }
 
@@ -257,7 +313,14 @@ class AppState {
         else this.contacts.push(ev.contact);
         break;
       }
+      case "group":
+        this.putGroup(ev.group);
+        break;
+      case "group_gone":
+        this.dropGroup(ev.id);
+        break;
       case "connection": {
+        for (const g of this.groups) for (const p of g.members) if (p.key === ev.contact) p.state = ev.state;
         const c = this.contact(ev.contact);
         if (!c) break;
         const was = c.state;

@@ -9,11 +9,12 @@
   import EmojiText from "./EmojiText.svelte";
 
   let {
-    pins, name, avatar, myName, myAvatar, onclose, onjump, onunpin, toggles = [],
+    pins, who, myName, myAvatar, onclose, onjump, onunpin, toggles = [],
   }: {
     /** The controls that open and close the panel; clicks on them aren't "outside". */
     toggles?: (HTMLElement | undefined)[];
-    pins: MessageView[]; name: string; avatar: string | null; myName: string; myAvatar: string | null;
+    pins: MessageView[]; /** Who wrote it, if not me. */
+    who: (m: MessageView) => { name: string; avatar_b64: string | null }; myName: string; myAvatar: string | null;
     onclose: () => void; onjump: (m: MessageView) => void; onunpin: (m: MessageView) => void;
   } = $props();
 
@@ -55,11 +56,12 @@
   <div class="top"><span>📌 Pinned messages</span><button class="x" aria-label="Close" onclick={onclose}>✕</button></div>
   <div class="list">
     {#each pins as m (m.id)}
+      {@const by = m.from_me ? { name: myName, avatar_b64: myAvatar } : who(m)}
       <div class="pin">
         <button class="go" title="Jump to message" onclick={() => onjump(m)}>
-          <Avatar name={m.from_me ? myName : name} src={m.from_me ? myAvatar : avatar} size={28} />
+          <Avatar name={by.name} src={by.avatar_b64} size={28} />
           <span class="txt">
-            <span class="meta"><b>{m.from_me ? myName : name}</b> {when(m.ts)}</span>
+            <span class="meta"><b>{by.name}</b> {when(m.ts)}</span>
             <span class="body"><EmojiText text={m.body || (mediaPreview(m) ?? "")} emojis={m.emojis} /></span>
           </span>
         </button>

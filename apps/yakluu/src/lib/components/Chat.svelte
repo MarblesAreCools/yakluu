@@ -11,22 +11,53 @@
   import { isWeb } from "../transport";
   import { vault, vaultLineText } from "../vault.svelte";
   import { pieces } from "../links";
-  import type { AttachmentView, CallLineView, ContactView, LinkPreviewView, MessageView, Staged, VaultLine } from "../types";
+  import type { AttachmentView, CallLineView, ContactView, GroupView, LinkPreviewView, MessageView, Staged, VaultLine } from "../types";
   import AttachChips, { type Chip } from "./AttachChips.svelte";
   import Avatar from "./Avatar.svelte";
   import Badge from "./Badge.svelte";
   import CallBar from "./CallBar.svelte";
   import ConfirmDelete from "./ConfirmDelete.svelte";
   import EmojiText from "./EmojiText.svelte";
+  import GroupPanel from "./GroupPanel.svelte";
   import GifPicker from "./GifPicker.svelte";
   import LinkCard from "./LinkCard.svelte";
   import Message from "./Message.svelte";
+  import Modal from "./Modal.svelte";
   import MessageMenu from "./MessageMenu.svelte";
   import PinsPanel from "./PinsPanel.svelte";
   import Viewer, { type Photo } from "./Viewer.svelte";
   import VideoStage from "./VideoStage.svelte";
 
-  let { contact }: { contact: ContactView } = $props();
+  /** A chat with a contact, or a group. */
+  let { contact, group }: { contact?: ContactView; group?: GroupView } = $props();
+  // Each chat gets its own component, so this never changes (and outlives the chat's deletion).
+  const chat = untrack(() => group?.id ?? contact!.key);
+  const title = $derived(group?.name ?? contact?.name ?? "");
+  /** A group I left or was taken out of: only its history is left. */
+  const over = $derived(!!group && !group.active);
+  let groupOpen = $state(false);
+  /** Who wrote a message that isn't mine. */
+  const who = (m: MessageView) => (group ? app.personIn(group, m.from) : contact!);
+  const nameOf = (key: string) => (group ? app.personIn(group, key).name : title);
+  const online = $derived((group?.members ?? []).filter((p) => !p.me && (p.state === "direct" || p.state === "relay")).length);
+  /** Over the first message of a run by one person. */
+  function author(i: number): string | null {
+    const m = rows[i].m;
+    if (!group || !m || m.from_me) return null;
+    const before = rows[i - 1]?.m;
+    const same = before && !before.from_me && before.from === m.from && dayLabel(before.ts) === dayLabel(m.ts);
+    return same ? null : who(m).name;
+  }
+
+  async function deleteGroup() {
+    try {
+      await api.groupHide(chat);
+    } catch (e) {
+      error = errText(e);
+      hiding = false;
+    }
+  }
+  let hiding = $state(false);
 
   const RELAY_COPY =
     "Connected through backup relay: slower connection, calls limited to 720p. Messages are still end-to-end encrypted.";
@@ -40,10 +71,10 @@
 
   /** What was left here last time. */
   // svelte-ignore state_referenced_locally
-  const left = drafts.get(contact.key);
+  const left = drafts.get(chat);
   // svelte-ignore state_referenced_locally
-  drafts.delete(contact.key);
-  const still = (m: MessageView | null | undefined) => (m && app.messages[contact.key]?.find((x) => x.id === m.id)) ?? null;
+  drafts.delete(chat);
+  const still = (m: MessageView | null | undefined) => (m && app.messages[chat]?.find((x) => x.id === m.id)) ?? null;
 
   let text = $state(left?.text ?? "");
   let error = $state<string | null>(null);
@@ -64,7 +95,7 @@
   let EmojiPicker = $state<typeof import("./EmojiPicker.svelte").default | null>(null);
 
   $effect(() => {
-    const key = contact.key;
+    const key = chat;
     untrack(() => customEmojis.load(key));
   });
 
@@ -108,7 +139,7 @@
   async function sendGif(s: Staged) {
     const reply = editing ? null : replyTo;
     try {
-      await app.send(contact.key, "", reply?.id ?? null, [s.id]);
+      await app.send(chat, "", reply?.id ?? null, [s.id]);
     } catch (e) {
       api.discardStaged(s.id).catch(() => {});
       throw e;
@@ -155,34 +186,34 @@
   let loadingOlder = false;
   let atBottom = true;
 
-  const msgs = $derived(app.messages[contact.key] ?? []);
+  const msgs = $derived(app.messages[chat] ?? []);
   // Call and vault lines sit among the messages by time. With older messages not loaded yet,
   // only lines from the loaded stretch show, so they don't pile up at the top.
   type Row = { ts: number; key: string; m?: MessageView; line?: CallLineView; added?: VaultLine };
   const rows = $derived.by<Row[]>(() => {
-    const from = app.hasOlder[contact.key] && msgs.length ? msgs[0].ts : -Infinity;
-    const lines = (calls.lines[contact.key] ?? []).filter((l) => l.ts >= from);
-    const added = (vault.lines[contact.key] ?? []).filter((l) => l.ts >= from);
+    const from = app.hasOlder[chat] && msgs.length ? msgs[0].ts : -Infinity;
+    const lines = (calls.lines[chat] ?? []).filter((l) => l.ts >= from);
+    const added = (vault.lines[chat] ?? []).filter((l) => l.ts >= from);
     const out: Row[] = msgs.map((m) => ({ m, ts: m.ts, key: m.id }));
     for (const line of lines) out.push({ line, ts: line.ts, key: `call-${line.id}` });
     for (const l of added) out.push({ added: l, ts: l.ts, key: `vault-${l.id}` });
     return lines.length || added.length ? out.sort((a, b) => a.ts - b.ts) : out;
   });
   const lineTime = (ts: number) => new Date(ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const call = $derived(calls.with(contact.key));
-  const ended = $derived(calls.ended?.contact === contact.key ? calls.ended.text : null);
-  const cantCall = $derived(calls.cantCall(contact));
+  const call = $derived(calls.with(chat));
+  const ended = $derived(calls.ended?.contact === chat ? calls.ended.text : null);
+  const cantCall = $derived(contact ? calls.cantCall(contact) : null);
 
   async function startCall() {
     error = null;
     try {
-      await calls.start(contact.key);
+      await calls.start(chat);
     } catch (e) {
       error = errText(e);
     }
   }
   // Every pin in this chat, however old, most recently pinned first.
-  const pinned = $derived(app.pins[contact.key] ?? []);
+  const pinned = $derived(app.pins[chat] ?? []);
   let pinsOpen = $state(false);
   let pinBtn: HTMLButtonElement | undefined = $state();
   let pinBar: HTMLButtonElement | undefined = $state();
@@ -191,7 +222,7 @@
 
   async function jump(m: MessageView) {
     pinsOpen = false;
-    if (!(await app.jumpTo(contact.key, m.id))) {
+    if (!(await app.jumpTo(chat, m.id))) {
       error = "Couldn't find that message in this chat's history.";
       return;
     }
@@ -348,10 +379,10 @@
   onDestroy(() => {
     closed = true;
     const ready = chips.filter((c) => c.uploading === undefined && !going.has(c.id));
-    if (text || ready.length || replyTo) drafts.set(contact.key, { text, chips: ready, replyTo, editing });
+    if (text || ready.length || replyTo) drafts.set(chat, { text, chips: ready, replyTo, editing });
   });
 
-  const showRelay = $derived(contact.state === "relay" && !app.relayDismissed[contact.key]);
+  const showRelay = $derived(contact?.state === "relay" && !app.relayDismissed[chat]);
   const length = $derived([...text].length);
 
   // Changes at midnight, so "Today" and "Yesterday" stay right if the app stays open.
@@ -411,11 +442,11 @@
     atBottom = nearBottom();
     if (atBottom) pill = false;
     // Near the top: quietly load older messages and keep the view where it was.
-    if (list && list.scrollTop < 60 && app.hasOlder[contact.key] && !loadingOlder) {
+    if (list && list.scrollTop < 60 && app.hasOlder[chat] && !loadingOlder) {
       loadingOlder = true;
       const before = list.scrollHeight;
       try {
-        await app.loadOlder(contact.key);
+        await app.loadOlder(chat);
         await tick();
         list.scrollTop += list.scrollHeight - before;
       } catch (e) {
@@ -451,14 +482,14 @@
     try {
       if (target) app.upsert(await api.edit(target.id, body));
       else {
-        await app.send(contact.key, body, reply?.id ?? null, files.map((c) => c.id), preview);
+        await app.send(chat, body, reply?.id ?? null, files.map((c) => c.id), preview);
         const sent = new Set(files.map((c) => c.id));
         for (const c of files) if (c.preview?.startsWith("blob:")) URL.revokeObjectURL(c.preview);
         chips = chips.filter((c) => !sent.has(c.id));
       }
     } catch (e) {
       error = errText(e);
-      if (closed && !drafts.has(contact.key)) drafts.set(contact.key, { text: draft, chips: files, replyTo: reply, editing: target });
+      if (closed && !drafts.has(chat)) drafts.set(chat, { text: draft, chips: files, replyTo: reply, editing: target });
       // Put it back so nothing is lost, unless they've already started something new.
       if (!text) {
         text = draft;
@@ -473,7 +504,7 @@
 
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || menu || picker || gifs || confirming || pinsOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || over || groupOpen || menu || picker || gifs || confirming || pinsOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     // Space presses whatever button has focus; it never starts a message.
     if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
@@ -580,7 +611,7 @@
 {#if menu && menuMsg}
   {@const m = menuMsg}
   {#key menu}
-  <MessageMenu {m} x={menu.x} y={menu.y} att={menuAtt} onsave={(a) => save(m.id, a)} onclose={() => (menu = null)}
+  <MessageMenu {m} readonly={over} x={menu.x} y={menu.y} att={menuAtt} onsave={(a) => save(m.id, a)} onclose={() => (menu = null)}
     onfavorite={isWeb ? undefined : (a) => favorite(m, a)}
     onreply={() => reply(m)} onedit={() => startEdit(m)} onpin={() => act(() => api.pin(m.id, !m.pinned))}
     oncopy={() => copy(m)} ondelete={() => (confirming = m)}
@@ -593,7 +624,7 @@
   <!-- A fresh picker for each opening (it places itself once). -->
   {#key picker}
     <EmojiPicker x={picker.x} y={picker.y} forReaction={!!target} onclose={closePicker}
-      custom={customEmojis.lists[contact.key] ?? []} theirName={contact.name}
+      custom={customEmojis.lists[chat] ?? []} theirName={title}
       onadd={isWeb ? undefined : () => {
         picker = null;
         app.modal = "settings";
@@ -611,41 +642,57 @@
 {/if}
 {#if confirming && confirmMsg}
   {@const m = confirmMsg}
-  <ConfirmDelete body={label(m)} oncancel={() => (confirming = null)}
+  <ConfirmDelete body={label(m)} group={!!group} oncancel={() => (confirming = null)}
     onconfirm={() => { remove(m); confirming = null; }} />
+{/if}
+
+{#if group && groupOpen}<GroupPanel {group} onclose={() => (groupOpen = false)} />{/if}
+{#if hiding}
+  <Modal title="Delete this chat?" onclose={() => (hiding = false)} width={420}>
+    <p>“{title}” and its messages go from this computer. The others keep theirs. This can't be undone.</p>
+    <div class="askrow">
+      <button class="btn ghost" onclick={() => (hiding = false)}>Cancel</button>
+      <button class="btn danger" onclick={deleteGroup}>Delete</button>
+    </div>
+  </Modal>
 {/if}
 
 <section class="main">
   <header class="head">
     <button class="back" aria-label="Back to chats" title="Back to chats" onclick={() => app.back()}>‹</button>
-    <Avatar name={contact.name} src={contact.avatar_b64} presence={contact.state} />
+    <Avatar name={title} src={contact?.avatar_b64 ?? null} presence={contact?.state ?? null} group={!!group} />
     <div class="who">
-      <div class="n" title={contact.name}>{contact.name}</div>
+      <div class="n" title={title}>{title}</div>
       <div class="sub">
         🔒 end-to-end encrypted ·
-        <span class="conn {contact.state}">{CONN[contact.state]}</span>
+        {#if contact}<span class="conn {contact.state}">{CONN[contact.state]}</span>
+        {:else if over}you're not in it any more
+        {:else if group}{group.members.length} people{#if online}{" · "}{online} {online === 1 ? "other" : "others"} online{/if}{/if}
       </div>
     </div>
     <button class="pinbtn" class:on={pinsOpen} bind:this={pinBtn} aria-label="Pinned messages" title="Pinned messages"
       aria-expanded={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)}>
       📌{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
     </button>
-    {#if !isWeb}
+    {#if group}
+      <button class="callbtn" aria-label="People in the group" title="People in the group" onclick={() => (groupOpen = true)}>👥</button>
+    {/if}
+    {#if !isWeb && contact}
       <button class="callbtn" aria-label="Shared files" title="Files in the vault"
-        onclick={() => (app.vault = { contact: contact.key })}>🗄️</button>
-      <button class="callbtn" aria-label="Call" title={cantCall ?? `Call ${contact.name}`} disabled={!!cantCall}
+        onclick={() => (app.vault = { contact: chat })}>🗄️</button>
+      <button class="callbtn" aria-label="Call" title={cantCall ?? `Call ${title}`} disabled={!!cantCall}
         onclick={startCall}>📞</button>
     {/if}
-    <Badge state={contact.state} />
+    {#if contact}<Badge state={contact.state} />{/if}
   </header>
-  {#if (call && call.phase !== "incoming") || ended}
+  {#if contact && ((call && call.phase !== "incoming") || ended)}
     <CallBar {contact} call={call && call.phase !== "incoming" ? call : null} {ended} />
   {/if}
-  {#if call && (call.phase === "active" || call.phase === "reconnecting") && (call.peer_screen || call.peer_camera || calls.video.screen || calls.video.camera)}
+  {#if contact && call && (call.phase === "active" || call.phase === "reconnecting") && (call.peer_screen || call.peer_camera || calls.video.screen || calls.video.camera)}
     <VideoStage {contact} {call} />
   {/if}
   {#if pinsOpen}
-    <PinsPanel pins={pinned} name={contact.name} avatar={contact.avatar_b64}
+    <PinsPanel pins={pinned} {who}
       myName={app.me?.name ?? "You"} myAvatar={app.me?.avatar_b64 ?? null}
       onclose={() => (pinsOpen = false)} onjump={jump} toggles={[pinBtn, pinBar]}
       onunpin={(m) => act(() => api.pin(m.id, false))} />
@@ -655,7 +702,7 @@
     <div class="banner warn" transition:slide={{ duration: d(200) }}>
       <span>⚠</span>
       <span class="copy">{RELAY_COPY}</span>
-      <button class="x" aria-label="Dismiss" onclick={() => (app.relayDismissed[contact.key] = true)}>✕</button>
+      <button class="x" aria-label="Dismiss" onclick={() => (app.relayDismissed[chat] = true)}>✕</button>
     </div>
   {/if}
   {#if app.toast}
@@ -673,9 +720,9 @@
     <div class="msgs" bind:this={list} {onscroll} onwheel={() => (menu = null)} role="list">
       {#if rows.length === 0}
         <div class="empty" in:fly={{ y: 8, duration: d(220) }}>
-          <Avatar name={contact.name} src={contact.avatar_b64} size={64} />
-          <p>This is the start of your chat with <b>{contact.name}</b>.</p>
-          <p class="hint">Only the two of you can read it.</p>
+          <Avatar name={title} src={contact?.avatar_b64 ?? null} size={64} group={!!group} />
+          <p>This is the start of {group ? "" : "your chat with "}<b>{title}</b>.</p>
+          <p class="hint">Only {group ? "the people in the group" : "the two of you"} can read it.</p>
         </div>
       {/if}
       {#each rows as row, i (row.key)}
@@ -683,18 +730,21 @@
           <div class="day">{dayLabel(row.ts)}</div>
         {/if}
         {#if row.line}
-          <div class="callline" role="listitem">{callLineText(row.line, contact.name, lineTime(row.ts))}</div>
+          <div class="callline" role="listitem">{callLineText(row.line, title, lineTime(row.ts))}</div>
         {:else if row.added}
           <div class="callline" role="listitem">
-            {vaultLineText(row.added, contact.name)}
-            {#if !isWeb}<button class="openvault" onclick={() => (app.vault = { contact: contact.key })}>Open the vault</button>{/if}
+            {vaultLineText(row.added, title)}
+            {#if !isWeb}<button class="openvault" onclick={() => (app.vault = { contact: chat })}>Open the vault</button>{/if}
           </div>
         {:else if row.m}
         {@const m = row.m}
         <Message
           {m}
-          name={contact.name}
-          avatar={contact.avatar_b64}
+          name={who(m).name}
+          avatar={who(m).avatar_b64}
+          author={author(i)}
+          {nameOf}
+          readonly={over}
           replyText={snippet(m.reply_to)}
           replyEmojis={m.reply_to ? byId.get(m.reply_to)?.emojis : undefined}
           onreply={() => reply(m)}
@@ -722,9 +772,15 @@
 
   <div class="counter">
     {#if length > 3500}<span class="len" class:over={length > MAX_BODY}>{length} / {MAX_BODY}</span>{/if}
-    <span class="kept">{contact.kept} / {RETAIN} messages kept · pinned don't count</span>
+    <span class="kept">{(group ?? contact)?.kept ?? 0} / {RETAIN} messages kept · pinned don't count</span>
   </div>
   {#if error}<div class="error compose-error" role="alert" transition:slide={{ duration: d(140) }}>{error}</div>{/if}
+  {#if over}
+    <div class="over">
+      <span>You're not in this group any more.</span>
+      {#if !isWeb}<button class="btn" onclick={() => (hiding = true)}>Delete this chat</button>{/if}
+    </div>
+  {:else}
   <div class="compose">
     {#if replyTo || editing}
       <div class="context" transition:slide={{ duration: d(140) }}>
@@ -767,15 +823,18 @@
         onpaste={paste}
         rows="1"
         maxlength={MAX_BODY}
-        placeholder={app.sendingPaused ? "Sending is paused until your computer is back" : `Message ${contact.name}…`}
+        placeholder={app.sendingPaused ? "Sending is paused until your computer is back" : `Message ${title}…`}
       ></textarea>
       <button class="send" aria-label={editing ? "Save edit" : "Send"}
         disabled={!(text.trim() || (!editing && chips.length)) || (!editing && adding) || app.sendingPaused} onclick={submit}>{editing ? "✓" : "➤"}</button>
     </div>
   </div>
+  {/if}
 </section>
 
 <style>
+  .over { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; padding: 14px 16px; border-top: 1px solid var(--line); color: var(--muted); }
+  .askrow { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
   .main { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   .back { display: none; background: none; border: 0; color: var(--text); font-size: 30px; line-height: 1; width: 32px; height: 40px;
     margin-left: -8px; border-radius: 8px; flex: none; }

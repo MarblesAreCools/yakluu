@@ -2760,3 +2760,140 @@ test("leaving_while_a_message_is_sent_loses_and_repeats_nothing", async ({ page 
   await expect(page.locator(".chips")).toHaveCount(0);
   await expect(page.locator(".msg").last()).toContainText("here");
 });
+
+// ---- Group chats ----
+const GROUP = "dd".repeat(32);
+const ME_KEY = "11".repeat(32);
+const pabloOff = { ...sofia("offline"), key: PABLO_KEY, name: "Pablo", code: "yakluu:pablo-code" };
+const person = (key: string, name: string, more = {}) => ({ key, name, avatar_b64: null, state: "direct", me: false, owner: false, code: null, ...more });
+/** Marco (me), Sofía and Pablo. */
+const team = (more = {}) => ({
+  id: GROUP, name: "Map team", past: [], mine: true, active: true, kept: 3, unread: 0,
+  members: [person(ME_KEY, "Marco", { me: true, owner: true }), person(SOFIA_KEY, "Sofía"), person(PABLO_KEY, "Pablo", { state: "offline" })],
+  ...more,
+});
+const said = (n: number, from: string | null, body: string, more = {}) => ({
+  id: n.toString(16).padStart(32, "0"), contact: GROUP, from_me: !from, from, ts: Date.now() - 600_000 + n * 1000, body, reply_to: null,
+  edited: false, pinned: false, status: from ? "received" : "delivered", reactions: [], attachments: [], waiting_for: [], ...more,
+});
+const inGroup = (g = {}, cfg = {}) => ({ first_run: false, contacts: [sofia(), pabloOff], groups: [team(g)], ...cfg });
+const openGroup = (page: Page) => page.getByRole("navigation").getByRole("button", { name: /Map team/ }).click();
+
+test("group_new", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pabloOff] });
+  await page.getByRole("button", { name: "New group" }).click();
+  const dlg = page.getByRole("dialog", { name: "New group" });
+  const create = dlg.getByRole("button", { name: "Create group" });
+  await dlg.getByLabel("Name").fill("Map team");
+  await expect(create).toBeDisabled();
+  await dlg.getByLabel("Sofía").check();
+  await dlg.getByLabel("Pablo").check();
+  await shot(page, "group-new");
+  await create.click();
+  await expect(dlg).toBeHidden();
+  expect((await calls(page, "group_create"))[0].args).toEqual({ name: "Map team", members: [SOFIA_KEY, PABLO_KEY] });
+  const box = page.getByPlaceholder("Message Map team…");
+  await box.fill("hola a todos");
+  await box.press("Enter");
+  await expect(page.getByRole("listitem").filter({ hasText: "hola a todos" })).toBeVisible();
+  expect((await calls(page, "send"))[0].args.contact).toBe("ee".repeat(32));
+  // Only once in the list, though the answer and the event both brought it.
+  await expect(page.getByRole("navigation").getByRole("button", { name: /Map team/ })).toHaveCount(1);
+});
+
+test("group_needs_a_contact", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [] });
+  await expect(page.getByRole("button", { name: "New group" })).toHaveCount(0);
+});
+
+test("group_chat_says_who", async ({ page }) => {
+  await open(page, inGroup({}, { messages: { [GROUP]: [
+    said(1, SOFIA_KEY, "one"),
+    said(2, SOFIA_KEY, "two"),
+    said(3, PABLO_KEY, "three", { reactions: [{ emoji: "👍", mine: false, who: SOFIA_KEY }, { emoji: "👍", mine: true }] }),
+    said(4, null, "four", { status: "waiting", waiting_for: [PABLO_KEY] }),
+    said(5, PABLO_KEY, "five"),
+  ] } }));
+  await expect(page.getByRole("navigation").getByRole("button", { name: /Map team/ })).toContainText("Pablo: five");
+  await openGroup(page);
+  const m = (t: string) => page.getByRole("listitem").filter({ hasText: t });
+  await expect(m("one").locator(".author")).toHaveText("Sofía");
+  await expect(m("two").locator(".author")).toHaveCount(0); // Still her.
+  await expect(m("three").locator(".author")).toHaveText("Pablo");
+  await expect(m("four").locator(".author")).toHaveCount(0);
+  await expect(m("three").getByRole("button", { name: /👍/ })).toHaveAttribute("title", /Sofía and you/);
+  await expect(m("four")).toContainText("waiting for Pablo");
+  await expect(page.locator("header")).toContainText("3 people");
+  // Calls and the vault are between two people.
+  await expect(page.locator("header").getByRole("button", { name: "Call" })).toHaveCount(0);
+  await expect(page.locator("header").getByRole("button", { name: "Shared files" })).toHaveCount(0);
+  await shot(page, "group-chat");
+  await m("four").hover();
+  await m("four").getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Delete message" }).click();
+  await expect(page.getByRole("dialog")).toContainText("everyone in the group");
+});
+
+test("group_owner_manages", async ({ page }) => {
+  await open(page, inGroup({ members: team().members.slice(0, 2), past: [person(PABLO_KEY, "Pablo")] }));
+  await openGroup(page);
+  await page.getByRole("button", { name: "People in the group" }).click();
+  const dlg = page.getByRole("dialog", { name: "Map team" });
+  await expect(dlg.getByRole("listitem")).toHaveCount(2);
+  await dlg.getByRole("button", { name: "Add Pablo" }).click();
+  await expect(dlg.getByRole("listitem")).toHaveCount(3);
+  await shot(page, "group-panel");
+  await dlg.getByRole("button", { name: "Remove Sofía" }).click();
+  expect(await calls(page, "group_remove")).toHaveLength(0); // Asks first.
+  await dlg.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(dlg.getByRole("listitem")).toHaveCount(2);
+  expect((await calls(page, "group_remove"))[0].args).toEqual({ id: GROUP, member: SOFIA_KEY });
+  await dlg.getByLabel("Name").fill("Lobby team");
+  await dlg.getByRole("button", { name: "Rename" }).click();
+  await expect(page.getByRole("dialog", { name: "Lobby team" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("header")).toContainText("Lobby team");
+});
+
+test("group_member_can_only_leave", async ({ page }) => {
+  const [me, s, p] = team().members;
+  const members = [{ ...s, owner: true }, { ...me, owner: false }, { ...p, code: "yakluu:pablo-code" }];
+  await open(page, inGroup({ mine: false, members }, { contacts: [sofia()], messages: { [GROUP]: [said(1, PABLO_KEY, "one")] } }));
+  await openGroup(page);
+  await page.getByRole("button", { name: "People in the group" }).click();
+  const dlg = page.getByRole("dialog", { name: "Map team" });
+  await expect(dlg.getByRole("button", { name: /Rename|^Add Pablo$|Remove/ })).toHaveCount(0);
+  // Someone I only know from here can become a contact.
+  await dlg.getByRole("button", { name: "Add Pablo as a contact" }).click();
+  await expect(page.getByLabel("Their code")).toHaveValue("yakluu:pablo-code");
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "People in the group" }).click();
+  await dlg.getByRole("button", { name: "Leave group" }).click();
+  expect(await calls(page, "group_leave")).toHaveLength(0);
+  await dlg.getByRole("button", { name: "Leave", exact: true }).click();
+  await expect(dlg).toBeHidden();
+  await expect(page.getByText("You're not in this group any more.")).toBeVisible();
+  await expect(page.getByPlaceholder(/Message Map team/)).toHaveCount(0);
+  await expect(page.getByRole("listitem").filter({ hasText: "one" })).toBeVisible();
+  await expect(page.locator("header")).not.toContainText("online"); // I can't know any more.
+  await shot(page, "group-left");
+  // Only what still works is offered.
+  await page.getByRole("listitem").filter({ hasText: "one" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem")).toHaveText([/Copy text/]);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Delete this chat" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByRole("navigation").getByRole("button", { name: /Map team/ })).toHaveCount(0);
+  expect((await calls(page, "group_hide"))[0].args).toEqual({ id: GROUP });
+});
+
+test("group_arrives_by_itself", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia()] });
+  await page.evaluate((group) => (window as any).__mock.emit("ui-event", { type: "group", group }), team({ mine: false }));
+  await openGroup(page);
+  // Who's on changes as it happens, also for people who aren't my contacts.
+  await expect(page.locator("header")).toContainText("3 people · 1 other online");
+  await page.evaluate((contact) => (window as any).__mock.emit("ui-event", { type: "connection", contact, state: "direct" }), PABLO_KEY);
+  await expect(page.locator("header")).toContainText("3 people · 2 others online");
+});

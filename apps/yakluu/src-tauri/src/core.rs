@@ -378,7 +378,7 @@ pub struct MessageView {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiEventView {
     Message {
-        message: MessageView,
+        message: Box<MessageView>,
     },
     Arrived {
         contact: String,
@@ -568,7 +568,7 @@ impl Running {
     pub fn event_view(&self, ev: &UiEvent) -> Option<UiEventView> {
         Some(match ev {
             UiEvent::Message(m) => UiEventView::Message {
-                message: self.message_view(m),
+                message: Box::new(self.message_view(m)),
             },
             UiEvent::Arrived { contact, id } => UiEventView::Arrived {
                 contact: hex::encode(contact),
