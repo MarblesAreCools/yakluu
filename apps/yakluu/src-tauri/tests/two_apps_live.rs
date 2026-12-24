@@ -196,6 +196,12 @@ async fn someone_who_can_only_view_keeps_their_edits_to_themselves() {
     b.put("notes.txt", "mine");
     a_while(&a, &b).await;
     assert_eq!(a.files(), have(&[("map.txt", "one")]));
+    // Nor does it wait anywhere to be sent, or reach his vault.
+    let from_her = |one: &One, mine| {
+        let l = vault_list_impl(&one.core).unwrap();
+        l.iter().filter(|i| i.mine == mine).count()
+    };
+    assert_eq!((from_her(&b, true), from_her(&a, false)), (0, 0));
     // A new version comes, and hers isn't lost to it.
     a.put("map.txt", "two");
     let want = [
