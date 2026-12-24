@@ -68,6 +68,8 @@ export const api = {
   /** Makes a folder in `parent` that follows theirs. */
   liveKeep: (id: string, parent: string) => invoke<null>("live_keep", { id, parent }),
   liveStop: (id: string) => invoke<null>("live_stop", { id }),
+  /** What I changed while I could only view goes to them after all. */
+  liveRelease: (id: string) => invoke<null>("live_release", { id }),
   liveOpen: (id: string) => invoke<null>("live_open", { id }),
   // Attachments.
   attachPaths: (paths: string[]) => invoke<Staged[]>("attach_paths", { paths }),

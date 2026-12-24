@@ -3024,7 +3024,8 @@ test("files_dont_count_as_kept_messages", async ({ page }) => {
 // ---- Live folders ----
 const liveRow = (more = {}) => ({
   id: (++vaultN).toString(16).padStart(32, "d"), contact: SOFIA_KEY, mine: false, name: "Lobby", can_edit: false, root: null as string | null,
-  ts: Date.now() - 1000, problem: null as string | null, left_out: [] as string[], waiting: 0, ...more,
+  ts: Date.now() - 1000, problem: null as string | null, left_out: [] as string[], waiting: 0,
+  stuck: [] as string[], held: false, ended: false, ...more,
 });
 const pickFolder = (page: Page, path: string | null) => page.evaluate((p) => (window as any).__mock.setPick(p), path);
 
@@ -3113,6 +3114,42 @@ test("live_folder_says_whats_wrong", async ({ page }) => {
   await expect(some).toContainText("3 files can't be shared");
   await expect(some.getByText("3 files can't be shared")).toHaveAttribute("title", /a:b\.txt/);
   await shot(page, "live_problems");
+});
+
+test("live_folder_asks_before_sending_what_i_did_as_a_viewer", async ({ page }) => {
+  await withVault(page, [], { live: [liveRow({ root: "/home/u/Lobby", can_edit: true, held: true })] });
+  const card = page.getByRole("listitem", { name: "Live folder Lobby" });
+  await expect(card).toContainText("Sofía lets you edit now");
+  await expect(card).toContainText("stays on this computer until you send it");
+  await expect(card).not.toContainText("happens in Sofía's folder too");
+  await shot(page, "live_held");
+  await card.getByRole("button", { name: "Send my changes" }).click();
+  expect(await calls(page, "live_release")).toHaveLength(1);
+  await expect(card).not.toContainText("lets you edit now");
+  // From here on deleting something here deletes it there.
+  await expect(card).toContainText("What you change or delete here happens in Sofía's folder too");
+});
+
+test("live_folder_gets_files_that_dont_come_by_themselves", async ({ page }) => {
+  const stuck = ["a".repeat(32), "b".repeat(32)];
+  await withVault(page, [], { live: [liveRow({ root: "/home/u/Lobby", stuck })] });
+  const card = page.getByRole("listitem", { name: "Live folder Lobby" });
+  await expect(card).toContainText("2 files didn't come by themselves");
+  await expect(card).not.toContainText("on their way");
+  await card.getByRole("button", { name: "Download 2 files" }).click();
+  expect((await calls(page, "vault_download")).map((c) => c.args.id)).toEqual(stuck);
+});
+
+test("live_folder_says_when_its_no_longer_shared", async ({ page }) => {
+  await withVault(page, [], { live: [liveRow({ root: "/home/u/Lobby", can_edit: true, ended: true })] });
+  const card = page.getByRole("listitem", { name: "Live folder Lobby" });
+  await expect(card).toContainText("Sofía stopped sharing this folder");
+  await expect(card).toContainText("is still here, but no longer kept up to date");
+  await expect(card).not.toContainText("You can edit");
+  await expect(card.getByText("Live", { exact: true })).toHaveCount(0);
+  await shot(page, "live_ended");
+  await card.getByRole("button", { name: "Got it" }).click();
+  await expect(card).toHaveCount(0);
 });
 
 test("live_folder_is_news_once", async ({ page }) => {

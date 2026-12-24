@@ -245,6 +245,12 @@ export interface LiveFolder {
   left_out: string[];
   /** Changes of theirs that aren't on this disk yet. */
   waiting: number;
+  /** Vault items for it that only come if they're asked for. */
+  stuck: string[];
+  /** I may edit now, but what I did before that is still only mine. */
+  held: boolean;
+  /** They stopped sharing it, and I still have the folder. */
+  ended: boolean;
 }
 
 /** "Sofía added 3 files", for the chat. */

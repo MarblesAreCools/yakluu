@@ -49,6 +49,17 @@ own folder can't be linked.
   moved), unreadable or too big means nothing is sent and nothing is deleted.
 - Writing: to a hidden part file in the same folder, then renamed over, only if what's
   there is still what was last looked at.
+- **Someone who may only look counts no edits**: nobody hears of them. What's remembered
+  is the owner's version theirs is based on, and that it has something of their own. A new
+  version makes one copy of theirs, not one per save.
+- **From view to edit, nothing goes by itself**: what they did before that was in a
+  private copy. The card asks; until then they're still a viewer. Files they deleted
+  aren't deleted for the owner, but come back.
+- **Names**: a Mac or Windows disk also opens a folder with other capitals, and Windows
+  with a short name (`GIT~1` is `.git`). So short names are refused, and a folder that's
+  there under another spelling is renamed to the one they use, or left alone if it's
+  hidden. CI tries this on both.
+- When the owner stops sharing, a kept folder stays on its card, saying so.
 - The owner checks permission: lists from someone who may only view are dropped.
 
 ## Not in this version

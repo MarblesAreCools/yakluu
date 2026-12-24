@@ -234,7 +234,8 @@
         {#if !words.length}
           {#each cards as c (c.key)}
             <LiveCard rows={c.rows} {files} onopen={(l) => act(() => api.liveOpen(l.id))} onedit={(l, on) => act(() => api.liveEdit(l.id, on))}
-              onkeep={keep} onstop={(l) => (stopping = l)} onsave={save} ondownload={download} onremove={ask} />
+              onkeep={keep} onstop={(l) => (l.ended ? act(() => api.liveStop(l.id)) : (stopping = l))}
+              onrelease={(l) => act(() => api.liveRelease(l.id))} onget={(ids) => act(() => Promise.all(ids.map(api.vaultDownload)))} onsave={save} ondownload={download} onremove={ask} />
           {/each}
         {/if}
         {#each words.length ? found.map((f) => ({ key: f.key, name: f.newest.name, folder: false, files: [f], newest: f.newest })) : list as e (e.key)}

@@ -73,7 +73,7 @@ jobs:
       - name: Something for Tauri to compile in
         shell: bash
         run: mkdir -p apps/yakluu/dist && echo ok > apps/yakluu/dist/index.html
-      - run: cargo test -p yakluu --lib live:: -- --nocapture
+      - run: 'cargo test -p yakluu --lib live:: -- --nocapture'
       - run: cargo test -p yakluu --test two_apps_live
         if: always()
 

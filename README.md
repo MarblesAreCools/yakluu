@@ -182,10 +182,13 @@ starts when you log in; you can turn that off in your system's login items.
   person, choose **Can view** or **Can edit** (their changes come back into your folder);
   change it or stop sharing any time.
   - On their side it's a card in the vault. They can save single files from it, or press
-    **Keep on this computer** for a folder on their disk that follows yours.
+    **Keep on this computer** for a folder on their disk that follows yours. With **Can
+    edit**, what they delete in it is deleted in yours too (to your Trash).
+  - With **Can view**, what they change in their copy stays with them. If you let them edit
+    later, YaKluu asks them before anything from before that goes to you.
   - If you both change the same file at once, both versions stay: the other person's gets a
     name like `map (Sofía's copy).rbxl`. What the other person deletes goes to your Trash or
-    Recycle Bin. Stopping deletes nothing.
+    Recycle Bin. Stopping deletes nothing, and the other person is told.
   - Hidden files (names that start with a dot, such as `.env` and `.git`), `node_modules`
     and links are never shared.
 - **⬇** saves a copy to Downloads and shows it there; a folder comes back with its

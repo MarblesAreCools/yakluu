@@ -190,7 +190,7 @@
       if (path.endsWith("/huge")) throw "There are more than 1000 files in it, so it isn't kept up to date. Share a smaller folder.";
       const name = path.split("/").pop();
       for (const [contact, can_edit] of people)
-        live.push({ id: hexId(), contact, mine: true, name, can_edit, root: path, ts: Date.now(), problem: null, left_out: [], waiting: 0 });
+        live.push({ id: hexId(), contact, mine: true, name, can_edit, root: path, ts: Date.now(), problem: null, left_out: [], waiting: 0, stuck: [], held: false, ended: false });
       return vaultChanged();
     },
     live_edit: ({ id, canEdit }) => {
@@ -203,8 +203,12 @@
       return vaultChanged();
     },
     live_stop: ({ id }) => {
-      if (liveRow(id).mine) live = live.filter((l) => l.id !== id);
+      if (liveRow(id).mine || liveRow(id).ended) live = live.filter((l) => l.id !== id);
       else liveRow(id).root = null;
+      return vaultChanged();
+    },
+    live_release: ({ id }) => {
+      liveRow(id).held = false;
       return vaultChanged();
     },
     live_open: () => null,
