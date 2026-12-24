@@ -2386,6 +2386,29 @@ test("custom_emoji_shows_its_name_until_the_picture_arrives", async ({ page }) =
   await expect(text.locator("img")).toHaveAttribute("alt", ":late:");
 });
 
+test("pictures_arriving_one_by_one_are_asked_for_once_each", async ({ page }) => {
+  // A first sync: the list is here, its pictures come one at a time.
+  const list = Array.from({ length: 30 }, (_, i) => ({ name: `e${i + 10}`, hash: (i + 10).toString(16).padStart(64, "0") }));
+  await withEmojis(page, { my_emojis: [], their_emojis: { [SOFIA_KEY]: list } });
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  await expect.poll(async () => (await calls(page, "emoji_image")).length).toBe(30);
+  const lists = (await calls(page, "custom_emojis")).length;
+  for (const e of list) await page.evaluate(([h, u]) => (window as any).__mock.emojiArrives(h, u), [e.hash, PIC]);
+  const theirs = page.getByRole("dialog", { name: "Emoji" }).getByRole("group", { name: "Sofía's emoji" });
+  await expect(theirs.locator("img")).toHaveCount(30);
+  expect(await calls(page, "emoji_image")).toHaveLength(60);
+  expect(await calls(page, "custom_emojis")).toHaveLength(lists);
+});
+
+test("picture_arriving_while_its_asked_for_still_shows", async ({ page }) => {
+  const late = { name: "late", hash: "ee".repeat(32) };
+  // The first answer ("not here") takes a while; the picture arrives meanwhile.
+  await withEmojis(page, { emoji_ms: 400, messages: { [SOFIA_KEY]: [theirMessage({ body: ":late:", emojis: [late] })] } });
+  await expect.poll(async () => (await calls(page, "emoji_image")).filter((c: any) => c.args.hash === late.hash).length).toBe(1);
+  await page.evaluate(([h, u]) => (window as any).__mock.emojiArrives(h, u), [late.hash, PIC]);
+  await expect(page.locator(".msg .text img")).toHaveAttribute("alt", ":late:");
+});
+
 test("reply_shows_the_custom_emoji_it_answers", async ({ page }) => {
   await withEmojis(page, { messages: { [SOFIA_KEY]: [
     theirMessage({ body: ":dog:", emojis: [DOG] }),

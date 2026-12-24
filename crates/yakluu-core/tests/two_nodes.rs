@@ -599,9 +599,58 @@ async fn emojis_added_while_apart_arrive_on_connecting() {
     })
     .await;
     wait_for(&mut b.rx, |e| {
-        matches!(e, UiEvent::Emojis { contact } if *contact == ka).then_some(())
+        matches!(e, UiEvent::Emojis { contact, picture: None } if *contact == ka).then_some(())
     })
     .await;
+}
+
+/// The page is told what changed: a list or one picture. The list each
+/// connection starts with is usually no news.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_news_says_what_changed() {
+    use yakluu_core::emoji::{hash_of, EmojiRef};
+    use yakluu_core::wire::{encode, Frame};
+    let raw = node(rand::random()).await;
+    let store_b = mem_store();
+    add(&store_b, raw.public_key());
+    let mut b = start(rand::random(), store_b).await;
+    let addr = b.node.local_addr_for_tests().await;
+    let conn = raw
+        .connect_alpn(b.key(), Some(addr), CHAT_ALPN)
+        .await
+        .unwrap();
+    let (mut tx, _rx) = conn.open_bi().await.unwrap();
+    let pic = emoji_png(1);
+    let hash = hash_of(&pic);
+    let list = vec![EmojiRef {
+        name: "one".into(),
+        hash,
+    }];
+    for f in [
+        Frame::Hello { version: 1 },
+        Frame::Emojis { list: list.clone() },
+        Frame::EmojiImage {
+            hash,
+            data: Some(pic),
+        },
+        Frame::Emojis { list },
+        Frame::Emojis { list: vec![] },
+    ] {
+        tx.write_all(&encode(&f).unwrap()).await.unwrap();
+    }
+    for want in [None, Some(hash), None] {
+        let got = wait_for(&mut b.rx, |e| match e {
+            UiEvent::Emojis { picture, .. } => Some(*picture),
+            _ => None,
+        })
+        .await;
+        assert_eq!(got, want);
+    }
+    assert!(b
+        .store
+        .contact_emojis(&raw.public_key())
+        .unwrap()
+        .is_empty());
 }
 
 /// A peer that sends pictures nobody asked for, or the wrong ones, gets nowhere, and

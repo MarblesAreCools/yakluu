@@ -16,6 +16,7 @@ use tokio::task::AbortHandle;
 use yakluu_net::{path_of, Node, PathKind, CHAT_ALPN};
 
 use crate::apply::trim;
+use crate::emoji::EmojiHash;
 use crate::files::{Files, FILES_ALPN};
 use crate::media::MediaStore;
 use crate::model::{now_ms, AttId, Contact, Key, Message, MsgId};
@@ -54,9 +55,10 @@ pub enum UiEvent {
         contact: Key,
         state: ConnState,
     },
-    /// A contact's custom emoji changed, or one of its pictures arrived.
+    /// A contact's custom emoji changed, or (`picture`) one of the pictures arrived.
     Emojis {
         contact: Key,
+        picture: Option<EmojiHash>,
     },
     /// An attachment on its way, in either direction (at most ~5 a second).
     Progress {

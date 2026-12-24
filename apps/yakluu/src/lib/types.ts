@@ -137,7 +137,8 @@ export type UiEvent =
   | { type: "connection"; contact: string; state: ConnState }
   | { type: "unread"; contact: string; count: number }
   | { type: "devices" }
-  | { type: "emojis" }
+  /** `picture`: only that one arrived; without it, a list changed. */
+  | { type: "emojis"; picture?: string | null }
   | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number }
   | { type: "call"; call: CallView }
   | { type: "call_line"; line: CallLineView }

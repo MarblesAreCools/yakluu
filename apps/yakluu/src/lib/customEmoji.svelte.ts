@@ -14,6 +14,8 @@ class CustomEmojis {
   /** Asked for but not on the computer yet: asked again when something changes. */
   private missing = new Set<string>();
   private asked = new Set<string>();
+  /** Arrived while being asked for: a "not here" answer is already out of date. */
+  private arrivedSince = new Set<string>();
   private queue: string[] = [];
   private busy = 0;
 
@@ -34,7 +36,15 @@ class CustomEmojis {
     this.pump();
   }
 
-  /** Someone's list changed, a picture arrived, or a phone is connected again. */
+  /** One picture arrived on the computer. */
+  arrived(hash: string) {
+    if (this.missing.delete(hash)) {
+      this.asked.delete(hash);
+      this.want(hash);
+    } else if (this.asked.has(hash) && !this.urls[hash]) this.arrivedSince.add(hash);
+  }
+
+  /** Someone's list changed, or a phone is connected again. */
   refresh() {
     for (const contact of Object.keys(this.lists)) this.load(contact);
     const again = [...this.missing];
@@ -54,7 +64,9 @@ class CustomEmojis {
         .then(
           (url) => {
             if (url) this.urls[hash] = url;
+            else if (this.arrivedSince.has(hash)) this.queue.push(hash);
             else this.missing.add(hash);
+            this.arrivedSince.delete(hash);
           },
           () => this.missing.add(hash),
         )

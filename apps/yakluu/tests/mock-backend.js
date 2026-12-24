@@ -144,11 +144,12 @@
     },
     emoji_image: async ({ hash }) => {
       const m = window.__mock;
+      const had = emojiImages[hash] ?? null;
       m.emojiLoads++;
       m.emojiLoadsMost = Math.max(m.emojiLoadsMost, m.emojiLoads);
       await new Promise((r) => setTimeout(r, cfg.emoji_ms ?? 0));
       m.emojiLoads--;
-      return emojiImages[hash] ?? null;
+      return had;
     },
     emoji_add: ({ paths }) => {
       for (const p of paths) {
@@ -162,7 +163,7 @@
       return structuredClone(myEmojis);
     },
     emoji_rename: ({ name, to }) => {
-      if (!/^[a-z0-9_]{2,28}$/.test(to)) throw "Use 2 to 28 letters (a–z), numbers or _ for the name.";
+      if (!/^[a-z0-9_]{2,28}$/.test(to)) throw "Use 2 to 28 letters (a–z), numbers or _ for the name, with at least one letter.";
       myEmojis.find((e) => e.name === name).name = to;
       emit("ui-event", { type: "emojis" });
       return null;
@@ -524,7 +525,7 @@
     /** A picture arrives from the other computer. */
     emojiArrives(hash, url) {
       emojiImages[hash] = url;
-      emit("ui-event", { type: "emojis" });
+      emit("ui-event", { type: "emojis", picture: hash });
     },
     /** Links opened in the browser. */
     opened: [],

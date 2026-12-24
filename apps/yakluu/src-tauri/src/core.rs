@@ -361,7 +361,10 @@ pub enum UiEventView {
     /// The list of paired phones (or which are online) changed.
     Devices,
     /// Someone's custom emoji changed, or a picture arrived.
-    Emojis,
+    /// `picture`: only this one arrived, the lists are as they were.
+    Emojis {
+        picture: Option<String>,
+    },
     /// An attachment on its way, in either direction.
     Progress {
         contact: String,
@@ -513,7 +516,9 @@ impl Running {
                 contact: hex::encode(contact),
                 state: *state,
             },
-            UiEvent::Emojis { .. } => UiEventView::Emojis,
+            UiEvent::Emojis { picture, .. } => UiEventView::Emojis {
+                picture: picture.map(hex::encode),
+            },
             UiEvent::Progress {
                 contact,
                 msg,
