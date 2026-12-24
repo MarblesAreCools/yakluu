@@ -56,6 +56,18 @@ test("18+ questions are for those who asked for them", async ({ browser }) => {
   await t.close();
 });
 
+test("18+ games aren't begun again by those who haven't asked for them", async ({ browser }) => {
+  const t = await table(browser, await start("truth", { mode: "adults", rounds: 1 }));
+  const [a, b] = t.pages;
+  await a.getByRole("button", { name: /I'm 18 or older/ }).click();
+  await a.getByRole("button", { name: "Truth", exact: true }).click();
+  await a.getByRole("button", { name: "Skip this one" }).click();
+  await expect(a.getByRole("button", { name: "Play again" })).toBeVisible();
+  await expect(status(b)).toHaveText((await status(a).textContent())!);
+  await expect(b.getByRole("button", { name: "Play again" })).toHaveCount(0);
+  await t.close();
+});
+
 test("how well do you know me, three people", async ({ browser }) => {
   const t = await table(browser, await start("know", { mode: "friends", rounds: 6 }), { players: 3, viewport: PHONE });
   const [a, b, c] = t.pages;

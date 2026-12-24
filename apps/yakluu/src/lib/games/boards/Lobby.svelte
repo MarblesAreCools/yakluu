@@ -10,7 +10,10 @@
   const ready = (i: number) => room.here[i] && room.ready[i] === s.n;
   const missing = $derived(names.filter((_, i) => !room.here[i]));
   let btn: HTMLButtonElement | undefined = $state();
-  $effect(() => btn?.focus());
+  $effect(() => {
+    // Not away from what they're writing.
+    if (!document.activeElement?.matches("input, textarea")) btn?.focus();
+  });
 </script>
 
 {#if room.count > 0}

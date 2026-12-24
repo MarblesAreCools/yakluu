@@ -140,6 +140,27 @@ test("offline_banner_pauses_sending", async ({ page }) => {
   await expect(page.locator(".msg").filter({ hasText: "hello" })).toBeVisible();
 });
 
+test("an older game stays open after the connection was gone", async ({ page }) => {
+  const list = history(SOFIA_KEY, 70).map((m) => ({ ...m, game: null as string | null }));
+  const start = JSON.stringify({ g: "tictactoe", seed: 1, players: ["11".repeat(32), SOFIA_KEY], opt: {} });
+  list[0] = { ...list[0], body: "🎮 A game", game: start };
+  await open(page, { cfg: { contacts: [contact(SOFIA_KEY, "Sofía")], messages: { [SOFIA_KEY]: list }, game_moves: { [list[0].id]: [{ who: "11".repeat(32), n: 0, data: start }] } } });
+  const card = page.locator(".game").first();
+  await expect(async () => {
+    await page.locator(".msg").first().scrollIntoViewIfNeeded();
+    await expect(card).toBeVisible({ timeout: 300 });
+  }).toPass();
+  await card.tap();
+  await expect(page.locator(".view")).toBeVisible();
+  await page.evaluate(() => (window as any).__fake.setState({ state: "offline", since_ms: Date.now() }));
+  const states = () => page.evaluate(() => (window as any).__mock.calls.filter((c: any) => c.cmd === "get_state").length);
+  const before = await states();
+  await page.evaluate(() => (window as any).__fake.setState({ state: "online" }));
+  await expect.poll(states).toBe(before + 1);
+  await page.waitForTimeout(500);
+  await expect(page.locator(".view")).toBeVisible();
+});
+
 test("unread_shared_between_desktop_and_phone", async ({ page }) => {
   await open(page, { cfg: two });
   const pablo = page.getByRole("navigation").getByRole("button", { name: /Pablo/ });

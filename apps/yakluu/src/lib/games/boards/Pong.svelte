@@ -14,12 +14,17 @@
   let hit = $state(0);
   /** I let it through; seat 0 will write it down. */
   let missed = false;
+  /** Hits so far in this point, the serve too, and my last one: said until it's answered. */
+  let nth = 0;
+  let mine: object | null = null;
   // svelte-ignore state_referenced_locally
   const room = new Room(live, me, 2, (_seat, note) => {
     if (me < 0) return;
     if (note.k === "p" && Number.isFinite(note.x)) theirs = WIDE - BAT - Math.min(WIDE - BAT, Math.max(0, note.x));
-    else if (note.k === "b" && note.n === room.round) {
+    else if (note.k === "b" && note.n === room.round && Number.isInteger(note.c) && note.c > nth && ballFrom(note.b)) {
       ball = ballFrom(note.b);
+      nth = note.c;
+      mine = null;
       hit++;
     }
   });
@@ -34,21 +39,33 @@
     n = s.n;
     untrack(() => {
       const on = room.round >= 0;
-      room.stop();
+      room.over(n);
       ball = null;
       if (on && !over && me >= 0) room.setReady(n);
     });
   });
 
   $effect(() => {
+    if (room.round < 0) return;
+    ball = null;
+    missed = false;
+    nth = 0;
+    mine = null;
+  });
+  $effect(() => {
     const round = room.round;
     if (round < 0 || room.count > 0 || me < 0) return;
-    missed = false;
+    const send = (b: Ball) => {
+      mine = { k: "b", n: round, c: ++nth, b: flip(b) };
+      room.send(mine);
+    };
     if (round % 2 === me) {
       const first = serve(rng(start.seed, round), 1);
       ball = first;
-      room.send({ k: "b", n: round, b: flip(first) });
+      send(first);
     }
+    // It may have got lost.
+    const again = setInterval(() => mine && room.send(mine), 700);
     let last = performance.now();
     let frame = requestAnimationFrame(function draw(now) {
       const secs = Math.min(0.1, Math.max(0, (now - last) / 1000));
@@ -61,10 +78,10 @@
           if (hits(b.x, bat)) {
             b = bounce(b, bat);
             hit++;
-            room.send({ k: "b", n: round, b: flip(b) });
+            send(b);
           } else {
             missed = true;
-            if (me === 0) play(1);
+            if (me === 0) room.won(1, play);
             else room.setOut(round);
           }
         }
@@ -73,10 +90,13 @@
       tell(now);
       frame = requestAnimationFrame(draw);
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearInterval(again);
+    };
   });
   $effect(() => {
-    if (me === 0 && room.round >= 0 && room.out[1] === room.round) untrack(() => play(0));
+    if (me === 0 && room.round >= 0 && room.out[1] === room.round) untrack(() => room.won(0, play));
   });
 
   let told = 0;
@@ -91,7 +111,7 @@
   let held = 0;
   $effect(() => onKeys((e, down) => {
     const way = e.code === "ArrowLeft" || e.code === "KeyA" ? -1 : e.code === "ArrowRight" || e.code === "KeyD" ? 1 : 0;
-    if (!way || room.round < 0) return false;
+    if (!way || (down && room.round < 0)) return false;
     if (down) held = way;
     else if (held === way) held = 0;
     return true;

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { rules as pairs } from "../src/lib/games/rules/pairs";
-import { PHONE, shots, status, table } from "./table";
+import { KEYS, PHONE, shots, status, table } from "./table";
 
 const press = (p: Page, name: string | RegExp) => p.locator(".stage").getByRole("button", { name, exact: true }).click();
 /** Nothing sticks out or needs scrolling. */
@@ -243,3 +243,17 @@ for (const [where, viewport] of [["computer", undefined], ["phone", PHONE]] as c
     await t.close();
   });
 }
+
+test("chess: a draw while in check isn't checkmate", async ({ browser }) => {
+  const t = await table(browser, { g: "chess", seed: 4, opt: {} });
+  const [a, b] = t.pages;
+  const at = (x: string) => (8 - Number(x[1])) * 8 + x.charCodeAt(0) - 97;
+  const line = "e2e4 e7e6 d1e2 d8h4 a2a3 d7d6 a3a4 e8d8 e2e3 b7b6 e3g5 d8e8 g5b5 e8d8 b5g5 d8e8 g5b5 e8d8 b5g5".split(" ");
+  for (const [i, m] of line.entries()) {
+    const x = { type: "move", id: "f0".repeat(16), move: { who: KEYS[i % 2], n: (i >> 1) + 1, data: JSON.stringify([at(m.slice(0, 2)), at(m.slice(2))]) } };
+    for (const p of [a, b]) await p.evaluate(([who, y]) => (window as any).__mock.fromOutside(who, who, y), [KEYS[i % 2], x] as const);
+  }
+  await expect(status(a)).toContainText(/draw/i);
+  await expect(a.locator(".check")).toHaveText("Check");
+  await t.close();
+});

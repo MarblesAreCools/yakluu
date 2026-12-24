@@ -6,7 +6,7 @@
   import { app } from "../app.svelte";
   import { callLineText, calls } from "../calls.svelte";
   import { customEmojis } from "../customEmoji.svelte";
-  import { drafts, giveBack, open, together, type Aside, type Draft } from "../drafts";
+  import { drafts, found, giveBack, open, together, type Aside, type Draft } from "../drafts";
   import { run, suggestions, type Command } from "../games/commands";
   import { games } from "../games/games.svelte";
   import type { Options } from "../games/engine";
@@ -84,15 +84,15 @@
 
   /** What was left here last time. */
   // svelte-ignore state_referenced_locally
-  const left = drafts.get(chat);
+  const was = drafts.get(chat);
   // svelte-ignore state_referenced_locally
   drafts.delete(chat);
-  const still = (m: MessageView | null | undefined) => (m && app.messages[chat]?.find((x) => x.id === m.id)) ?? null;
+  const left = was && found(was, (m) => (m && app.messages[chat]?.find((x) => x.id === m.id)) ?? null);
 
   let text = $state(left?.text ?? "");
   let error = $state<string | null>(null);
-  let replyTo = $state<MessageView | null>(still(left?.replyTo));
-  let editing = $state<MessageView | null>(still(left?.editing));
+  let replyTo = $state<MessageView | null>(left?.replyTo ?? null);
+  let editing = $state<MessageView | null>(left?.editing ?? null);
   /** What was being written when an edit began. */
   let aside: Aside | null = left?.aside ?? null;
   let list: HTMLDivElement | undefined = $state();

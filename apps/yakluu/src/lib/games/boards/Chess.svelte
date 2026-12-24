@@ -56,7 +56,7 @@
 
 {#snippet strip(seat: number)}
   <div class="strip" class:top={seat === top}>
-    {#if check !== -1 && s.next === seat}<b class="check">{s.end ? "Checkmate" : "Check"}</b>{/if}
+    {#if check !== -1 && s.next === seat}<b class="check">{s.end === "mate" ? "Checkmate" : "Check"}</b>{/if}
     <div class="took" role="img" aria-label="{names[seat]} took: {taken(seat).map((c) => named(c)).join(', ') || 'nothing yet'}">
       {#each taken(seat) as c, i (i)}{@render piece(c)}{/each}
     </div>

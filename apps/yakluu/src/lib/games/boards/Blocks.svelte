@@ -95,14 +95,14 @@
     const n = room.round;
     if (n < 0 || me !== 0 || room.count > 0) return;
     const left = names.flatMap((_, i) => (room.out[i] === n ? [] : [i]));
-    if (left.length <= 1) untrack(() => play(left[0] ?? -1));
+    if (left.length <= 1) untrack(() => room.won(left[0] ?? -1, play));
   });
   // svelte-ignore state_referenced_locally
   let n = s.n;
   $effect(() => {
     if (s.n === n) return;
     n = s.n;
-    room.stop();
+    untrack(() => room.over(n));
   });
 
   // Keys and buttons: left and right repeat while held.
@@ -126,10 +126,13 @@
     soft = false;
   }
   onDestroy(release);
+  $effect(() => {
+    if (!playing) release();
+  });
   const KEYS: Record<string, Parameters<typeof press>[0]> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "turn", KeyX: "turn", KeyZ: "back", Space: "drop", ArrowDown: "down", KeyC: "hold", ShiftLeft: "hold" };
   $effect(() => onKeys((e, down) => {
     const k = KEYS[e.code];
-    if (!k || !playing) return false;
+    if (!k || (down && !playing)) return false;
     if (!down) release();
     else if (!e.repeat) press(k);
     return true;

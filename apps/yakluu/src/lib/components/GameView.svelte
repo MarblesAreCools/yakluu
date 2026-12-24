@@ -89,7 +89,7 @@
       <GameIcon id={v.start.g} size={34} />
       <div class="ti"><h2>{def?.name ?? "A new game"}</h2><span class="st" class:mine={played?.turn.includes(v.me)} class:won={played?.result?.win.includes(v.me)} role="status">{statusText(v)}</span></div>
       {#if played && v.me >= 0}
-        {#if played.result}<button class="btn go" disabled={sending} onclick={again}>Play again</button>
+        {#if played.result && adult}<!-- They haven't asked for these. -->{:else if played.result}<button class="btn go" disabled={sending} onclick={again}>Play again</button>
         {:else if v.names.length === 2 && def?.cat !== "party"}
           <button class="btn ghost" class:danger={sure} disabled={sending} onclick={() => (sure ? play("quit") : (sure = true))} onblur={() => (sure = false)}>{sure ? "Sure?" : "Give up"}</button>
         {/if}

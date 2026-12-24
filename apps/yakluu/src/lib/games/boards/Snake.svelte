@@ -53,7 +53,7 @@
         return d;
       }));
       room.send({ k: "f", f: pack(g) });
-      if (ended(g)) play(winner(g));
+      if (ended(g)) room.won(winner(g), play);
       else t = setTimeout(next, pace(g.t));
     };
     t = setTimeout(next, untrack(() => pace(g.t)));
@@ -65,7 +65,7 @@
   $effect(() => {
     if (s.n === n) return;
     n = s.n;
-    room.stop();
+    untrack(() => room.over(n));
   });
 
   const KEYS: Record<string, Dir> = { ArrowUp: 0, KeyW: 0, ArrowRight: 1, KeyD: 1, ArrowDown: 2, KeyS: 2, ArrowLeft: 3, KeyA: 3 };
@@ -90,7 +90,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="field" onpointerdown={(e) => (from = [e.clientX, e.clientY])} onpointermove={swipe} onpointerup={() => (from = null)} onpointercancel={() => (from = null)}>
     <svg viewBox="0 0 {SIZE} {SIZE}" role="img" aria-label="Snakes">
-      {#each g.food as [x, y] (`${x},${y}`)}<circle class="food" cx={x + 0.5} cy={y + 0.5} r="0.36" />{/each}
+      {#each g.food as [x, y], i (i)}<circle class="food" cx={x + 0.5} cy={y + 0.5} r="0.36" />{/each}
       {#each g.snakes as k, i (i)}
         {@const eye = step([0, 0], k.dir)}
         <g class:dead={!k.alive} style:--c="var(--p{i})">

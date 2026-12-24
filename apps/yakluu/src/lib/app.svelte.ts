@@ -182,6 +182,8 @@ class AppState {
     customEmojis.refresh();
     vault.refresh();
     games.reload();
+    // One that's open stays open, however old its message is.
+    for (const [chat, id] of Object.entries(games.open)) this.jumpTo(chat, id).catch(() => {});
   }
 
   /** Phone: sending waits until the computer is reachable. */
