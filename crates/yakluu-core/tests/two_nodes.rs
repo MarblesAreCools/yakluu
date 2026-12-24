@@ -811,6 +811,8 @@ async fn live_folders_and_their_lists_sync() {
         can_edit: false,
         root: Some("/a/Lobby".into()),
         ts: 1,
+        held: false,
+        ended: false,
     };
     a.store.live_share(&share).unwrap();
     let state = |n: usize| LiveState {

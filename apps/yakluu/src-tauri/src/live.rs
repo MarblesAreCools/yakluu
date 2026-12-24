@@ -239,6 +239,16 @@ fn make_parents(root: &Path, path: &str) -> Result<(), String> {
         dir.push(f);
         match std::fs::symlink_metadata(&dir) {
             Ok(m) if m.is_dir() => {
+                let parent = dir.parent().unwrap_or(root).to_path_buf();
+                let real = real_name(&parent, f).map_err(|_| cant_write(path))?;
+                if ignored(&real) {
+                    return Err(in_the_way(f));
+                }
+                // Left as it was, the file would show up under the old name: new
+                // here, and gone from where they have it.
+                if real != f {
+                    std::fs::rename(parent.join(&real), &dir).map_err(|_| cant_write(path))?;
+                }
             }
             Ok(_) => return Err(in_the_way(f)),
             Err(_) => std::fs::create_dir(&dir).map_err(|_| cant_write(path))?,
@@ -1065,14 +1075,14 @@ mod tests {
         std::fs::write(dir.path().join("Maps/kept.txt"), "x").unwrap();
         make_parents(dir.path(), "Maps/deep/one.txt").unwrap();
         assert!(dir.path().join("Maps/deep").is_dir());
-        if dir.path().join("maps").exists() {
-            // A disk that ignores capitals, as Macs and Windows PCs have.
+        // Macs and Windows PCs have disks that ignore capitals.
+        let ignores = dir.path().join("maps").exists();
+        assert_eq!(ignores, cfg!(any(windows, target_os = "macos")));
+        if ignores {
             assert_eq!(real_name(dir.path(), "maps").unwrap(), "Maps");
             make_parents(dir.path(), "maps/one.txt").unwrap();
             assert_eq!(real_name(dir.path(), "maps").unwrap(), "maps");
             assert!(dir.path().join("maps/kept.txt").exists());
-        } else {
-            assert!(cfg!(target_os = "linux"));
         }
     }
 
