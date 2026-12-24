@@ -9,7 +9,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use yakluu_core::apply::{local_delete, local_send};
 use yakluu_core::files::{self, What, FILES_ALPN};
 use yakluu_core::media::{MediaStore, CHUNK};
-use yakluu_core::messenger::{Messenger, UiEvent};
+use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
 use yakluu_core::vault::{self, VaultItem, VaultState, AUTO_FILE, MAX_VAULT_FILE};
 use yakluu_core::{AttState, Attachment, Contact, Key, Store};
 use yakluu_net::{NetMode, Node, CHAT_ALPN};
@@ -39,6 +39,7 @@ fn add(store: &Store, key: Key) {
 }
 
 struct Peer {
+    secret: [u8; 32],
     node: Node,
     store: Arc<Store>,
     media: Arc<MediaStore>,
@@ -57,11 +58,17 @@ impl Peer {
 }
 
 async fn start(secret: [u8; 32], contacts: &[Key]) -> Peer {
-    let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open_in_memory(&[7; 32]).unwrap());
+    store.set_identity(secret);
     for k in contacts {
         add(&store, *k);
     }
+    start_with(secret, store).await
+}
+
+/// With a store from before, but none of its files.
+async fn start_with(secret: [u8; 32], store: Arc<Store>) -> Peer {
+    let dir = tempfile::tempdir().unwrap();
     let media = Arc::new(MediaStore::open(dir.path(), &[7; 32]).unwrap());
     let node = node(secret).await;
     let (m, rx) = Messenger::start(node.clone(), store.clone()).await;
@@ -75,6 +82,7 @@ async fn start(secret: [u8; 32], contacts: &[Key]) -> Peer {
         Box::new(move || Some(f.load(Ordering::Relaxed))),
     );
     Peer {
+        secret,
         node,
         store,
         media,
@@ -512,4 +520,133 @@ async fn vault_files_go_only_to_the_person_they_are_for() {
     assert_eq!(ask(&b).await, Some(1000));
     a.store.vault_remove(&[1; 16]).unwrap();
     assert_eq!(ask(&b).await, None);
+}
+
+// ---- Groups ----
+
+/// A knows B and C, who don't know each other; all three are in a group.
+async fn trio() -> ([Peer; 3], Key, tokio::task::JoinHandle<()>) {
+    let ((sa, ka), (sb, kb), (sc, kc)) = (keys().await, keys().await, keys().await);
+    let a = start(sa, &[kb, kc]).await;
+    let b = start(sb, &[ka]).await;
+    let c = start(sc, &[ka]).await;
+    let hints = meet(&[&a, &b, &c]);
+    let g = yakluu_core::group::create(&a.store, "Map team", &[kb, kc])
+        .unwrap()
+        .id;
+    a.m.notify_outbox(&g);
+    wait_until(|| {
+        [&b, &c]
+            .iter()
+            .all(|p| p.store.group(&g).unwrap().is_some())
+    })
+    .await;
+    ([a, b, c], g, hints)
+}
+
+/// Tells everyone where the others are, for as long as it runs.
+fn meet(all: &[&Peer]) -> tokio::task::JoinHandle<()> {
+    let nodes: Vec<Node> = all.iter().map(|p| p.node.clone()).collect();
+    let hints: Vec<_> = all.iter().map(|p| p.m.addr_hints_for_tests()).collect();
+    tokio::spawn(async move {
+        loop {
+            for n in &nodes {
+                let addr = n.local_addr_for_tests().await;
+                hints.iter().for_each(|h| h(n.public_key(), addr.clone()));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+}
+
+fn has(p: &Peer, id: u8, bytes: &[u8]) -> bool {
+    state(p, id) == Some(AttState::Done)
+        && p.media.read(&[id; 16], 0, bytes.len() as u64).unwrap() == bytes
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_reaches_everyone_in_a_group_once() {
+    let ([a, b, mut c], g, hints) = trio().await;
+    let bytes = data(CHUNK * 20, 3);
+    wait_until(|| c.m.state(&b.key()) == ConnState::Direct).await;
+    let att = stage(&b, 1, &bytes);
+    send(&b, g, vec![att]);
+    wait_until(|| has(&a, 1, &bytes) && has(&c, 1, &bytes)).await;
+    // B was on, so nobody else was asked.
+    assert_eq!(b.m.served_for_tests().len(), 2);
+    assert!(a.m.served_for_tests().is_empty() && c.m.served_for_tests().is_empty());
+    let mut told = false;
+    while let Ok(ev) = c.rx.try_recv() {
+        if let UiEvent::Progress { contact, .. } = ev {
+            assert_eq!(contact, g);
+            told = true;
+        }
+    }
+    assert!(told);
+    hints.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_gives_a_file_on_while_its_author_is_off() {
+    let ([a, b, c], g, hints) = trio().await;
+    c.m.shutdown().await;
+    let (bytes, more) = (data(CHUNK * 8, 3), data(CHUNK * 8, 5));
+    let atts = vec![stage(&b, 1, &bytes), stage(&b, 2, &more)];
+    let msg = send(&b, g, atts);
+    wait_until(|| has(&a, 1, &bytes) && has(&a, 2, &more)).await;
+    b.m.shutdown().await;
+    // C starts again with what it had, and hears of it all from A.
+    let secret = c.secret;
+    let old = c.store.clone();
+    let c = start_with(secret, old).await;
+    let again = meet(&[&a, &c]);
+    wait_until(|| has(&c, 1, &bytes) && has(&c, 2, &more)).await;
+    let served = a.m.served_for_tests();
+    assert_eq!(served.len(), 2, "each asked for once: {served:?}");
+
+    // Someone who isn't in the group gets nothing, nor does a contact asking
+    // for what was said there.
+    let (sd, kd) = keys().await;
+    add(&a.store, kd);
+    a.m.add_contact_runtime(kd);
+    let d = node(sd).await;
+    let addr = a.node.local_addr_for_tests().await;
+    let conn = d
+        .connect_alpn(a.key(), Some(addr), FILES_ALPN)
+        .await
+        .unwrap();
+    assert_eq!(files::request(&conn, att(msg, 1), 0).await.unwrap(), None);
+    hints.abort();
+    again.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_with_a_bad_copy_doesnt_spoil_the_file() {
+    let ([a, b, c], g, hints) = trio().await;
+    let (secret, store) = (b.secret, b.store.clone());
+    c.m.shutdown().await;
+    let bytes = data(CHUNK * 8, 3);
+    let one = stage(&b, 1, &bytes);
+    let msg = send(&b, g, vec![one]);
+    wait_until(|| has(&a, 1, &bytes)).await;
+    b.m.shutdown().await;
+    // A's copy goes bad: right size, wrong bytes.
+    a.media.remove(&[1; 16]);
+    let wrong = data(bytes.len(), 9);
+    a.media.import(&[1; 16], &mut Cursor::new(&wrong)).unwrap();
+    let c = start_with(c.secret, c.store.clone()).await;
+    let again = meet(&[&a, &c]);
+    wait_until(|| !a.m.served_for_tests().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(state(&c, 1), Some(AttState::Fetching), "still wanted");
+    assert_eq!(a.m.served_for_tests().len(), 1, "not asked again and again");
+    // B comes back, with the real one.
+    let b = start_with(secret, store).await;
+    b.media.import(&[1; 16], &mut Cursor::new(&bytes)).unwrap();
+    let all = meet(&[&a, &b, &c]);
+    wait_until(|| has(&c, 1, &bytes)).await;
+    assert!(c.store.message(&msg).unwrap().is_some());
+    for h in [hints, again, all] {
+        h.abort();
+    }
 }

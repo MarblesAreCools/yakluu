@@ -6,10 +6,13 @@
 //! contact that message went to. The receiver writes as bytes arrive (so a cut
 //! connection resumes from what it has) and checks size and BLAKE3 at the end.
 //!
+//! In a group anyone who has a file gives it to the others. Its author is asked
+//! first; whoever else only while the author is off, or doesn't have it.
+//!
 //! Vault files travel the same way with `GetVault { item, offset }`, on a
 //! connection of their own, so a big one doesn't hold up photos in the chat.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -146,7 +149,27 @@ pub struct Files {
     /// Per download: tries in a row that ended early with nothing new, and
     /// mismatches so far (kept across reconnects).
     tries: Mutex<HashMap<AttId, Tries>>,
+    /// Who we have a session with.
+    online: Mutex<HashSet<Key>>,
+    /// Downloads going on, so a file in a group comes from one person at a time.
+    claimed: Mutex<HashSet<[u8; 16]>>,
+    /// Who can't give us a group's file, and until when not to ask.
+    refused: Mutex<HashMap<(Key, AttId), Instant>>,
 }
+
+/// Holds a download until it ends, however it does.
+struct Claim<'a>(&'a Files, [u8; 16]);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.claimed.lock().expect("claimed lock").remove(&self.1);
+    }
+}
+
+/// Someone who doesn't have a file may get it soon.
+const ASK_AGAIN: Duration = Duration::from_secs(20);
+/// Someone whose copy is bad won't get a better one.
+const BAD_COPY: Duration = Duration::from_secs(3600);
 
 #[derive(Default, Clone, Copy)]
 struct Tries {
@@ -182,6 +205,9 @@ impl Files {
             pace: Mutex::new(None),
             served: Mutex::new(Vec::new()),
             tries: Mutex::new(HashMap::new()),
+            online: Mutex::new(HashSet::new()),
+            claimed: Mutex::new(HashSet::new()),
+            refused: Mutex::new(HashMap::new()),
         }
     }
 
@@ -200,8 +226,84 @@ impl Files {
         self.wake_handle(contact, Lane::Vault).notify_one();
     }
 
+    /// The same in a chat: with a contact, or with anyone in a group.
+    pub(crate) fn wake_chat(&self, chat: &Key) {
+        match self.store.group(chat).ok().flatten() {
+            Some(g) => g.members.iter().for_each(|m| self.wake(&m.key)),
+            None => self.wake(chat),
+        }
+    }
+
+    /// Someone came or went: who to ask for a group's files may have changed.
+    pub(crate) fn set_online(&self, peer: &Key, on: bool) {
+        {
+            let mut online = self.online.lock().expect("online lock");
+            if on {
+                online.insert(*peer);
+            } else {
+                online.remove(peer);
+            }
+        }
+        for (_, w) in self.wakes.lock().expect("wakes lock").iter() {
+            w.notify_one();
+        }
+    }
+
+    fn refuse(&self, peer: &Key, att: &AttId, how_long: Duration) {
+        let mut refused = self.refused.lock().expect("refused lock");
+        refused.retain(|_, until| *until > Instant::now());
+        refused.insert((*peer, *att), Instant::now() + how_long);
+    }
+
+    fn has_refused(&self, peer: &Key, att: &AttId) -> bool {
+        let refused = self.refused.lock().expect("refused lock");
+        refused
+            .get(&(*peer, *att))
+            .is_some_and(|until| *until > Instant::now())
+    }
+
+    /// Whether to ask `peer` for a file `author` sent to a group.
+    fn may_ask(&self, peer: &Key, author: &Key, att: &AttId) -> bool {
+        if self.has_refused(peer, att) {
+            return false;
+        }
+        let online = self.online.lock().expect("online lock").contains(author);
+        peer == author || !online || self.has_refused(author, att)
+    }
+
+    /// In a group: who sent the message.
+    fn author(&self, what: &What) -> Option<Key> {
+        let What::Att { msg, .. } = what else {
+            return None;
+        };
+        self.store.message(msg).ok().flatten()?.from
+    }
+
+    /// Someone in a group didn't give us a file. False if that's final, because
+    /// they're the one who sent it and it isn't the first time.
+    fn try_others(&self, peer: &Key, what: &What, how_long: Duration) -> bool {
+        let Some(author) = self.author(what) else {
+            return false;
+        };
+        let id = what.id();
+        if author == *peer {
+            let mut t = self.tries(id);
+            t.stalls += 1;
+            if t.stalls >= MAX_STALLS {
+                return false;
+            }
+            self.set_tries(id, Some(t));
+        }
+        self.refuse(peer, id, how_long);
+        for (_, w) in self.wakes.lock().expect("wakes lock").iter() {
+            w.notify_one();
+        }
+        true
+    }
+
     /// Drops what's kept about someone we no longer talk to.
     pub(crate) fn forget(&self, peer: &Key) {
+        self.set_online(peer, false);
         for lane in [Lane::Chat, Lane::Vault] {
             self.wake_handle(peer, lane).notify_one();
             self.wakes
@@ -311,7 +413,10 @@ impl Files {
                 .message(msg)
                 .ok()
                 .flatten()
-                .filter(|m| m.from_me && m.contact == *peer)
+                .filter(|m| match m.contact == *peer {
+                    true => m.from_me,
+                    false => self.store.in_chat(&m.contact, peer).unwrap_or(false),
+                })
                 .and_then(|m| m.attachments.into_iter().find(|a| a.id == *att))
                 .map(|a| a.size),
             What::Vault(id) => self
@@ -336,7 +441,7 @@ impl Files {
                 .message(msg)
                 .ok()
                 .flatten()
-                .filter(|m| !m.from_me && m.contact == *contact)
+                .filter(|m| !m.from_me && self.store.in_chat(&m.contact, contact).unwrap_or(false))
                 .and_then(|m| m.attachments.into_iter().find(|a| a.id == *att))
                 .map(|a| (a.size, a.hash)),
             What::Vault(id) => self
@@ -424,7 +529,7 @@ impl Files {
             .lock()
             .expect("served lock")
             .push((*what.id(), offset));
-        // Only what I sent, only to the contact it's for, only if I have it all.
+        // Only what I sent to them, or what's in a group with them, and only if I have it all.
         let offer = self.offered(&peer, &what).filter(|size| offset <= *size);
         let (Some(size), Some(media)) = (offer, self.media_for(&what)) else {
             write_ff(&mut send, &FileFrame::NotFound).await?;
@@ -433,13 +538,21 @@ impl Files {
         };
         write_ff(&mut send, &FileFrame::Ok { size }).await?;
         let mut at = offset;
+        // In a group several may be fetching it: there's no one progress to show.
+        let shown = match what {
+            What::Att { msg, .. } => {
+                let m = self.store.message(&msg).ok().flatten();
+                m.is_some_and(|m| m.contact == peer)
+            }
+            What::Vault(_) => true,
+        };
         let mut throttle = Throttle(None);
         while at < size {
             let end = (at + CHUNK as u64).min(size);
             let bytes = media.read(what.id(), at, end).map_err(|_| FileError::Bad)?;
             send.write_all(&bytes).await.map_err(|_| FileError::Lost)?;
             at = end;
-            if throttle.due() || at == size {
+            if shown && (throttle.due() || at == size) {
                 self.progress(&peer, &what, at, size);
             }
             let pace = *self.pace.lock().expect("pace lock");
@@ -464,6 +577,22 @@ impl Files {
         let Some(media) = self.media_for(what) else {
             return Ok(());
         };
+        if !self.claimed.lock().expect("claimed lock").insert(*id) {
+            return Ok(());
+        }
+        let _claim = Claim(self, *id);
+        let author = self.author(what);
+        // From someone who's only passing it on.
+        let helped = author.is_some_and(|a| a != *contact);
+        // Things may have changed since this was queued.
+        if author.is_some_and(|a| !self.may_ask(contact, &a, id)) {
+            return Ok(());
+        }
+        let chat = match what {
+            What::Att { msg, .. } => self.store.message(msg).ok().flatten(),
+            What::Vault(_) => None,
+        };
+        let chat = chat.map_or(*contact, |m| m.contact);
         loop {
             let Some((want_size, want_hash)) = self.wanted(contact, what) else {
                 return Ok(());
@@ -478,7 +607,9 @@ impl Files {
             let start = w.offset();
             let Some((size, mut recv)) = open_get(conn, *what, start).await? else {
                 drop(w);
-                self.give_up(contact, what);
+                if !self.try_others(contact, what, ASK_AGAIN) {
+                    self.give_up(contact, what);
+                }
                 return Ok(());
             };
             let mut done = start;
@@ -490,6 +621,13 @@ impl Files {
                 let want = ((size - done) as usize).min(buf.len());
                 let n = match recv.read(&mut buf[..want]).await {
                     Ok(Some(n)) => n,
+                    _ if helped => {
+                        drop(w);
+                        if done == start {
+                            self.try_others(contact, what, ASK_AGAIN);
+                        }
+                        return Err(FileError::Lost);
+                    }
                     _ => {
                         let mut t = self.tries(id);
                         t.stalls = if done == start { t.stalls + 1 } else { 0 };
@@ -513,7 +651,7 @@ impl Files {
                 }
                 done += n as u64;
                 if throttle.due() {
-                    self.progress(contact, what, done, size);
+                    self.progress(&chat, what, done, size);
                 }
                 if done >= next_check {
                     next_check = done + CHECK_EVERY;
@@ -536,12 +674,17 @@ impl Files {
                 Ok(()) => {
                     self.set_tries(id, None);
                     if self.ended(what, true) {
-                        self.progress(contact, what, size, size);
+                        self.progress(&chat, what, size, size);
                         self.announce(contact, what);
                     } else {
                         // The message went away while the last bytes came in.
                         media.remove(id);
                     }
+                    return Ok(());
+                }
+                Err(MediaError::Mismatch) if helped => {
+                    media.remove(id);
+                    self.try_others(contact, what, BAD_COPY);
                     return Ok(());
                 }
                 Err(MediaError::Mismatch) if self.tries(id).mismatches == 0 => {
@@ -567,7 +710,11 @@ impl Files {
                 .set_att_state(att, AttState::Fetching)
                 .unwrap_or(false)
         {
-            self.wake(contact);
+            self.refused
+                .lock()
+                .expect("refused lock")
+                .retain(|(_, a), _| a != att);
+            self.wake_chat(contact);
         }
     }
 
@@ -595,9 +742,21 @@ impl Files {
         match (lane, self.vault.get()) {
             (Lane::Chat, _) => {
                 let q = self.store.fetch_queue(contact).unwrap_or_default();
-                q.into_iter()
+                let mut out: Vec<_> = q
+                    .into_iter()
                     .map(|(msg, att)| What::Att { msg, att })
-                    .collect()
+                    .collect();
+                for g in self.store.groups_with(contact).unwrap_or_default() {
+                    for (msg, att) in self.store.fetch_queue(&g).unwrap_or_default() {
+                        let what = What::Att { msg, att };
+                        let free = !self.claimed.lock().expect("claimed lock").contains(&att);
+                        let ask = |a| self.may_ask(contact, &a, &att);
+                        if free && self.author(&what).is_some_and(ask) {
+                            out.push(what);
+                        }
+                    }
+                }
+                out
             }
             (Lane::Vault, None) => vec![],
             (Lane::Vault, Some(v)) => {

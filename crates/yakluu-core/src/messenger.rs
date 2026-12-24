@@ -286,6 +286,7 @@ impl Shared {
             self.set_state_locked(rt, contact, state);
         }
         if let Some(f) = self.files.get() {
+            f.set_online(&contact, true);
             f.wake(&contact);
         }
     }
@@ -302,6 +303,9 @@ impl Shared {
             rt.session = None;
             rt.wake.notify_one();
             self.set_state_locked(rt, contact, ConnState::Offline);
+        }
+        if let Some(f) = self.files.get() {
+            f.set_online(&contact, false);
         }
     }
 
@@ -600,7 +604,7 @@ impl Shared {
         while let Some(ev) = rx.recv().await {
             if let Some(f) = self.files.get() {
                 match &ev {
-                    UiEvent::Arrived { contact, .. } => f.wake(contact),
+                    UiEvent::Arrived { contact, .. } => f.wake_chat(contact),
                     UiEvent::MessageRemoved { .. } => f.sweep(),
                     UiEvent::Vault { contact, .. } => {
                         f.sweep_vault();
@@ -734,6 +738,11 @@ impl Messenger {
             return;
         }
         files.sweep();
+        for (k, rt) in s.lock().iter() {
+            if rt.live_conn().is_some() {
+                files.set_online(k, true);
+            }
+        }
         let weak: Weak<Shared> = Arc::downgrade(s);
         let incoming = s.node.route(FILES_ALPN, move |k| {
             weak.upgrade().is_some_and(|s| s.is_known(k))

@@ -244,6 +244,13 @@ impl Store {
         Ok(g.is_some_and(|g| g.standing == Standing::In && g.has(key)))
     }
 
+    /// The groups I'm in with `key`.
+    pub(crate) fn groups_with(&self, key: &Key) -> Result<Vec<GroupId>, StoreError> {
+        let all = self.all_groups()?;
+        let with = |g: &&Group| g.standing == Standing::In && g.has(key);
+        Ok(all.iter().filter(with).map(|g| g.id).collect())
+    }
+
     /// Who hasn't confirmed one of my group messages yet.
     pub fn waiting_for(&self, id: &MsgId) -> Result<Vec<Key>, StoreError> {
         let db = self.db();
