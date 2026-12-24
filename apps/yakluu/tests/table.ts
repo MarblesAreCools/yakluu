@@ -48,15 +48,19 @@ export async function table(browser: Browser, start: Omit<Start, "players">, o: 
       await route.fulfill({ response: res, headers: { ...res.headers(), "content-security-policy": CSP } });
     });
   }
-  await Promise.all(pages.map(async (page, i) => {
+  await Promise.all(pages.map(async (page) => {
     await page.goto("/");
     await page.evaluate(() => ((window as any).__mock.outside = (x: unknown) => (window as any).goesOut(x)));
     const card = page.locator(".game");
     if (n > 2) await page.getByRole("button", { name: /Map team/ }).click();
-    else if (!(await card.isVisible())) await page.locator("nav .dm").first().click();
+    else {
+      // A phone starts with the list of chats, a computer with the chat.
+      const dm = page.locator("nav .dm").first();
+      await expect(card.or(dm).filter({ visible: true }).first()).toBeVisible();
+      if (!(await card.isVisible()) && (await dm.isVisible())) await dm.click({ timeout: 3000 }).catch(() => {});
+    }
     await card.click();
     await expect(page.locator(".view")).toBeVisible();
-    void i;
   }));
   return { pages, close: async () => void (await Promise.all(pages.map((p) => p.context().close()))) };
 }
