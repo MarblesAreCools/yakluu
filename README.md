@@ -347,4 +347,4 @@ your own computer, encrypted, with the key kept in your system keychain.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The word lists come from [other people's work](THIRD-PARTY.md), also MIT.

@@ -34,8 +34,10 @@ export async function deal(g: string, opt: Options, before: GameItem[], seed: nu
   for (const b of before) {
     const s = parseStart(b.start);
     if (!s || s.g !== g || s.opt.lens !== lens.join() || gameOf(g)!.decks!(s.opt).join() !== names.join()) continue;
-    // Each question takes at least two moves; one more may be showing.
-    const end = Number(s.opt.at) + (b.moves ? Math.floor(b.moves / 2) + 1 : 0);
+    // One player may have made all the moves, one for each question, and be looking at
+    // the next. Better to skip a few than to ask one twice.
+    const [rounds, each] = gameOf(g)!.draws?.(s.opt, s.players.length) ?? [Number(s.opt.rounds), 1];
+    const end = Number(s.opt.at) + (b.moves ? Math.min(b.moves + 1, rounds) * each : 0);
     if (at === 0 && key === seed) key = Number(s.opt.key);
     if (Number(s.opt.key) === key) at = Math.max(at, end || 0);
   }

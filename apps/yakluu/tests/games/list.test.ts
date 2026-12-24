@@ -59,7 +59,7 @@ test("one that was hardly played gives its questions back", async () => {
   const o = await deal("rather", opt, [], 1);
   const start = JSON.stringify({ g: "rather", seed: 1, players: ["a", "b"], opt: o });
   assert.equal((await deal("rather", opt, [{ id: "x", start, moves: 0 }], 2)).at, 0);
-  assert.equal((await deal("rather", opt, [{ id: "x", start, moves: 5 }], 2)).at, 3);
+  assert.equal((await deal("rather", opt, [{ id: "x", start, moves: 5 }], 2)).at, 6);
 });
 
 test("an app with fewer questions says so", async () => {
@@ -74,4 +74,22 @@ test("every game is there", () => {
     for (const f of files) assert.ok(existsSync(new URL(`../../src/lib/games/${f}`, import.meta.url)), `${g.id}: ${f}`);
     assert.deepEqual(Object.keys(options(g)), (g.options ?? []).map((o) => o.key));
   }
+});
+
+test("the next game starts after every question anyone may have seen", async () => {
+  const chat = async (g: string, opt: Options, players: number, moves: number) => {
+    const first: Start = { g, seed: 1, players: Array.from({ length: players }, (_, i) => String(i).repeat(64)), opt: await deal(g, opt, [], 1) };
+    const next = await deal(g, opt, [{ id: "a", start: JSON.stringify(first), moves }], 2);
+    assert.equal(next.key, first.opt.key);
+    return Number(next.at) - Number(first.opt.at);
+  };
+  const trivia = { topic: "mix", rounds: 10 };
+  assert.equal(await chat("trivia", trivia, 2, 0), 0, "nobody opened it");
+  // One player may have made all the moves, and is looking at one more.
+  assert.equal(await chat("trivia", trivia, 2, 4), 5);
+  assert.equal(await chat("trivia", trivia, 2, 20), 10, "never more than it had");
+  // Three words to choose from for each drawing.
+  assert.equal(await chat("draw", { level: "easy", turns: 2 }, 3, 2), 9);
+  assert.equal(await chat("draw", { level: "easy", turns: 2 }, 3, 90), 18);
+  assert.equal(await chat("word", { lang: "en", words: 3 }, 2, 30), 3);
 });

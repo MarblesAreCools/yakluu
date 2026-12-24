@@ -30,6 +30,9 @@ export interface Game {
   options?: Option[];
   /** Question sets it draws from, without repeats in a chat (see deck.ts). */
   decks?: (opt: Options) => string[];
+  /** How many it draws from each: rounds, and how many for one round. Without it, the
+      `rounds` option and 1. */
+  draws?: (opt: Options, players: number) => [number, number];
   /** Everyone has to be there at the same time. */
   live?: true;
   rules: () => Promise<{ rules: Rules<any, any>; score?: (s: any) => (string | number)[] }>;
@@ -71,7 +74,7 @@ export const GAMES: Game[] = [
     rules: () => import("./rules/lie.ts"), board: () => import("./boards/Lie.svelte") },
 
   { id: "word", name: "Word Duel", blurb: "Six tries to find the word", cat: "words", min: 2, max: 10, also: ["wordle", "wordlebattle"],
-    options: [lang, { key: "words", label: "Words", values: [[3, "3"], [1, "1"], [5, "5"]] }], decks: (o) => [`word/${o.lang}`],
+    options: [lang, { key: "words", label: "Words", values: [[3, "3"], [1, "1"], [5, "5"]] }], decks: (o) => [`word/${o.lang}`], draws: (o) => [Number(o.words), 1],
     rules: () => import("./rules/word.ts"), board: () => import("./boards/Word.svelte") },
   { id: "hangman", name: "Hangman", blurb: "Set a word, the other guesses letters", cat: "words", ...duel, also: ["guesstheword"],
     options: [rounds(2, 4, 6)],
@@ -87,7 +90,7 @@ export const GAMES: Game[] = [
     rules: () => import("./rules/trivia.ts"), board: () => import("./boards/Trivia.svelte") },
   { id: "draw", name: "Draw and Guess", blurb: "Draw it, no letters allowed", cat: "words", min: 2, max: 10, also: ["pictionary", "skribbl", "sketch"],
     options: [{ key: "level", label: "Words", values: [["easy", "Easy"], ["hard", "Hard"]] }, { key: "turns", label: "Drawings each", values: [[2, "2"], [1, "1"], [3, "3"]] }],
-    decks: (o) => [`draw/${o.level}`],
+    decks: (o) => [`draw/${o.level}`], draws: (o, players) => [players * Number(o.turns), 3],
     rules: () => import("./rules/draw.ts"), board: () => import("./boards/Draw.svelte") },
 
   { id: "four", name: "Four in a Row", blurb: "Drop discs, line up four", cat: "board", ...duel, also: ["connect4", "connectfour", "4inarow"],

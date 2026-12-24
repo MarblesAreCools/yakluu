@@ -146,7 +146,7 @@ class Games {
     const list = await api.gameList(chat);
     const known: string | undefined = JSON.parse(read(DECKS) ?? "{}")[`${chat}/${def.id}/${def.decks!(picked)}`];
     // Nobody can say how far it got: take it as played to the end.
-    const gone = known && !list.some((g) => g.start === known) ? [{ id: "", start: known, moves: 2 * Number(parseStart(known)?.opt.rounds ?? 10) }] : [];
+    const gone = known && !list.some((g) => g.start === known) ? [{ id: "", start: known, moves: 1e6 }] : [];
     return deal(def.id, picked, [...list, ...gone], seed);
   }
 
