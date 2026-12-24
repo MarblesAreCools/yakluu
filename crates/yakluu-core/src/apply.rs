@@ -4,6 +4,7 @@ use crate::avatar::validate_avatar;
 use crate::emoji::{
     names_in, reaction_name, resolve, usable, valid_refs, EmojiHash, EmojiRef, MAX_EMOJI_REFS,
 };
+use crate::group;
 use crate::model::{
     clean_file_name, new_id, now_ms, Attachment, Event, EventBody, Key, LinkPreview, Message,
     MessageStatus, MsgId, Profile, Snapshot, MAX_ATTACHMENTS, MAX_FILE, MAX_THUMB,
@@ -20,7 +21,7 @@ pub const GRACE: i64 = 24 * 3600 * 1000;
 /// A peer's timestamp, never later than my own clock: a wrong or hostile
 /// clock can't sort messages above mine, push mine out of the 1000 kept, or
 /// win every pin.
-fn peer_ts(ts: i64) -> i64 {
+pub(crate) fn peer_ts(ts: i64) -> i64 {
     ts.clamp(0, now_ms())
 }
 
@@ -32,7 +33,7 @@ fn about(body: &EventBody) -> Option<&MsgId> {
         | EventBody::Delete { id }
         | EventBody::React { id, .. }
         | EventBody::Pin { id, .. } => Some(id),
-        EventBody::Profile { .. } => None,
+        EventBody::Profile { .. } | EventBody::Group(_) => None,
     }
 }
 
@@ -46,6 +47,16 @@ pub enum ApplyError {
     NotFound,
     #[error("That emoji isn't available any more.")]
     NoEmoji,
+    #[error("You're not in this group any more.")]
+    NotInGroup,
+    #[error("Only the person who made the group can do that.")]
+    NotOwner,
+    #[error("Give the group a name of up to 50 characters.")]
+    BadGroupName,
+    #[error("A group has 2 to 10 people, you included.")]
+    GroupSize,
+    #[error("You're in too many groups. Leave one first.")]
+    TooManyGroups,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -58,11 +69,18 @@ pub struct Applied {
     pub changed: Vec<MsgId>,
     pub removed: Vec<MsgId>,
     pub profile: bool,
+    /// Groups whose name, people or my place in them changed.
+    pub groups: Vec<Key>,
+    /// Something was queued for others in a group.
+    pub passed_on: bool,
 }
 
 impl Applied {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.removed.is_empty() && !self.profile
+        self.changed.is_empty()
+            && self.removed.is_empty()
+            && !self.profile
+            && self.groups.is_empty()
     }
 }
 
@@ -133,7 +151,9 @@ fn prune_emojis(m: &mut Message) {
         in_text.contains(&e.name.as_str())
             || m.reactions
                 .iter()
-                .any(|r| reaction_name(&r.0) == Some(e.name.as_str()))
+                .map(|r| &r.0)
+                .chain(m.others.iter().map(|r| &r.0))
+                .any(|r| reaction_name(r) == Some(e.name.as_str()))
     };
     m.emojis = refs.iter().filter(|e| keep(e)).cloned().collect();
 }
@@ -171,15 +191,21 @@ fn own(store: &Store, id: &MsgId) -> Result<Message, ApplyError> {
 
 fn queue(store: &Store, contact: &Key, body: EventBody) -> Result<(), ApplyError> {
     let now = now_ms();
-    store.enqueue(
-        contact,
-        &Event {
-            id: new_id(now),
-            ts: now,
-            body,
-        },
-    )?;
-    Ok(())
+    post(store, contact, new_id(now), now, body)
+}
+
+/// Queues an event to the contact, or to everyone in the group.
+fn post(
+    store: &Store,
+    chat: &Key,
+    id: [u8; 16],
+    ts: i64,
+    body: EventBody,
+) -> Result<(), ApplyError> {
+    match store.group(chat)? {
+        Some(g) => group::post_chat(store, &g, id, ts, body),
+        None => Ok(store.enqueue(chat, &Event { id, ts, body })?),
+    }
 }
 
 /// Stores a new outgoing message and queues it. The event id is the message id,
@@ -226,25 +252,26 @@ pub fn local_send_trimmed(
         grace_until: None,
         status: MessageStatus::Waiting,
         reactions: vec![],
+        from: None,
+        others: vec![],
         attachments,
         preview: preview.and_then(LinkPreview::trimmed),
         emojis,
     };
     store.atomically(|| {
         store.upsert_message(&m)?;
-        store.enqueue(
+        post(
+            store,
             contact,
-            &Event {
+            id,
+            now,
+            EventBody::Msg {
                 id,
-                ts: now,
-                body: EventBody::Msg {
-                    id,
-                    body: m.body.clone(),
-                    reply_to,
-                    attachments: m.attachments.clone(),
-                    preview: m.preview.clone(),
-                    emojis: m.emojis.clone(),
-                },
+                body: m.body.clone(),
+                reply_to,
+                attachments: m.attachments.clone(),
+                preview: m.preview.clone(),
+                emojis: m.emojis.clone(),
             },
         )?;
         let removed = trim(store, contact, now, false)?;
@@ -301,6 +328,9 @@ pub fn local_delete(store: &Store, id: &MsgId) -> Result<Key, ApplyError> {
             if about(&ev.body) == Some(id) {
                 store.ack(&m.contact, &ev.id)?;
             }
+        }
+        if let Some(g) = store.group(&m.contact)? {
+            group::unsend(store, &g, id)?;
         }
         // Still sent, in case the message was already in flight.
         queue(store, &m.contact, EventBody::Delete { id: *id })?;
@@ -405,7 +435,7 @@ fn broadcast_profile(store: &Store, profile: &Profile, name: &str) -> Result<(),
             },
         )?;
     }
-    Ok(())
+    group::broadcast_name(store, name)
 }
 
 pub fn mark_delivered(store: &Store, id: &MsgId) -> Result<Option<Message>, ApplyError> {
@@ -444,16 +474,31 @@ pub fn apply_remote(store: &Store, contact: &Key, ev: &Event) -> Result<Applied,
 }
 
 fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applied, ApplyError> {
-    let ts = peer_ts(ev.ts);
-    let mut out = Applied::default();
-    if store.contact(contact)?.is_none() {
-        return Ok(out);
+    if let EventBody::Group(signed) = &ev.body {
+        return group::apply(store, contact, ev, signed);
     }
+    if store.contact(contact)?.is_none() {
+        return Ok(Applied::default());
+    }
+    apply_chat(store, contact, None, peer_ts(ev.ts), &ev.body)
+}
+
+/// Applies what someone else did in `chat`: the contact it belongs to, or, in a
+/// group, the member `author`.
+pub(crate) fn apply_chat(
+    store: &Store,
+    contact: &Key,
+    author: Option<&Key>,
+    ts: i64,
+    body: &EventBody,
+) -> Result<Applied, ApplyError> {
+    let mut out = Applied::default();
+    let wrote = |m: &Message| !m.from_me && m.from.as_ref() == author;
     // The message, if it exists and belongs to this conversation.
     let theirs = |id: &MsgId| -> Result<Option<Message>, ApplyError> {
         Ok(store.message(id)?.filter(|m| m.contact == *contact))
     };
-    match &ev.body {
+    match body {
         EventBody::Msg {
             id,
             body,
@@ -483,6 +528,8 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                 grace_until: None,
                 status: MessageStatus::Received,
                 reactions: vec![],
+                from: author.copied(),
+                others: vec![],
                 attachments,
                 preview: preview.clone(),
                 emojis: emojis.clone(),
@@ -494,7 +541,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
         EventBody::Edit { id, body, emojis } => {
             check_body(body)?;
             check_refs(emojis)?;
-            if let Some(mut m) = theirs(id)?.filter(|m| !m.from_me) {
+            if let Some(mut m) = theirs(id)?.filter(wrote) {
                 let before = m.clone();
                 set_text(&mut m, body, emojis.clone());
                 m.edited = true;
@@ -505,7 +552,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
             }
         }
         EventBody::Delete { id } => {
-            if theirs(id)?.filter(|m| !m.from_me).is_some() {
+            if theirs(id)?.filter(wrote).is_some() {
                 store.delete_forever(id)?;
                 out.removed.push(*id);
             }
@@ -518,18 +565,31 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
         } => {
             check_emoji(emoji)?;
             if let Some(mut m) = theirs(id)? {
-                let before = m.reactions.clone();
-                let exists = m.reactions.iter().any(|r| r.0 == *emoji && !r.1);
-                let theirs_count = m.reactions.iter().filter(|r| !r.1).count();
+                let before = (m.reactions.clone(), m.others.clone());
+                let (exists, theirs_count) = match author {
+                    None => (
+                        m.reactions.iter().any(|r| r.0 == *emoji && !r.1),
+                        m.reactions.iter().filter(|r| !r.1).count(),
+                    ),
+                    Some(a) => (
+                        m.others.iter().any(|r| r.0 == *emoji && r.1 == *a),
+                        m.others.iter().filter(|r| r.1 == *a).count(),
+                    ),
+                };
                 if *on && !exists && theirs_count >= MAX_REACTIONS {
                     return Ok(out);
                 }
                 if let (true, Some(name), Some(hash)) = (*on, reaction_name(emoji), custom) {
                     add_ref(&mut m, name, *hash);
                 }
-                set_reaction(&mut m, emoji, false, *on);
+                match author {
+                    None => set_reaction(&mut m, emoji, false, *on),
+                    Some(a) if !*on => m.others.retain(|r| !(r.0 == *emoji && r.1 == *a)),
+                    Some(a) if !exists => m.others.push((emoji.clone(), *a)),
+                    Some(_) => {}
+                }
                 prune_emojis(&mut m);
-                if m.reactions != before {
+                if (&m.reactions, &m.others) != (&before.0, &before.1) {
                     store.upsert_message(&m)?;
                     out.changed.push(*id);
                 }
@@ -576,6 +636,8 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
                         grace_until: None,
                         status: MessageStatus::Received,
                         reactions: vec![],
+                        from: author.copied(),
+                        others: vec![],
                         attachments,
                         preview: snap.preview.clone(),
                         emojis: snap.emojis.clone(),
@@ -594,6 +656,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
             store.set_contact_profile(contact, Some(name.to_string()), avatar)?;
             out.profile = true;
         }
+        EventBody::Group(_) => return Err(ApplyError::Invalid),
     }
     Ok(out)
 }

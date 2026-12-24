@@ -100,6 +100,7 @@ pub struct Store {
     /// Held for the length of `atomically`, so two transactions can't nest.
     tx: Mutex<()>,
     pub(crate) vault_rev: AtomicU64,
+    pub(crate) identity: std::sync::OnceLock<iroh::SecretKey>,
 }
 
 impl Store {
@@ -130,10 +131,12 @@ impl Store {
         db.execute_batch(SCHEMA_V5).map_err(io)?;
         db.execute_batch(SCHEMA_V6).map_err(io)?;
         db.execute_batch(crate::vault::SCHEMA_V7).map_err(io)?;
+        db.execute_batch(crate::group::SCHEMA_V8).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
             vault_rev: AtomicU64::new(0),
+            identity: std::sync::OnceLock::new(),
         })
     }
 
@@ -203,6 +206,16 @@ impl Store {
         db.execute("DELETE FROM emojis WHERE owner = ?1", [&key[..]])
             .map_err(io)?;
         db.execute("DELETE FROM vault WHERE contact = ?1", [&key[..]])
+            .map_err(io)?;
+        Ok(())
+    }
+
+    /// Deletes a chat's messages, pins included, and its unread count.
+    pub(crate) fn drop_chat(&self, chat: &Key) -> Result<(), StoreError> {
+        let db = self.db();
+        db.execute("DELETE FROM messages WHERE contact = ?1", [&chat[..]])
+            .map_err(io)?;
+        db.execute("DELETE FROM unread WHERE contact = ?1", [&chat[..]])
             .map_err(io)?;
         Ok(())
     }
@@ -940,6 +953,8 @@ mod tests {
             grace_until: None,
             status: MessageStatus::Waiting,
             reactions: vec![],
+            from: None,
+            others: vec![],
             attachments: vec![],
             preview: None,
             emojis: vec![],
@@ -989,7 +1004,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, 8);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -1020,7 +1035,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, 8);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -1300,7 +1315,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, 8);
         s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
     }
@@ -1363,7 +1378,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, 8);
         s.save_gif(&gif(1, GifKind::Upload, 1)).unwrap();
         assert_eq!(s.saved_gifs(GifKind::Upload).unwrap().len(), 1);
     }
@@ -1385,7 +1400,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 7);
+        assert_eq!(v, 8);
         assert!(s.add_my_emoji("cat", b"img", 1).unwrap());
     }
 

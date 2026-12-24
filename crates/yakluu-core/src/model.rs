@@ -285,6 +285,12 @@ pub struct Message {
     /// The custom emoji behind the `:name:`s in the text and the reactions.
     #[serde(default)]
     pub emojis: Vec<EmojiRef>,
+    /// In a group, who wrote it (None if I did).
+    #[serde(default)]
+    pub from: Option<Key>,
+    /// In a group, the others' reactions; `reactions` has mine.
+    #[serde(default)]
+    pub others: Vec<(String, Key)>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
@@ -350,6 +356,8 @@ pub enum EventBody {
         #[serde(with = "b64", default)]
         avatar: Option<Vec<u8>>,
     },
+    /// Something in a group, signed by whoever did it.
+    Group(crate::group::Signed),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
