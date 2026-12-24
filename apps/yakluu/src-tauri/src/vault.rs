@@ -1,7 +1,7 @@
 //! The vault on this computer: adding files and folders for someone, listing
 //! what's there, and saving copies. The rules and the syncing are in the core.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -240,8 +240,13 @@ pub fn vault_add_impl(
     if !valid_folder(&folder) {
         return Err("That folder name is too long, or has too many folders in it.".into());
     }
-    let note = note.trim();
-    if !valid_note(note) {
+    let note: String = note
+        .trim()
+        .replace("\r\n", "\n")
+        .chars()
+        .map(|c| if c.is_control() && c != '\n' { ' ' } else { c })
+        .collect();
+    if !valid_note(&note) {
         return Err(format!("Keep the note under {MAX_VAULT_NOTE} characters."));
     }
     let mut found = Vec::new();
@@ -258,6 +263,8 @@ pub fn vault_add_impl(
     let mut items: Vec<VaultItem> = Vec::new();
     let mut skipped = 0;
     let discard = |items: &[VaultItem]| items.iter().for_each(|i| r.vault_staged.remove(&i.id));
+    // What each name in this add stands for, and its hash.
+    let mut taken: HashMap<(String, String), (&Path, [u8; 32])> = HashMap::new();
     for f in &found {
         let id: VaultId = rand::random();
         let kept = std::fs::File::open(&f.path)
@@ -274,11 +281,32 @@ pub fn vault_add_impl(
                 });
             }
         };
+        // Two files that only share a name aren't versions of each other. Some
+        // disks don't tell capitals apart.
+        let slot = |name: &str| (f.folder.to_lowercase(), name.to_lowercase());
+        let mut n = 1;
+        let (name, again) = loop {
+            let name = numbered(&f.name, n);
+            match taken.get(&slot(&name)) {
+                Some((path, h)) if *path == f.path || *h == hash => break (name, true),
+                Some(_) => n += 1,
+                None => break (name, false),
+            }
+        };
+        if again || !valid_name(&name) {
+            r.vault_staged.remove(&id);
+            if again {
+                skipped += 1;
+                continue;
+            }
+            discard(&items);
+            return Err(format!("The name “{}” is too long.", f.name));
+        }
+        taken.insert(slot(&name), (&f.path, hash));
         // The same file again (a folder dropped twice) isn't a new version.
         let newest = mine
             .iter()
-            .chain(&items)
-            .rfind(|i| i.folder == f.folder && i.name == f.name);
+            .rfind(|i| i.folder == f.folder && i.name == name);
         if newest.is_some_and(|i| i.hash == hash) {
             r.vault_staged.remove(&id);
             skipped += 1;
@@ -287,11 +315,11 @@ pub fn vault_add_impl(
         items.push(VaultItem {
             id,
             folder: f.folder.clone(),
-            name: f.name.clone(),
+            name,
             size,
             hash,
             ts: now_ms(),
-            note: note.into(),
+            note: note.clone(),
         });
     }
     if !items.is_empty() {
@@ -329,17 +357,19 @@ pub fn vault_remove_impl(core: &AppCore, ids: &[String]) -> Result<(), String> {
 
 // ---- Saving ----
 
-/// `name`, or `name (2)` and so on, whichever isn't there yet.
+/// `name`, then `name (2)` and so on.
+fn numbered(name: &str, n: u32) -> String {
+    match name.rsplit_once('.') {
+        _ if n == 1 => name.into(),
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+/// `name`, or the first number of it that isn't there yet.
 fn unused(dir: &Path, name: &str) -> PathBuf {
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
-        _ => (name, String::new()),
-    };
     (1..)
-        .map(|n| match n {
-            1 => dir.join(name),
-            n => dir.join(format!("{stem} ({n}){ext}")),
-        })
+        .map(|n| dir.join(numbered(name, n)))
         .find(|p| std::fs::symlink_metadata(p).is_err())
         .expect("numbers don't run out")
 }
@@ -407,6 +437,7 @@ pub fn save_to(
         return Err(CANT_SAVE.into());
     }
     let top = unused(dir, name);
+    let mut into = Vec::new();
     for row in &rows {
         let inside = match row.item.folder.strip_prefix(base) {
             Some("") => "",
@@ -415,8 +446,23 @@ pub fn save_to(
         };
         let mut to = top.clone();
         to.extend(inside.split('/').filter(|p| !p.is_empty()));
-        std::fs::create_dir_all(&to).map_err(|_| CANT_SAVE.to_string())?;
-        save_one(&r.vault, row, &to)?;
+        into.push(to);
+    }
+    // Fails if it's there after all, so what's cleaned up below is ours.
+    std::fs::create_dir(&top).map_err(|_| CANT_SAVE.to_string())?;
+    let write = || -> Result<(), String> {
+        // Every folder first: a file with the name of one gets a number instead.
+        for to in &into {
+            std::fs::create_dir_all(to).map_err(|_| CANT_SAVE.to_string())?;
+        }
+        for (row, to) in rows.iter().zip(&into) {
+            save_one(&r.vault, row, to)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_dir_all(&top);
+        return Err(e);
     }
     Ok(top)
 }
@@ -612,6 +658,79 @@ mod tests {
         // A folder the items aren't in.
         assert!(save_to(&core, &ids, Some("Map/v2/Lob"), &out).is_err());
         assert!(save_to(&core, &ids, Some("../x"), &out).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_file_and_a_folder_of_one_name_both_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path()).await;
+        let one = file(dir.path().join("1/data"), b"file");
+        add(&core, &[one], "Map").unwrap();
+        let two = file(dir.path().join("2/x.txt"), b"inside");
+        add(&core, &[two], "Map/data").unwrap();
+        // Oldest first, so the file would take the folder's name.
+        let ids: Vec<_> = vault_list_impl(&core)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .map(|i| i.id)
+            .collect();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let top = save_to(&core, &ids, Some("Map"), &out).unwrap();
+        let read = |p: &str| std::fs::read_to_string(top.join(p)).unwrap();
+        assert_eq!(read("data/x.txt"), "inside");
+        assert_eq!(read("data (2)"), "file");
+
+        // One that isn't here: nothing half done is left behind.
+        let store = &core.running().unwrap().store;
+        let gone = VaultItem {
+            folder: "Map".into(),
+            ..theirs(9, "gone.txt")
+        };
+        store.vault_merge(&SOFIA, &[gone], 1).unwrap();
+        let mut ids = ids;
+        ids.push(hex::encode([9; 16]));
+        assert_eq!(
+            save_to(&core, &ids, Some("Map"), &out).unwrap_err(),
+            NOT_HERE
+        );
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn files_added_together_never_hide_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path()).await;
+        let paths = [
+            file(dir.path().join("a/config.json"), b"one"),
+            file(dir.path().join("b/config.json"), b"two"),
+            file(dir.path().join("c/Config.json"), b"three"),
+            file(dir.path().join("d/config.json"), b"one"),
+        ];
+        let count = |added, skipped| VaultAdded { added, skipped };
+        assert_eq!(add(&core, &paths, "").unwrap(), count(3, 1));
+        let want = ["Config (3).json", "config (2).json", "config.json"];
+        assert_eq!(listed(&core), want);
+        // Again, unchanged: each finds itself.
+        assert_eq!(add(&core, &paths, "").unwrap(), count(0, 4));
+        // A new version of one goes to that one.
+        file(dir.path().join("b/config.json"), b"two, changed");
+        assert_eq!(add(&core, &paths, "").unwrap(), count(1, 3));
+        let mut want = want.to_vec();
+        want.insert(1, "config (2).json");
+        assert_eq!(listed(&core), want);
+    }
+
+    #[tokio::test]
+    async fn a_pasted_note_becomes_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core(dir.path()).await;
+        let path = file(dir.path().join("a.txt"), b"x");
+        let to = hex::encode(SOFIA);
+        vault_add_impl(&core, &to, &[path], "", "fixed\tlights\r\nnew sky").unwrap();
+        let note = &vault_list_impl(&core).unwrap()[0].note;
+        assert_eq!(note, "fixed lights\nnew sky");
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@
   import { app } from "../app.svelte";
   import { callLineText, calls } from "../calls.svelte";
   import { customEmojis } from "../customEmoji.svelte";
+  import { drafts } from "../drafts";
   import { d, motion } from "../motion.svelte";
   import { addPoster, mediaPreview, saveFile, MAX_FILE, MAX_FILES, present, stagedUrl, tooBig, tooMany, upload } from "../media";
   import { isWeb } from "../transport";
@@ -37,16 +38,23 @@
   };
   const MAX_BODY = 4000;
 
-  let text = $state("");
+  /** What was left here last time. */
+  // svelte-ignore state_referenced_locally
+  const left = drafts.get(contact.key);
+  // svelte-ignore state_referenced_locally
+  drafts.delete(contact.key);
+  const still = (m: MessageView | null | undefined) => (m && app.messages[contact.key]?.find((x) => x.id === m.id)) ?? null;
+
+  let text = $state(left?.text ?? "");
   let error = $state<string | null>(null);
-  let replyTo = $state<MessageView | null>(null);
-  let editing = $state<MessageView | null>(null);
+  let replyTo = $state<MessageView | null>(still(left?.replyTo));
+  let editing = $state<MessageView | null>(still(left?.editing));
   let list: HTMLDivElement | undefined = $state();
   let box: HTMLTextAreaElement | undefined = $state();
   let pill = $state(false);
   let menu = $state<{ id: string; x: number; y: number; att?: string } | null>(null);
   /** Files waiting to go with the next message. */
-  let chips = $state<Chip[]>([]);
+  let chips = $state<Chip[]>(left?.chips ?? []);
   const adding = $derived(chips.some((c) => c.uploading !== undefined));
   let fileInput: HTMLInputElement | undefined = $state();
   /** The photo viewer, open at one photo of this chat. */
@@ -332,12 +340,15 @@
     };
   });
 
-  // Files left in the composer when the chat closes aren't kept.
+  // What's in the composer is kept until the chat is opened again.
   // Uploads still on their way are dropped as they finish.
   let closed = false;
+  /** Files in the message being sent right now. */
+  const going = new Set<string>();
   onDestroy(() => {
     closed = true;
-    for (const c of chips) if (c.uploading === undefined) removeChip(c);
+    const ready = chips.filter((c) => c.uploading === undefined && !going.has(c.id));
+    if (text || ready.length || replyTo) drafts.set(contact.key, { text, chips: ready, replyTo, editing });
   });
 
   const showRelay = $derived(contact.state === "relay" && !app.relayDismissed[contact.key]);
@@ -431,6 +442,7 @@
     const reply = replyTo;
     const preview = !target && card && body.includes(card.url) ? card.url : null;
     // Clear now, so a second Enter can't resend and typing during the send is kept.
+    for (const c of files) going.add(c.id);
     text = "";
     card = null;
     cardOff = null;
@@ -446,6 +458,7 @@
       }
     } catch (e) {
       error = errText(e);
+      if (closed && !drafts.has(contact.key)) drafts.set(contact.key, { text: draft, chips: files, replyTo: reply, editing: target });
       // Put it back so nothing is lost, unless they've already started something new.
       if (!text) {
         text = draft;
@@ -453,6 +466,7 @@
         replyTo = reply;
       }
     } finally {
+      going.clear();
       sending = false;
     }
   }

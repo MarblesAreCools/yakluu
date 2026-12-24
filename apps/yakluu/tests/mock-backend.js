@@ -150,7 +150,8 @@
       vaultSeen = Math.max(vaultSeen, ts);
       return null;
     },
-    vault_add: ({ contact, paths, folder, note }) => {
+    vault_add: async ({ contact, paths, folder, note }) => {
+      if (cfg.vault_add_ms) await new Promise((r) => setTimeout(r, cfg.vault_add_ms));
       const bad = paths.find((p) => p.endsWith(".huge"));
       if (bad) throw `“${bad.split("/").pop()}” is bigger than 2 GB.`;
       const ts = Date.now();

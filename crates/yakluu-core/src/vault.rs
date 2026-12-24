@@ -301,33 +301,33 @@ impl Store {
         contact: &Key,
         free: Option<u64>,
     ) -> Result<(Vec<VaultId>, bool), StoreError> {
-        let mut rows =
-            self.vault_query("hidden = 0 AND mine = 0 AND contact = ?1", [&contact[..]])?;
-        rows.reverse();
-        let coming = |r: &VaultRow| r.state == VaultState::Fetching;
-        let on_way: u64 = rows.iter().filter(|r| coming(r)).map(|r| r.item.size).sum();
-        let here = rows.iter().filter(|r| r.state == VaultState::Done);
-        let mut used = on_way + here.map(|r| r.item.size).sum::<u64>();
-        // What's on its way will take its space too.
-        let mut free = free.map(|f| f.saturating_sub(on_way));
-        let mut picked = false;
-        for r in rows.iter_mut().filter(|r| r.state == VaultState::Waiting) {
-            let size = r.item.size;
-            if auto_fetch(size, used, free)
-                && self.vault_set_state(&r.item.id, VaultState::Fetching)?
-            {
-                r.state = VaultState::Fetching;
-                used += size;
-                free = free.map(|f| f - size);
-                picked = true;
+        // One at a time: every contact's downloads share the same disk.
+        self.atomically(|| {
+            let coming = |r: &VaultRow| r.state == VaultState::Fetching;
+            let size = |r: &VaultRow| r.item.size;
+            let mut rows = self.vault_query("hidden = 0 AND mine = 0", [])?;
+            // What's on its way, from anyone, will take its space too.
+            let on_way: u64 = rows.iter().filter(|r| coming(r)).map(size).sum();
+            let mut free = free.map(|f| f.saturating_sub(on_way));
+            rows.retain(|r| r.contact == *contact);
+            rows.reverse();
+            let kept = |r: &&VaultRow| coming(r) || r.state == VaultState::Done;
+            let mut used: u64 = rows.iter().filter(kept).map(size).sum();
+            let mut picked = false;
+            for r in rows.iter_mut().filter(|r| r.state == VaultState::Waiting) {
+                let size = r.item.size;
+                if auto_fetch(size, used, free)
+                    && self.vault_set_state(&r.item.id, VaultState::Fetching)?
+                {
+                    r.state = VaultState::Fetching;
+                    used += size;
+                    free = free.map(|f| f - size);
+                    picked = true;
+                }
             }
-        }
-        let next = rows
-            .iter()
-            .filter(|r| coming(r))
-            .map(|r| r.item.id)
-            .collect();
-        Ok((next, picked))
+            let next = rows.iter().filter(|r| coming(r)).map(|r| r.item.id);
+            Ok((next.collect(), picked))
+        })
     }
 
     /// Goes up with every change to the vault, so sessions know when to look.
@@ -746,6 +746,22 @@ mod tests {
         s.vault_merge(&PABLO, &[sized(5, AUTO_TOTAL), sized(6, 1)], 6)
             .unwrap();
         assert_eq!(s.vault_queue(&PABLO, None).unwrap(), (vec![[5; 16]], false));
+    }
+
+    #[test]
+    fn the_spare_disk_space_is_shared_by_everyone() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        let s = store();
+        let sized = |n| VaultItem {
+            size: GB / 4,
+            ..item(n)
+        };
+        s.vault_merge(&SOFIA, &[sized(1), sized(2)], 5).unwrap();
+        s.vault_merge(&PABLO, &[sized(3), sized(4)], 5).unwrap();
+        let free = Some(AUTO_SPARE + GB - GB / 4);
+        let one = s.vault_queue(&SOFIA, free).unwrap().0;
+        let two = s.vault_queue(&PABLO, free).unwrap().0;
+        assert_eq!((one.len(), two.len()), (2, 1));
     }
 
     #[test]
