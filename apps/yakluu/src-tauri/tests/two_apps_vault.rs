@@ -44,7 +44,7 @@ async fn a_folder_goes_across_whole() {
 
     let src = da.path().join("Lobby");
     std::fs::create_dir_all(src.join("scripts")).unwrap();
-    let map: Vec<u8> = (0..3_000_001u32).map(|i| (i * 7 >> 3) as u8).collect();
+    let map: Vec<u8> = (0..3_000_001u32).map(|i| ((i * 7) >> 3) as u8).collect();
     std::fs::write(src.join("map.rbxl"), &map).unwrap();
     std::fs::write(src.join("scripts/main.luau"), "print('hi')").unwrap();
     std::fs::write(src.join("empty.txt"), "").unwrap();
