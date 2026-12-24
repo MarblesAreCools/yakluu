@@ -77,6 +77,21 @@ export interface AttachmentView {
   duration_ms: number | null;
 }
 
+/** A file in a chat's list of files. */
+export interface FileView extends AttachmentView {
+  msg: string;
+  ts: number;
+  from_me: boolean;
+  /** In a group, who sent it, if not me. */
+  from: string | null;
+}
+
+export interface FilePage {
+  files: FileView[];
+  /** Ask with this for the ones before these. */
+  next: string | null;
+}
+
 /** A file waiting in the composer. */
 export interface Staged {
   id: string;

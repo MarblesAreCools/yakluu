@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
+import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, FilePage, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -23,6 +23,9 @@ export const api = {
   groupHide: (id: string) => invoke<null>("group_hide", { id }),
   messages: (contact: string, before: string | null = null) =>
     invoke<MessageView[]>("messages", { contact, before }),
+  /** Photos, videos and files, newest first; "media" is only photos and videos, "file" the rest. */
+  files: (contact: string, query: string, kind: "media" | "file" | null, before: string | null) =>
+    invoke<FilePage>("files", { contact, query, kind, before }),
   /** `preview`: the address of a link preview fetched for this text, to send with it. */
   send: (contact: string, body: string, replyTo: string | null, attachments: string[] = [], preview: string | null = null) =>
     invoke<MessageView>("send", preview ? { contact, body, replyTo, attachments, preview } : { contact, body, replyTo, attachments }),

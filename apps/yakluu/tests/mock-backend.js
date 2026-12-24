@@ -551,6 +551,19 @@
     pin: ({ id, pinned }) => structuredClone(Object.assign(find(id), { pinned, pin_ts: Date.now() })),
     pinned: ({ contact }) =>
       structuredClone((messages[contact] || []).filter((m) => m.pinned).sort((a, b) => (b.pin_ts ?? 0) - (a.pin_ts ?? 0))),
+    files: ({ contact, query, kind, before }) => {
+      const q = query.trim().toLowerCase();
+      let list = (messages[contact] || []).toReversed();
+      if (before) list = list.slice(list.findIndex((m) => m.id === before) + 1);
+      const files = [];
+      for (const [i, m] of list.entries()) {
+        for (const a of m.attachments || [])
+          if (a.mime !== "image/gif" && (!kind || (kind === "file") === (a.kind === "file")) && (m.body + " " + a.name).toLowerCase().includes(q))
+            files.push({ ...a, msg: m.id, ts: m.ts, from_me: m.from_me, from: m.from ?? null });
+        if (files.length >= 60) return structuredClone({ files, next: i < list.length - 1 ? m.id : null });
+      }
+      return structuredClone({ files, next: null });
+    },
     set_profile: ({ name, avatarB64 }) => {
       me.name = name.trim();
       me.avatar_b64 = avatarB64 ?? null;

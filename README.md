@@ -110,7 +110,8 @@ just published and its files are still being built. Try again in a few minutes.
   as soon as you're both online, even if you restart the app in between. They
   change to **✓✓ delivered** when they arrive.
 - **N / 1000 messages kept**: each chat keeps its latest 1000 messages, and older
-  ones are deleted from both computers. 📌 Pinned messages are always kept and don't count.
+  ones are deleted from both computers. 📌 Pinned messages and ones with photos, videos
+  or files are always kept and don't count. (GIFs do.)
 
 Closing the window keeps YaKluu running in the tray (menu bar on Mac), so messages
 keep arriving. To quit for real, use **Quit YaKluu** in the tray menu. YaKluu
@@ -123,6 +124,10 @@ starts when you log in; you can turn that off in your system's login items.
 - Photos show in the chat (click one to see it big; ← → step through, Esc closes),
   videos play in place, and anything else shows as a card with **Save**.
   Right-click an attachment for **Save as…**.
+- **📁** at the top of a chat lists everything sent in it: search by name or by what was
+  written with it, show only photos and videos or only files, save a copy, or click one
+  to see it in the chat. They're never cleared; they take up disk space until you delete
+  their message.
 - Files go straight from one computer to the other, encrypted, and stay encrypted
   on disk. A transfer that's cut off carries on where it stopped. Every file is
   checked when it arrives; one that doesn't match is fetched once more, then

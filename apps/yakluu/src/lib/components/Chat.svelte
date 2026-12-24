@@ -19,6 +19,7 @@
   import ConfirmDelete from "./ConfirmDelete.svelte";
   import EmojiText from "./EmojiText.svelte";
   import GroupPanel from "./GroupPanel.svelte";
+  import FilesPanel from "./FilesPanel.svelte";
   import GifPicker from "./GifPicker.svelte";
   import LinkCard from "./LinkCard.svelte";
   import Message from "./Message.svelte";
@@ -235,22 +236,24 @@
   // Every pin in this chat, however old, most recently pinned first.
   const pinned = $derived(app.pins[chat] ?? []);
   let pinsOpen = $state(false);
+  let filesOpen = $state(false);
+  let filesBtn: HTMLButtonElement | undefined = $state();
   let pinBtn: HTMLButtonElement | undefined = $state();
   let pinBar: HTMLButtonElement | undefined = $state();
   let flash = $state<string | null>(null);
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
 
-  async function jump(m: MessageView) {
-    pinsOpen = false;
-    if (!(await app.jumpTo(chat, m.id))) {
+  async function jump(id: string) {
+    pinsOpen = filesOpen = false;
+    if (!(await app.jumpTo(chat, id))) {
       error = "Couldn't find that message in this chat's history.";
       return;
     }
-    const at = rows.findIndex((r) => r.key === m.id);
+    const at = rows.findIndex((r) => r.key === id);
     if (at >= 0 && at < from) await show(rows[Math.max(0, at - 10)].ts);
     await tick();
-    list?.querySelector(`[data-id="${m.id}"]`)?.scrollIntoView({ block: "center" });
-    flash = m.id;
+    list?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: "center" });
+    flash = id;
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => (flash = null), 1600);
   }
@@ -544,7 +547,7 @@
 
   /** Like Discord: start typing anywhere and it goes into the message box. */
   function typeAnywhere(e: KeyboardEvent) {
-    if (app.modal || over || groupOpen || menu || picker || gifs || confirming || pinsOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
+    if (app.modal || over || groupOpen || menu || picker || gifs || confirming || pinsOpen || filesOpen || viewing !== null || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || e.isComposing) return;
     // Space presses whatever button has focus; it never starts a message.
     if (e.key === " ") return;
     const t = e.target as HTMLElement | null;
@@ -714,6 +717,8 @@
       aria-expanded={pinsOpen} onclick={() => (pinsOpen = !pinsOpen)}>
       📌{#if pinned.length}<span class="count">{pinned.length}</span>{/if}
     </button>
+    <button class="callbtn" bind:this={filesBtn} aria-label="Files in this chat" title="Files in this chat" aria-expanded={filesOpen}
+      onclick={() => (filesOpen = !filesOpen)}>📁</button>
     {#if group}
       <button class="callbtn" aria-label="People in the group" title="People in the group" onclick={() => (groupOpen = true)}>👥</button>
     {/if}
@@ -734,8 +739,12 @@
   {#if pinsOpen}
     <PinsPanel pins={pinned} {who}
       myName={app.me?.name ?? "You"} myAvatar={app.me?.avatar_b64 ?? null}
-      onclose={() => (pinsOpen = false)} onjump={jump} toggles={[pinBtn, pinBar]}
+      onclose={() => (pinsOpen = false)} onjump={(m) => jump(m.id)} toggles={[pinBtn, pinBar]}
       onunpin={(m) => act(() => api.pin(m.id, false))} />
+  {/if}
+
+  {#if filesOpen}
+    <FilesPanel {chat} nameOf={(key) => (key ? nameOf(key) : title)} toggle={filesBtn} onclose={() => (filesOpen = false)} onjump={jump} onsave={save} />
   {/if}
 
   {#if showRelay}
@@ -813,7 +822,7 @@
 
   <div class="counter">
     {#if length > 3500}<span class="len" class:over={length > MAX_BODY}>{length} / {MAX_BODY}</span>{/if}
-    <span class="kept">{(group ?? contact)?.kept ?? 0} / {RETAIN} messages kept · pinned don't count</span>
+    <span class="kept">{(group ?? contact)?.kept ?? 0} / {RETAIN} messages kept · pinned and files don't count</span>
   </div>
   {#if error}<div class="error compose-error" role="alert" transition:slide={{ duration: d(140) }}>{error}</div>{/if}
   {#if over}

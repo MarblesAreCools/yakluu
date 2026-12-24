@@ -14,6 +14,9 @@ export const MAX_PEOPLE = 10;
 
 export type Modal = "add" | "group" | "settings" | "how" | null;
 
+/** Counts toward the 1000 kept: not pinned, and no files in it (GIFs don't matter). */
+const counts = (m: MessageView) => !m.pinned && !(m.attachments ?? []).some((a) => a.mime !== "image/gif");
+
 const byTime = (a: MessageView, b: MessageView) => a.ts - b.ts || (a.id < b.id ? -1 : 1);
 
 class AppState {
@@ -33,6 +36,8 @@ class AppState {
   unread = $state<Record<string, number>>({});
   /** Attachments on their way (by attachment id), in either direction. */
   progress = $state<Record<string, { done: number; total: number }>>({});
+  /** Bumped when messages with files come, change or go. */
+  filesRev = $state(0);
   /** Bumped when a message arrives in the open chat, so it can offer a "new message" jump. */
   arrivals = $state(0);
   firstRun = $state(false);
@@ -198,7 +203,7 @@ class AppState {
 
   /** Pages back through history until message `id` is loaded. False if it isn't there. */
   async jumpTo(key: string, id: string): Promise<boolean> {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 1000; i++) {
       if (this.messages[key]?.some((m) => m.id === id)) return true;
       if (!this.hasOlder[key]) return false;
       await this.loadOlder(key);
@@ -247,6 +252,7 @@ class AppState {
   /** Adds or replaces a message. New, unpinned messages count toward the 1000 kept. */
   upsert(m: MessageView) {
     this.trackPin(m);
+    if (m.attachments?.length) this.filesRev++;
     for (const a of m.attachments ?? []) if (a.state !== "fetching") delete this.progress[a.id];
     const list = (this.messages[m.contact] ??= []);
     const i = list.findIndex((x) => x.id === m.id);
@@ -262,7 +268,7 @@ class AppState {
     while (at > 0 && byTime(list[at - 1], m) > 0) at--;
     list.splice(at, 0, m);
     const c = this.counted(m.contact);
-    if (c && !m.pinned) c.kept = Math.min(RETAIN, c.kept + 1);
+    if (c && counts(m)) c.kept = Math.min(RETAIN, c.kept + 1);
   }
 
   remove(contact: string, id: string) {
@@ -272,9 +278,10 @@ class AppState {
     if (!list) return;
     const gone = list.find((m) => m.id === id);
     if (!gone) return;
+    if (gone.attachments?.length) this.filesRev++;
     this.messages[contact] = list.filter((m) => m.id !== id);
     const c = this.counted(contact);
-    if (c && !gone.pinned) c.kept = Math.max(0, c.kept - 1);
+    if (c && counts(gone)) c.kept = Math.max(0, c.kept - 1);
   }
 
   onEvent(ev: UiEvent) {

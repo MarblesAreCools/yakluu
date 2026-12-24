@@ -101,7 +101,7 @@ test("send_message_appears_with_waiting_then_delivered", async ({ page }) => {
   await expect(msg).toBeVisible();
   await expect(msg).toContainText("waiting");
   await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
-  await expect(page.getByText("413 / 1000 messages kept · pinned don't count")).toBeVisible();
+  await expect(page.getByText("413 / 1000 messages kept · pinned and files don't count")).toBeVisible();
   await page.evaluate(() => (window as any).__mock.deliverAll());
   await expect(msg).toContainText("✓✓ delivered");
   await page.evaluate((k) => (window as any).__mock.receive(k, "buenos días ☀️"), SOFIA_KEY);
@@ -2940,4 +2940,80 @@ test("long_chat_draws_only_what_is_near", async ({ page }) => {
   await page.getByRole("button", { name: "Pinned messages" }).click();
   await page.getByTitle("Jump to message").click();
   await expect(line(5)).toBeInViewport();
+});
+
+// ---- Finding files ----
+const fileMsg = (n: number, name: string, more = {}, body = "") => {
+  const kind = /\.(png|jpg)$/.test(name) ? "image" : "file";
+  return {
+    id: (0xa000 + n).toString(16).padStart(32, "0"), contact: SOFIA_KEY, from_me: n % 2 === 0, ts: Date.now() - 86400_000 + n * 1000, body,
+    reply_to: null, edited: false, pinned: false, status: n % 2 ? "received" : "delivered", reactions: [],
+    attachments: [{ id: (0xb000 + n).toString(16).padStart(32, "0"), name, mime: kind === "image" ? "image/png" : "application/pdf", size: 2048,
+      kind, state: "done", has_thumb: false, width: null, height: null, duration_ms: null, ...more }],
+  };
+};
+
+test("files_are_easy_to_find", async ({ page }) => {
+  const list = [
+    fileMsg(1, "Lobby Plan.pdf"),
+    fileMsg(2, "IMG_1.png", {}, "the new lobby"),
+    ...Array.from({ length: 200 }, (_, i) => ({ ...fileMsg(10 + i, "x"), attachments: [], body: `chat ${i}.` })),
+    fileMsg(300, "budget.pdf"),
+  ];
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: list } });
+  await page.getByRole("button", { name: "Files in this chat" }).click();
+  const panel = page.getByRole("dialog", { name: "Files in this chat" });
+  const rows = panel.getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText("budget.pdf");
+  await expect(rows.nth(1)).toContainText("Marco"); // Who sent it.
+  await expect(rows.nth(2)).toContainText("Sofía");
+  await shot(page, "files-panel");
+
+  await panel.getByRole("button", { name: "Photos & videos" }).click();
+  await expect(rows).toHaveCount(1);
+  await panel.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(rows).toHaveCount(2);
+  await panel.getByRole("button", { name: "All" }).click();
+  // Found by its name, or by what was said with it.
+  await panel.getByPlaceholder("Search files").fill("LOBBY");
+  await expect(rows).toHaveCount(2);
+  await panel.getByPlaceholder("Search files").fill("zzz");
+  await expect(panel).toContainText("No files match");
+  await panel.getByPlaceholder("Search files").fill("plan");
+  await rows.getByRole("button", { name: "Save Lobby Plan.pdf" }).click();
+  expect(await calls(page, "save_attachment")).toHaveLength(1);
+
+  // Straight to where it was sent, however long ago.
+  await rows.getByRole("button", { name: /Show Lobby Plan.pdf in the chat/ }).click();
+  await expect(panel).toBeHidden();
+  await expect(page.locator(".msg").filter({ hasText: "Lobby Plan.pdf" })).toBeInViewport();
+});
+
+test("files_panel_pages_and_keeps_up", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia()], messages: { [SOFIA_KEY]: Array.from({ length: 130 }, (_, i) => fileMsg(i, `part ${i}.pdf`)) } });
+  await page.getByRole("button", { name: "Files in this chat" }).click();
+  const panel = page.getByRole("dialog", { name: "Files in this chat" });
+  const rows = panel.getByRole("listitem");
+  await expect(rows).toHaveCount(60);
+  for (const n of [120, 130]) {
+    await panel.locator(".list").evaluate((e) => (e.scrollTop = e.scrollHeight));
+    await expect(rows).toHaveCount(n);
+  }
+  // One that arrives now shows up, and the rest stay.
+  await page.evaluate(([c, a]) => (window as any).__mock.receiveMedia(c, a), [SOFIA_KEY, fileMsg(900, "fresh.pdf").attachments] as const);
+  await expect(rows).toHaveCount(131);
+  await expect(rows.first()).toContainText("fresh.pdf");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+});
+
+test("files_dont_count_as_kept_messages", async ({ page }) => {
+  await withSofia(page);
+  await expect(page.locator(".kept")).toHaveText("412 / 1000 messages kept · pinned and files don't count");
+  await page.evaluate(([c, a]) => (window as any).__mock.receiveMedia(c, a), [SOFIA_KEY, fileMsg(1, "plan.pdf").attachments] as const);
+  await expect(page.locator(".msg").filter({ hasText: "plan.pdf" })).toBeVisible();
+  await expect(page.locator(".kept")).toContainText("412 /");
+  await page.evaluate((c) => (window as any).__mock.receive(c, "hi"), SOFIA_KEY);
+  await expect(page.locator(".kept")).toContainText("413 /");
 });

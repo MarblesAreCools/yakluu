@@ -552,3 +552,15 @@ test("phone_groups", async ({ page }) => {
   expect(b.x + b.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   await page.screenshot({ path: "test-results/phone-group.png" });
 });
+
+test("phone_finds_files", async ({ page }) => {
+  const att = { id: "b".repeat(32), name: "plan.pdf", mime: "application/pdf", size: 2048, kind: "file", state: "done", has_thumb: false, width: null, height: null, duration_ms: null };
+  const msg = { ...history(SOFIA_KEY, 1)[0], body: "", attachments: [att] };
+  await open(page, { cfg: { ...two, messages: { [SOFIA_KEY]: [msg], [PABLO_KEY]: [] } } });
+  await page.getByRole("navigation").getByRole("button", { name: /Sofía/ }).tap();
+  await page.getByRole("button", { name: "Files in this chat" }).tap();
+  const panel = page.getByRole("dialog", { name: "Files in this chat" });
+  await expect(panel.getByRole("listitem")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "test-results/phone-files.png" });
+});
