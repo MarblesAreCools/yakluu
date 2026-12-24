@@ -1,7 +1,7 @@
 //! Attachments travelling between two real nodes on localhost (`yakluu/files/1`).
 
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use yakluu_core::apply::{local_delete, local_send};
 use yakluu_core::files::{self, What, FILES_ALPN};
 use yakluu_core::media::{MediaStore, CHUNK};
 use yakluu_core::messenger::{ConnState, Messenger, UiEvent};
+use yakluu_core::room::{Held, DISK_SPARE};
 use yakluu_core::vault::{self, VaultItem, VaultState, AUTO_FILE, MAX_VAULT_FILE};
 use yakluu_core::{own, AttState, Attachment, Contact, Key, Store};
 use yakluu_net::{NetMode, Node, CHAT_ALPN};
@@ -44,8 +45,10 @@ struct Peer {
     store: Arc<Store>,
     media: Arc<MediaStore>,
     vault: Arc<MediaStore>,
-    /// Disk space the vault believes is free.
+    /// Disk space it believes is free.
     free: Arc<AtomicU64>,
+    /// Runs out right after the next look.
+    runs_out: Arc<AtomicBool>,
     /// How often it looked for something to download.
     looks: Arc<AtomicU64>,
     m: Messenger,
@@ -79,12 +82,17 @@ async fn start_with(secret: [u8; 32], store: Arc<Store>) -> Peer {
     let vault = Arc::new(vault.with_limit(MAX_VAULT_FILE));
     let free = Arc::new(AtomicU64::new(u64::MAX));
     let looks = Arc::new(AtomicU64::new(0));
-    let (f, l) = (free.clone(), looks.clone());
+    let runs_out = Arc::new(AtomicBool::new(false));
+    let (f, l, r) = (free.clone(), looks.clone(), runs_out.clone());
     m.enable_vault(
         vault.clone(),
         Box::new(move || {
             l.fetch_add(1, Ordering::Relaxed);
-            Some(f.load(Ordering::Relaxed))
+            let left = f.load(Ordering::Relaxed);
+            if r.swap(false, Ordering::Relaxed) {
+                f.store(0, Ordering::Relaxed);
+            }
+            Some(left)
         }),
     );
     Peer {
@@ -94,6 +102,7 @@ async fn start_with(secret: [u8; 32], store: Arc<Store>) -> Peer {
         media,
         vault,
         free,
+        runs_out,
         looks,
         m,
         rx,
@@ -509,6 +518,58 @@ async fn deleting_one_on_its_way_stops_it() {
     assert!(most < size as u64 / 2, "stopped after {most} bytes");
 }
 
+/// Both sides are told, and it goes on by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_wait_while_the_disk_is_full() {
+    let (a, mut b) = pair().await;
+    b.free.store(DISK_SPARE + 5999, Ordering::Relaxed);
+    let att = stage(&a, 1, &data(6000, 1));
+    send(&a, b.key(), vec![att]);
+    put(&a, b.key(), 2, &data(7000, 2));
+    let want = Held {
+        ids: vec![[1; 16], [2; 16]],
+        bytes: 13000,
+    };
+    wait_until(|| b.store.held().as_ref() == Some(&want)).await;
+    wait_until(|| a.store.their_disk_full(&b.key())).await;
+    let told = |e| matches!(e, UiEvent::Disk);
+    assert!(std::iter::from_fn(|| b.rx.try_recv().ok()).any(told));
+    // Not failed, and nobody is told who isn't waiting for anything.
+    assert_eq!(state(&b, 1), Some(AttState::Fetching));
+    assert_eq!(vstate(&b, 2), Some(VaultState::Waiting));
+    assert!(!b.store.their_disk_full(&a.key()));
+    // What still fits comes.
+    let small = stage(&a, 3, &data(500, 3));
+    send(&a, b.key(), vec![small]);
+    wait_until(|| state(&b, 3) == Some(AttState::Done)).await;
+
+    b.free.store(u64::MAX, Ordering::Relaxed);
+    b.m.retry_held();
+    wait_until(|| state(&b, 1) == Some(AttState::Done) && delivered(&a, 2)).await;
+    wait_until(|| b.store.held().is_none() && !a.store.their_disk_full(&b.key())).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_that_fills_up_on_the_way_isnt_a_failure() {
+    let (a, b) = pair().await;
+    // Nothing can be written there.
+    let part = b
+        ._dir
+        .path()
+        .join("vault")
+        .join(format!("{}.part", hex::encode([1; 16])));
+    std::fs::create_dir(&part).unwrap();
+    wait_until(|| b.m.state(&a.key()) != ConnState::Offline).await;
+    b.runs_out.store(true, Ordering::Relaxed);
+    put(&a, b.key(), 1, &data(5000, 3));
+    wait_until(|| b.store.held().is_some()).await;
+    assert_ne!(vstate(&b, 1), Some(VaultState::Failed));
+    std::fs::remove_dir(&part).unwrap();
+    b.free.store(u64::MAX, Ordering::Relaxed);
+    b.m.retry_held();
+    wait_until(|| delivered(&a, 1)).await;
+}
+
 /// On a full disk it can't even be written down that a download failed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disk_that_cant_be_written_isnt_tried_without_pause() {
@@ -546,7 +607,7 @@ async fn vault_files_over_the_limits_wait_for_a_yes() {
     // Said to be too big to come by itself (it isn't really there in full).
     put_sized(&a, b.key(), 1, &data(1000, 5), AUTO_FILE + 1);
     // Too little disk for this one, for now.
-    b.free.store(1000, Ordering::Relaxed);
+    b.free.store(DISK_SPARE + 2 * AUTO_FILE, Ordering::Relaxed);
     put(&a, b.key(), 2, &data(2000, 5));
     wait_until(|| vstate(&b, 2).is_some()).await;
     tokio::time::sleep(Duration::from_millis(300)).await;

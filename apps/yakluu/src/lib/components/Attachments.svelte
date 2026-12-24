@@ -112,7 +112,7 @@
         <div class="info">
           <div class="name" title={a.name}>{a.name}</div>
           <div class="sub">
-            {#if broken[a.id] && a.kind === "video"}Can't play this video here · {/if}{sizeText(a.size)}
+            {#if broken[a.id] && a.kind === "video"}Can't play this video here · {/if}{sizeText(a.size)}{#if app.disk.waiting.includes(a.id)} · waiting for space on your disk{/if}
           </div>
         </div>
         {#if present(a)}<button class="btn" onclick={() => onsave(a.id)}>Save</button>{/if}

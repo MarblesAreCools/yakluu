@@ -2,7 +2,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isWeb, transport, type InvokeArgs } from "./transport";
-import type { CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, FilePage, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, LiveFolder, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
+import type { DiskView, CallLineView, CallView, ContactView, CustomEmoji, DeviceView, EmojiRef, ExtrasSettings, FilePage, GifKind, GifPage, GroupView, InitialState, LinkPreviewView, LiveFolder, Me, MessageView, PairOffer, SavedGif, Staged, UiEvent, VaultItem, VaultLine, VideoKind, VoiceSettings } from "./types";
 
 /** What became of a video frame: on its way, dropped (the link is behind), paused (reconnecting), or not wanted (no call or that kind is off). */
 export type VideoSent = "sent" | "dropped" | "paused" | "off";
@@ -57,6 +57,9 @@ export const api = {
   vaultAdd: (contact: string, paths: string[], folder: string, note: string) =>
     invoke<{ added: number; skipped: number }>("vault_add", { contact, paths, folder, note }),
   vaultRemove: (ids: string[]) => invoke<null>("vault_remove", { ids }),
+  diskStatus: () => invoke<DiskView>("disk_status"),
+  /** Looks again whether there's room for what waits. */
+  diskRetry: () => invoke<null>("disk_retry"),
   vaultDownload: (id: string) => invoke<null>("vault_download", { id }),
   /** Saves to Downloads (or, with `pick`, asks where). `base`: the folder these make up. False if cancelled. */
   vaultSave: (ids: string[], base: string | null, pick: boolean) => invoke<boolean>("vault_save", { ids, base, pick }),

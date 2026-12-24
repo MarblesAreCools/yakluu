@@ -5,6 +5,7 @@
   import { isWeb } from "./lib/transport";
   import { app } from "./lib/app.svelte";
   import { calls } from "./lib/calls.svelte";
+  import { sizeText } from "./lib/media";
   import { d } from "./lib/motion.svelte";
   import AddContact from "./lib/components/AddContact.svelte";
   import Chat from "./lib/components/Chat.svelte";
@@ -52,6 +53,14 @@
   <div class="page" in:fade={{ duration: d(200) }}>
     {#if app.warning}
       <div class="warning" role="alert" transition:slide={{ duration: d(200) }}>⚠ {app.warning}</div>
+    {/if}
+    {#if app.disk.waiting.length && !isWeb}
+      {@const n = app.disk.waiting.length}
+      <div class="warning full" role="alert" transition:slide={{ duration: d(200) }}>
+        <span><b>Your disk is almost full.</b> {n === 1 ? "1 file" : `${n} files`} ({sizeText(app.disk.bytes)}) {n === 1 ? "is" : "are"} waiting.
+          {n === 1 ? "It comes by itself" : "They come by themselves"} once there's space.</span>
+        <button class="btn small" onclick={() => api.diskRetry().catch(() => {})}>Try again</button>
+      </div>
     {/if}
     <div class="shell" class:chatting={!!app.current}>
       <Sidebar />
@@ -106,6 +115,8 @@
   @keyframes wave { 0%, 60%, 100% { transform: rotate(0); } 15%, 45% { transform: rotate(14deg); } 30% { transform: rotate(-8deg); } }
   h2 { margin: 10px 0 6px; font-size: 18px; }
   p { color: var(--muted); margin: 0 0 16px; }
+  .full { display: flex; align-items: center; gap: 12px; }
+  .full span { flex: 1; }
   .warning { background: rgba(242, 184, 75, 0.12); color: #f6cf7f; border-bottom: 1px solid rgba(242, 184, 75, 0.3);
     padding: 8px 16px; font-size: 13px; flex: none; }
 </style>

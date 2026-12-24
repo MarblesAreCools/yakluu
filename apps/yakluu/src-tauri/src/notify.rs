@@ -15,6 +15,8 @@ const REMEMBER: usize = 2000;
 /// backlog arriving at once is one notification, not forty.
 pub const QUIET: Duration = Duration::from_secs(8);
 
+const DISK_QUIET: Duration = Duration::from_secs(3600);
+
 /// The notification text for a new message from `name`.
 pub fn notification_body(name: &str) -> String {
     format!("New message from {name}")
@@ -57,6 +59,8 @@ pub struct Notifier {
     seen: HashSet<MsgId>,
     order: VecDeque<MsgId>,
     last: HashMap<Key, Instant>,
+    /// Files wait because my disk is full, and when that was last said.
+    disk: (bool, Option<Instant>),
 }
 
 impl Notifier {
@@ -77,6 +81,19 @@ impl Notifier {
             }
         }
         Some(*contact)
+    }
+
+    /// Whether to say that the disk is full: when files begin to wait for it,
+    /// and not over and over while it goes up and down.
+    pub fn disk(&mut self, waiting: bool, now: Instant) -> bool {
+        let began = waiting && !self.disk.0;
+        self.disk.0 = waiting;
+        let quiet = |t: Instant| now.duration_since(t) >= DISK_QUIET;
+        if !began || !self.disk.1.is_none_or(quiet) {
+            return false;
+        }
+        self.disk.1 = Some(now);
+        true
     }
 
     /// Whether to notify about a message from `contact` now. The chat you're
@@ -110,6 +127,13 @@ impl Notifier {
         viewing: Option<Key>,
         ev: &UiEvent,
     ) {
+        if matches!(ev, UiEvent::Disk) {
+            let waiting = running.store.held().is_some();
+            if self.disk(waiting, Instant::now()) {
+                show(app, crate::disk::DISK_NOTICE);
+            }
+            return;
+        }
         let Some(contact) = self.arrived(ev) else {
             return;
         };
@@ -139,6 +163,21 @@ mod tests {
             contact: [1; 32],
             id: [id; 16],
         }
+    }
+
+    #[test]
+    fn a_full_disk_is_said_once() {
+        let mut n = Notifier::default();
+        let t = Instant::now();
+        let min = |m: u64| t + Duration::from_secs(m * 60);
+        assert!(!n.disk(false, t));
+        assert!(n.disk(true, t));
+        assert!(!n.disk(true, min(1)));
+        // It went up and down.
+        assert!(!n.disk(false, min(2)));
+        assert!(!n.disk(true, min(3)));
+        assert!(!n.disk(false, min(70)));
+        assert!(n.disk(true, min(71)));
     }
 
     #[test]

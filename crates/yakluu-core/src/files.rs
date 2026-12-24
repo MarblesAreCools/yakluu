@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 use crate::media::{MediaError, MediaStore, CHUNK};
 use crate::messenger::{UiEvent, UiTx};
 use crate::model::{AttId, AttState, Key, Message, MsgId};
+use crate::room::{NoRoom, DISK_SPARE};
 use crate::store::Store;
 use crate::vault::{VaultId, VaultState};
 
@@ -234,6 +235,12 @@ impl Files {
         }
     }
 
+    pub(crate) fn wake_all(&self) {
+        for w in self.wakes.lock().expect("wakes lock").values() {
+            w.notify_one();
+        }
+    }
+
     /// Someone came or went: who to ask for a group's files may have changed.
     pub(crate) fn set_online(&self, peer: &Key, on: bool) {
         {
@@ -244,9 +251,7 @@ impl Files {
                 online.remove(peer);
             }
         }
-        for w in self.wakes.lock().expect("wakes lock").values() {
-            w.notify_one();
-        }
+        self.wake_all();
     }
 
     fn refuse(&self, peer: &Key, att: &AttId, how_long: Duration) {
@@ -305,9 +310,7 @@ impl Files {
             self.set_tries(id, Some(t));
         }
         self.refuse(peer, id, how_long);
-        for w in self.wakes.lock().expect("wakes lock").values() {
-            w.notify_one();
-        }
+        self.wake_all();
         true
     }
 
@@ -609,6 +612,7 @@ impl Files {
             };
             let mut w = match media.writer(id) {
                 Ok(w) => w,
+                Err(_) if self.disk_is_full() => return Err(FileError::Lost),
                 Err(_) => {
                     self.give_up(contact, what);
                     return Ok(());
@@ -656,6 +660,10 @@ impl Files {
                         break;
                     }
                     drop(w);
+                    if self.disk_is_full() {
+                        // What's here is kept for when there's room.
+                        return Err(FileError::Lost);
+                    }
                     self.give_up(contact, what);
                     return Ok(());
                 }
@@ -746,9 +754,47 @@ impl Files {
         }
     }
 
-    /// What to download next. Vault files that may come by themselves are
-    /// picked here, so more follow once there's room.
+    fn free(&self) -> Option<u64> {
+        self.vault.get().and_then(|v| (v.free)())
+    }
+
+    fn disk_is_full(&self) -> bool {
+        self.free().is_some_and(|f| f < DISK_SPARE)
+    }
+
+    /// What to download next, as far as there's room for it.
     pub(crate) fn queue(&self, contact: &Key, lane: Lane) -> Vec<What> {
+        let (mut next, mut held) = self.line_up(contact, lane);
+        if !next.is_empty() {
+            let mut room = self.free().map(|f| f.saturating_sub(DISK_SPARE));
+            next.retain(|what| {
+                let Some((size, _)) = self.wanted(contact, what) else {
+                    return true;
+                };
+                let here = self.media_for(what).map_or(0, |m| m.stored(what.id()));
+                let left = size.saturating_sub(here);
+                if room.is_none_or(|r| r >= left) {
+                    room = room.map(|r| r - left);
+                    return true;
+                }
+                held.push(NoRoom {
+                    id: *what.id(),
+                    size,
+                    theirs: self.author(what).is_none_or(|a| a == *contact),
+                });
+                false
+            });
+        }
+        if self.store.set_held(contact, lane, held) {
+            let _ = self.ui.send(UiEvent::Disk);
+        }
+        next
+    }
+
+    /// What's to be downloaded, and what isn't only because of the disk. Vault
+    /// files that may come by themselves are picked here, so more follow once
+    /// there's room.
+    fn line_up(&self, contact: &Key, lane: Lane) -> (Vec<What>, Vec<NoRoom>) {
         match (lane, self.vault.get()) {
             (Lane::Chat, _) => {
                 let q = self.store.fetch_queue(contact).unwrap_or_default();
@@ -766,11 +812,11 @@ impl Files {
                         }
                     }
                 }
-                out
+                (out, vec![])
             }
-            (Lane::Vault, None) => vec![],
+            (Lane::Vault, None) => (vec![], vec![]),
             (Lane::Vault, Some(v)) => {
-                let (next, picked) = self
+                let (next, short, picked) = self
                     .store
                     .vault_queue(contact, (v.free)())
                     .unwrap_or_default();
@@ -780,7 +826,12 @@ impl Files {
                         added: 0,
                     });
                 }
-                next.into_iter().map(What::Vault).collect()
+                let held = short.into_iter().map(|(id, size)| NoRoom {
+                    id,
+                    size,
+                    theirs: true,
+                });
+                (next.into_iter().map(What::Vault).collect(), held.collect())
             }
         }
     }

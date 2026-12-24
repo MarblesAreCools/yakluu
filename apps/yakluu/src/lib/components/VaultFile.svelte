@@ -46,11 +46,13 @@
     if (i.mine) {
       if (i.delivered) return { text: "✓ Delivered", tone: "ok" };
       if (p) return { text: `Sending ${pct}%`, tone: "go" };
+      if (online && app.disk.full.includes(i.contact)) return { text: `Waiting: ${name}'s disk is full`, tone: "bad" };
       return online ? { text: `Not on ${name}'s computer yet` } : waiting;
     }
     if (i.gone) return { text: `Removed by ${name}` };
     if (i.state === "failed") return { text: "Didn't arrive in one piece", tone: "bad" };
     if (p) return { text: `Receiving ${pct}%`, tone: "go" };
+    if (app.disk.waiting.includes(i.id)) return { text: "Waiting for space on your disk", tone: "bad" };
     if (i.state === "fetching") return online ? { text: "On its way", tone: "go" } : waiting;
     return i.state === "waiting" ? { text: "Not downloaded" } : null;
   }

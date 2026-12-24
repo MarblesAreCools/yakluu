@@ -58,6 +58,10 @@ pub enum Frame {
         files: Vec<LiveFile>,
         more: bool,
     },
+    /// Whether something of yours waits because my disk is full.
+    Disk {
+        full: bool,
+    },
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

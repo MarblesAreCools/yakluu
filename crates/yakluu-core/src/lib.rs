@@ -9,6 +9,7 @@ pub mod live;
 pub mod media;
 pub mod messenger;
 pub mod model;
+pub mod room;
 pub mod store;
 pub mod sync;
 pub mod vault;

@@ -95,6 +95,7 @@ async fn writer(
     let mut emojis: Option<Vec<EmojiRef>> = None;
     let mut vault = VaultSent::default();
     let mut version = 0;
+    let mut disk = false;
     loop {
         // Register interest before reading the outbox, so nothing queued in
         // between is missed.
@@ -109,6 +110,12 @@ async fn writer(
         }
 
         vault.send(&mut send, &store, &contact).await?;
+
+        let full = store.holds_from(&contact);
+        if disk != full {
+            write_frame(&mut send, &Frame::Disk { full }).await?;
+            disk = full;
+        }
 
         let pending = store.pending(&contact)?;
         // Group events wait until the other side's Hello says it knows them.
@@ -263,6 +270,10 @@ async fn reader(
     let mut listed: Vec<VaultItem> = Vec::new();
     // The same for a live folder.
     let mut live: (LiveId, Vec<LiveFile>) = Default::default();
+    // They'd say so again.
+    if store.set_their_disk(&contact, false) {
+        let _ = ui.send(UiEvent::Disk);
+    }
     loop {
         let frame = match read_frame(&mut recv).await {
             Ok(f) => f,
@@ -385,6 +396,11 @@ async fn reader(
                     };
                     let added = items.iter().filter(news).count() as u32;
                     let _ = ui.send(UiEvent::Vault { contact, added });
+                }
+            }
+            Frame::Disk { full } => {
+                if store.set_their_disk(&contact, full) {
+                    let _ = ui.send(UiEvent::Disk);
                 }
             }
             Frame::VaultHave { ids } => {

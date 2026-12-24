@@ -199,12 +199,20 @@ export type UiEvent =
   /** `picture`: only that one arrived; without it, a list changed. */
   | { type: "emojis"; picture?: string | null }
   | { type: "vault" }
+  | { type: "disk"; disk: DiskView }
   | { type: "vault_progress"; id: string; done: number; total: number }
   | { type: "progress"; contact: string; msg: string; att: string; done: number; total: number }
   | { type: "call"; call: CallView }
   | { type: "call_line"; line: CallLineView }
   | { type: "call_ended"; contact: string; outcome: CallOutcome }
   | { type: "video_keyframe"; kind: VideoKind };
+
+/** Full disks. `waiting`: files there's no room for here; `full`: contacts who have no room for mine. */
+export interface DiskView {
+  waiting: string[];
+  bytes: number;
+  full: string[];
+}
 
 /** A file in the vault. `mine`: I added it for `contact`; else they added it for me. */
 export interface VaultItem {

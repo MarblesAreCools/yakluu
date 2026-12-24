@@ -3165,6 +3165,34 @@ test("live_folder_is_news_once", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Vault", exact: true })).toBeVisible();
 });
 
+// ---- Full disks ----
+test("a_full_disk_says_what_waits_and_goes_away", async ({ page }) => {
+  const [i, big] = [item({ state: "waiting", name: "map.rbxl" }), item({ state: "waiting", name: "big.mov" })];
+  await withVault(page, [i, big]);
+  const banner = page.getByRole("alert").filter({ hasText: "Your disk is almost full" });
+  await expect(banner).toHaveCount(0);
+  await page.evaluate((id) => (window as any).__mock.diskIs({ waiting: [id, "f".repeat(32)], bytes: 1.5 * 1024 ** 3 }), i.id);
+  await expect(banner).toContainText("2 files (1.5 GB) are waiting. They come by themselves once there's space.");
+  await expect(page.getByRole("listitem", { name: "map.rbxl" })).toContainText("Waiting for space on your disk");
+  await expect(page.getByRole("listitem", { name: "big.mov" })).toContainText("Not downloaded");
+  await shot(page, "disk_mine");
+  await banner.getByRole("button", { name: "Try again" }).click();
+  expect(await calls(page, "disk_retry")).toHaveLength(1);
+  await page.evaluate(() => (window as any).__mock.diskIs({}));
+  await expect(banner).toHaveCount(0);
+});
+
+test("the_sender_sees_that_their_disk_is_full", async ({ page }) => {
+  await withVault(page, [item({ mine: true, state: "local", delivered: false, name: "map.rbxl" })], { disk: { waiting: [], bytes: 0, full: [SOFIA_KEY] } });
+  await expect(page.getByRole("listitem", { name: "map.rbxl" })).toContainText("Waiting: Sofía's disk is full");
+  await page.getByRole("button", { name: /Sofía/ }).first().click();
+  const note = page.getByText("Sofía's disk is almost full. Files you send wait until there's space.");
+  await expect(note).toBeVisible();
+  await shot(page, "disk_theirs");
+  await page.evaluate(() => (window as any).__mock.diskIs({}));
+  await expect(note).toHaveCount(0);
+});
+
 // ---- The look of the chat ----
 test("messages_in_a_row_are_grouped", async ({ page }) => {
   const at = (n: number, from_me: boolean, body: string, min: number, more = {}) =>

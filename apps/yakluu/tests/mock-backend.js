@@ -146,6 +146,7 @@
   let vaultSeen = 0;
   // Live folders, mine and theirs.
   let live = structuredClone(cfg.live || []);
+  let disk = cfg.disk ?? { waiting: [], bytes: 0, full: [] };
   const liveRow = (id) => live.find((l) => l.id === id);
   const vaultChanged = () => {
     emit("ui-event", { type: "vault" });
@@ -185,6 +186,8 @@
       return null;
     },
     vault_download: () => null,
+    disk_status: () => structuredClone(disk),
+    disk_retry: () => null,
     live_list: () => structuredClone(live).map((l) => ({ ...l, fresh: !l.mine && l.ts > vaultSeen })),
     live_share: ({ path, people }) => {
       if (path.endsWith("/huge")) throw "There are more than 1000 files in it, so it isn't kept up to date. Share a smaller folder.";
@@ -651,6 +654,11 @@
       live.push(row);
       (vaultLines[row.contact] ||= []).push({ id: row.id, contact: row.contact, ts: row.ts, mine: false, count: 0, folder: row.name });
       vaultChanged();
+    },
+    /** A disk filled up or has room again: mine or a contact's. */
+    diskIs(now) {
+      disk = { waiting: [], bytes: 0, full: [], ...now };
+      emit("ui-event", { type: "disk", disk });
     },
     vaultUpdate(id, patch) {
       Object.assign(vault.find((i) => i.id === id), patch);

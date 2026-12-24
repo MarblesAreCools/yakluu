@@ -95,10 +95,14 @@ pub struct VaultRow {
     pub gone: bool,
 }
 
+type VaultQueue = (Vec<VaultId>, Vec<(VaultId, u64)>, bool);
+
 /// What's to be downloaded, what isn't, and whether that's news.
 struct Queue {
     next: Vec<VaultId>,
     left: Vec<VaultId>,
+    /// Of those: what would come if the disk weren't so full.
+    short: Vec<(VaultId, u64)>,
     picked: bool,
 }
 
@@ -307,14 +311,11 @@ impl Store {
     }
 
     /// What to download from `contact`, oldest first. Marks the waiting ones
-    /// that may come by themselves; true if it marked any.
-    pub fn vault_queue(
-        &self,
-        contact: &Key,
-        free: Option<u64>,
-    ) -> Result<(Vec<VaultId>, bool), StoreError> {
+    /// that may come by themselves; true if it marked any. In between: what
+    /// doesn't come only because the disk is too full, with its size.
+    pub fn vault_queue(&self, contact: &Key, free: Option<u64>) -> Result<VaultQueue, StoreError> {
         let q = self.queue(contact, free, true)?;
-        Ok((q.next, q.picked))
+        Ok((q.next, q.short, q.picked))
     }
 
     fn queue(&self, contact: &Key, free: Option<u64>, mark: bool) -> Result<Queue, StoreError> {
@@ -332,6 +333,7 @@ impl Store {
             let mut used: u64 = rows.iter().filter(kept).map(size).sum();
             let mut picked = false;
             let mut left = Vec::new();
+            let mut short = Vec::new();
             for r in &mut rows {
                 let size = r.item.size;
                 if r.state == VaultState::Waiting && auto_fetch(size, used, free) {
@@ -343,12 +345,16 @@ impl Store {
                     }
                 } else if matches!(r.state, VaultState::Waiting | VaultState::Failed) {
                     left.push(r.item.id);
+                    if r.state == VaultState::Waiting && auto_fetch(size, used, None) {
+                        short.push((r.item.id, size));
+                    }
                 }
             }
             let next = rows.iter().filter(|r| coming(r)).map(|r| r.item.id);
             Ok(Queue {
                 next: next.collect(),
                 left,
+                short,
                 picked,
             })
         })
@@ -780,21 +786,29 @@ mod tests {
         s.vault_merge(&SOFIA, &list, 5).unwrap();
         // Room for two of the small ones beside the 5 GB to spare.
         let free = Some(AUTO_SPARE + GB / 2);
-        let q = s.vault_queue(&SOFIA, free).unwrap();
-        assert_eq!(q, (vec![[2; 16], [3; 16]], true));
+        let (next, short, picked) = s.vault_queue(&SOFIA, free).unwrap();
+        assert_eq!((&next[..], picked), (&[[2; 16], [3; 16]][..], true));
+        // The big one waits for a yes, not for room.
+        assert_eq!(short.iter().map(|s| s.0).collect::<Vec<_>>(), [[4; 16]]);
         // Asking again doesn't count the same space twice, or pick more.
-        assert_eq!(s.vault_queue(&SOFIA, free).unwrap(), (q.0, false));
+        assert_eq!(s.vault_queue(&SOFIA, free).unwrap(), (next, short, false));
         // The big one comes once I say so.
         s.vault_set_state(&[1; 16], VaultState::Fetching).unwrap();
         let q = s.vault_queue(&SOFIA, Some(0)).unwrap();
-        assert_eq!(q, (vec![[1; 16], [2; 16], [3; 16]], false));
-        assert_eq!(s.vault_queue(&PABLO, None).unwrap(), (vec![], false));
+        assert_eq!((q.0, q.2), (vec![[1; 16], [2; 16], [3; 16]], false));
+        assert_eq!(
+            s.vault_queue(&PABLO, None).unwrap(),
+            (vec![], vec![], false)
+        );
         // What's still on its way counts towards the total.
         s.vault_merge(&PABLO, &[sized(5, AUTO_TOTAL)], 5).unwrap();
         s.vault_set_state(&[5; 16], VaultState::Fetching).unwrap();
         s.vault_merge(&PABLO, &[sized(5, AUTO_TOTAL), sized(6, 1)], 6)
             .unwrap();
-        assert_eq!(s.vault_queue(&PABLO, None).unwrap(), (vec![[5; 16]], false));
+        assert_eq!(
+            s.vault_queue(&PABLO, None).unwrap(),
+            (vec![[5; 16]], vec![], false)
+        );
     }
 
     #[test]

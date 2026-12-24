@@ -760,6 +760,11 @@
       <button class="x" aria-label="Dismiss" onclick={() => (app.relayDismissed[chat] = true)}><Icon name="close" size={15} /></button>
     </div>
   {/if}
+  {#if contact && app.disk.full.includes(contact.key) && contact.state !== "offline"}
+    <div class="banner warn" transition:slide={{ duration: d(200) }}>
+      <span class="copy">{title}'s disk is almost full. Files you send wait until there's space.</span>
+    </div>
+  {/if}
   {#if app.toast}
     <div class="banner ok toast" role="status" transition:slide={{ duration: d(200) }}>✓ {app.toast}</div>
   {/if}

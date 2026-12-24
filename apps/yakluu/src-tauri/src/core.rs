@@ -420,6 +420,9 @@ pub enum UiEventView {
     },
     /// The vault changed: the page reloads its list.
     Vault,
+    Disk {
+        disk: crate::disk::DiskView,
+    },
     /// A vault file on its way, in either direction.
     VaultProgress {
         id: String,
@@ -600,6 +603,9 @@ impl Running {
                 }
             }
             UiEvent::Vault { .. } => UiEventView::Vault,
+            UiEvent::Disk => UiEventView::Disk {
+                disk: crate::disk::disk_view(self),
+            },
             UiEvent::VaultProgress {
                 item, done, total, ..
             } => UiEventView::VaultProgress {

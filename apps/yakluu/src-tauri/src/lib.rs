@@ -7,6 +7,7 @@ pub mod commands;
 pub mod core;
 #[cfg(debug_assertions)]
 mod dev;
+pub mod disk;
 mod emojis;
 mod extras;
 mod gifs;
@@ -416,6 +417,8 @@ pub fn run() {
             vault::vault_add,
             vault::vault_remove,
             vault::vault_download,
+            disk::disk_status,
+            disk::disk_retry,
             vault::vault_save,
             live::live_list,
             live::live_share,

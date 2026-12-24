@@ -72,6 +72,8 @@ pub enum UiEvent {
         contact: Key,
         added: u32,
     },
+    /// Files began or stopped waiting because a disk is full, mine or a contact's.
+    Disk,
     /// A vault file on its way, in either direction (at most ~5 a second).
     VaultProgress {
         contact: Key,
@@ -622,6 +624,12 @@ impl Shared {
                         f.sweep_vault();
                         f.wake(contact);
                     }
+                    // Whoever it's from is told.
+                    UiEvent::Disk => {
+                        for rt in self.lock().values() {
+                            rt.outbox.notify_waiters();
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -721,6 +729,13 @@ impl Messenger {
     pub fn vault_download(&self, id: &VaultId) {
         if let Some(f) = self.shared.files.get() {
             f.vault_download(id);
+        }
+    }
+
+    /// Looks again whether there's room for the files that wait for it.
+    pub fn retry_held(&self) {
+        if let Some(f) = self.shared.files.get() {
+            f.wake_all();
         }
     }
 

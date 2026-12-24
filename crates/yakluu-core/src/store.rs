@@ -120,6 +120,7 @@ pub struct Store {
     /// Held for the length of `atomically`, so two transactions can't nest.
     tx: Mutex<()>,
     pub(crate) vault_rev: AtomicU64,
+    pub(crate) rooms: Mutex<crate::room::Rooms>,
     pub(crate) identity: std::sync::OnceLock<iroh::SecretKey>,
 }
 
@@ -158,6 +159,7 @@ impl Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
             vault_rev: AtomicU64::new(0),
+            rooms: Default::default(),
             identity: std::sync::OnceLock::new(),
         })
     }

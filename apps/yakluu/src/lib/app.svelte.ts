@@ -5,7 +5,7 @@ import { customEmojis } from "./customEmoji.svelte";
 import { drafts } from "./drafts";
 import { isWeb } from "./transport";
 import { vault } from "./vault.svelte";
-import type { ChatItem, ContactView, DeviceView, GroupView, InitialState, Me, MessageView, PersonView, RemoteState, UiEvent } from "./types";
+import type { DiskView, ChatItem, ContactView, DeviceView, GroupView, InitialState, Me, MessageView, PersonView, RemoteState, UiEvent } from "./types";
 
 const TOAST_MS = 4000;
 
@@ -34,6 +34,7 @@ class AppState {
   /** Every pinned message per chat, most recently pinned first (loaded on opening the chat). */
   pins = $state<Record<string, MessageView[]>>({});
   unread = $state<Record<string, number>>({});
+  disk = $state<DiskView>({ waiting: [], bytes: 0, full: [] });
   /** Attachments on their way (by attachment id), in either direction. */
   progress = $state<Record<string, { done: number; total: number }>>({});
   /** Bumped when messages with files come, change or go. */
@@ -111,6 +112,7 @@ class AppState {
           ...s.contacts.flatMap((c) => [calls.loadLines(c.key), vault.loadLines(c.key)]),
         ]);
         vault.refresh();
+        if (!isWeb) api.diskStatus().then((d) => (this.disk = d)).catch(() => {});
         await calls.init();
         // Tapping a phone notification opens its chat.
         const linked = isWeb ? new URLSearchParams(location.search).get("chat") : null;
@@ -303,6 +305,9 @@ class AppState {
       case "emojis":
         if (ev.picture) customEmojis.arrived(ev.picture);
         else customEmojis.refresh();
+        break;
+      case "disk":
+        this.disk = ev.disk;
         break;
       case "vault":
         vault.refresh();
