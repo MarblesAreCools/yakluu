@@ -200,6 +200,25 @@ impl Files {
         self.wake_handle(contact, Lane::Vault).notify_one();
     }
 
+    /// Drops what's kept about someone we no longer talk to.
+    pub(crate) fn forget(&self, peer: &Key) {
+        for lane in [Lane::Chat, Lane::Vault] {
+            self.wake_handle(peer, lane).notify_one();
+            self.wakes
+                .lock()
+                .expect("wakes lock")
+                .remove(&(*peer, lane));
+            let conn = self
+                .conns
+                .lock()
+                .expect("conns lock")
+                .remove(&(*peer, lane));
+            if let Some(c) = conn {
+                c.close(0u32.into(), b"removed");
+            }
+        }
+    }
+
     /// Deletes files that no message has any more, or that left the vault.
     pub(crate) fn sweep(&self) {
         self.media.sweep_with(|| self.store.attachment_ids().ok());

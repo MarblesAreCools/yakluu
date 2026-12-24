@@ -19,10 +19,10 @@ use tokio::sync::{mpsc, Notify};
 use crate::apply::{apply_remote, mark_delivered, ApplyError};
 use crate::emoji::{check_image, hash_of, valid_list, EmojiHash, EmojiRef};
 use crate::messenger::{UiEvent, UiTx};
-use crate::model::{now_ms, Key};
+use crate::model::{now_ms, EventBody, Key};
 use crate::store::{Store, StoreError};
 use crate::vault::{valid_items, VaultId, VaultItem, MAX_VAULT_ITEMS, VAULT_BATCH};
-use crate::wire::{read_frame, write_frame, Frame, WireError, PROTOCOL_VERSION};
+use crate::wire::{read_frame, write_frame, Frame, WireError, GROUPS_SINCE, PROTOCOL_VERSION};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -43,12 +43,15 @@ impl From<ApplyError> for SyncError {
 
 /// What the reader asks the writer to send.
 enum Out {
+    /// The version they speak.
+    Version(u32),
     Ack([u8; 16]),
     Want(EmojiHash),
     Image(EmojiHash),
 }
 
-/// Runs until the connection drops or the peer misbehaves.
+/// Runs until the connection drops or the peer misbehaves. `passed` is told when
+/// there may be something for others in a group.
 pub async fn run_sync(
     conn: Connection,
     dialer: bool,
@@ -56,6 +59,7 @@ pub async fn run_sync(
     contact: Key,
     ui: UiTx,
     outbox: Arc<Notify>,
+    passed: Arc<Notify>,
 ) -> Result<(), SyncError> {
     let (send, recv) = if dialer {
         conn.open_bi().await
@@ -66,7 +70,7 @@ pub async fn run_sync(
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     tokio::select! {
         r = writer(send, store.clone(), contact, outbox, out_rx) => r,
-        r = reader(recv, store, contact, ui, out_tx) => r,
+        r = reader(recv, store, contact, ui, out_tx, passed) => r,
     }
 }
 
@@ -87,6 +91,7 @@ async fn writer(
     let mut sent: HashSet<[u8; 16]> = HashSet::new();
     let mut emojis: Option<Vec<EmojiRef>> = None;
     let mut vault = VaultSent::default();
+    let mut version = 0;
     loop {
         // Register interest before reading the outbox, so nothing queued in
         // between is missed.
@@ -103,10 +108,12 @@ async fn writer(
         vault.send(&mut send, &store, &contact).await?;
 
         let pending = store.pending(&contact)?;
+        // Group events wait until the other side's Hello says it knows them.
+        let ready = |b: &EventBody| version >= GROUPS_SINCE || !matches!(b, EventBody::Group(_));
         let ids: HashSet<_> = pending.iter().map(|e| e.id).collect();
         sent.retain(|id| ids.contains(id));
         for ev in pending {
-            if sent.insert(ev.id) {
+            if ready(&ev.body) && sent.insert(ev.id) {
                 write_frame(&mut send, &Frame::Event(ev)).await?;
             }
         }
@@ -115,9 +122,13 @@ async fn writer(
             _ = &mut notified => {}
             o = out.recv() => {
                 let Some(o) = o else { return Ok(()) };
-                write_out(&mut send, &store, o).await?;
-                while let Ok(o) = out.try_recv() {
-                    write_out(&mut send, &store, o).await?;
+                let mut next = Some(o);
+                while let Some(o) = next {
+                    match o {
+                        Out::Version(v) => version = v,
+                        o => write_out(&mut send, &store, o).await?,
+                    }
+                    next = out.try_recv().ok();
                 }
             }
         }
@@ -171,6 +182,7 @@ impl VaultSent {
 
 async fn write_out(send: &mut SendStream, store: &Store, out: Out) -> Result<(), SyncError> {
     let frame = match out {
+        Out::Version(_) => return Ok(()),
         Out::Ack(id) => Frame::Ack { id },
         Out::Want(hash) => Frame::WantEmoji { hash },
         Out::Image(hash) => {
@@ -207,6 +219,7 @@ async fn reader(
     contact: Key,
     ui: UiTx,
     out: mpsc::UnboundedSender<Out>,
+    passed: Arc<Notify>,
 ) -> Result<(), SyncError> {
     // Pictures asked for in this session.
     let mut asked: HashSet<EmojiHash> = HashSet::new();
@@ -223,25 +236,40 @@ async fn reader(
             Err(e) => return Err(e.into()),
         };
         match frame {
-            Frame::Hello { .. } => {}
+            Frame::Hello { version } => {
+                let _ = out.send(Out::Version(version));
+            }
             Frame::Event(ev) => {
+                // We only share a group: what's private waits with them, unconfirmed,
+                // until they're a contact.
+                let private = !matches!(ev.body, EventBody::Group(_));
+                if private && store.contact(&contact)?.is_none() {
+                    continue;
+                }
                 match apply_remote(&store, &contact, &ev) {
                     Ok(applied) => {
+                        let chat = applied.chat.unwrap_or(contact);
                         for id in applied.changed {
                             if let Some(m) = store.message(&id)? {
                                 let _ = ui.send(UiEvent::Message(m));
                                 if applied.inserted.contains(&id) {
-                                    let _ = ui.send(UiEvent::Arrived { contact, id });
+                                    let _ = ui.send(UiEvent::Arrived { contact: chat, id });
                                 }
                             }
                         }
                         for id in applied.removed {
-                            let _ = ui.send(UiEvent::MessageRemoved { contact, id });
+                            let _ = ui.send(UiEvent::MessageRemoved { contact: chat, id });
                         }
                         if applied.profile {
                             if let Some(c) = store.contact(&contact)? {
                                 let _ = ui.send(UiEvent::Contact(c));
                             }
+                        }
+                        if applied.passed_on || !applied.groups.is_empty() {
+                            passed.notify_one();
+                        }
+                        for id in applied.groups {
+                            let _ = ui.send(UiEvent::Group { id });
                         }
                     }
                     Err(ApplyError::Store(e)) => return Err(e.into()),
@@ -251,8 +279,14 @@ async fn reader(
             }
             Frame::Ack { id } => {
                 store.ack(&contact, &id)?;
-                let ours = store.message(&id)?.is_some_and(|m| m.contact == contact);
-                if ours {
+                let Some(m) = store.message(&id)? else {
+                    continue;
+                };
+                // In a group it's delivered once everyone has it.
+                let mine = m.from_me && store.group(&m.contact)?.is_some();
+                if mine && !store.waiting_for(&id)?.is_empty() {
+                    let _ = ui.send(UiEvent::Message(m));
+                } else if mine || m.contact == contact {
                     if let Some(m) = mark_delivered(&store, &id)? {
                         let _ = ui.send(UiEvent::Message(m));
                     }
@@ -287,6 +321,8 @@ async fn reader(
                     });
                 }
                 want_next(&store, &contact, &mut asked, &out)?;
+            }
+            Frame::Vault { .. } | Frame::VaultHave { .. } if store.contact(&contact)?.is_none() => {
             }
             Frame::Vault { items, more } => {
                 // One too many is enough to refuse the list, however long it goes on.

@@ -7,7 +7,9 @@ use crate::emoji::{EmojiHash, EmojiRef};
 use crate::model::{b64, Event};
 use crate::vault::{VaultId, VaultItem};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Version 2 knows group events; version 1 would confirm them and throw them away.
+pub const PROTOCOL_VERSION: u32 = 2;
+pub(crate) const GROUPS_SINCE: u32 = 2;
 /// Largest frame we accept. A 300 KB avatar is about 400 KB as base64.
 pub const MAX_FRAME: usize = 1 << 20;
 

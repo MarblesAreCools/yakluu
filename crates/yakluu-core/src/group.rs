@@ -11,7 +11,7 @@ use iroh::{PublicKey, SecretKey, Signature};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::apply::{apply_chat, peer_ts, Applied, ApplyError, MAX_NAME};
+use crate::apply::{apply_chat, mark_delivered, peer_ts, Applied, ApplyError, MAX_NAME};
 use crate::model::{new_id, now_ms, Event, EventBody, Key, MsgId};
 use crate::store::{io, Store, StoreError};
 
@@ -254,6 +254,16 @@ impl Store {
         rows.map(|r| r.map_err(io)).collect()
     }
 
+    /// Everyone something is queued for.
+    pub(crate) fn queued_for(&self) -> Result<HashSet<Key>, StoreError> {
+        let db = self.db();
+        let mut q = db
+            .prepare("SELECT DISTINCT contact FROM outbox")
+            .map_err(io)?;
+        let rows = q.query_map([], |r| r.get(0)).map_err(io)?;
+        rows.map(|r| r.map_err(io)).collect()
+    }
+
     fn group_seen(&self, id: &[u8; 16]) -> Result<bool, StoreError> {
         self.db()
             .query_row("SELECT 1 FROM group_seen WHERE id = ?1", [&id[..]], |_| {
@@ -375,28 +385,39 @@ pub(crate) fn unsend(store: &Store, g: &Group, id: &MsgId) -> Result<(), ApplyEr
     Ok(())
 }
 
-/// Takes what's queued to `peer` about the group out of the outbox.
-fn drop_queued(store: &Store, peer: &Key, group: &GroupId) -> Result<(), ApplyError> {
+/// Takes what's queued to `peer` about the group out of the outbox. Returns my
+/// messages that nobody else was waiting for, which now count as delivered.
+fn drop_queued(store: &Store, peer: &Key, group: &GroupId) -> Result<Vec<MsgId>, ApplyError> {
+    let mut done = vec![];
     for ev in store.pending(peer)? {
-        if matches!(&ev.body, EventBody::Group(s) if s.group().as_ref() == Some(group)) {
-            store.ack(peer, &ev.id)?;
+        if !matches!(&ev.body, EventBody::Group(s) if s.group().as_ref() == Some(group)) {
+            continue;
+        }
+        store.ack(peer, &ev.id)?;
+        if store.waiting_for(&ev.id)?.is_empty() && mark_delivered(store, &ev.id)?.is_some() {
+            done.push(ev.id);
         }
     }
-    Ok(())
+    Ok(done)
 }
 
 /// Puts the new list in place: who's gone is remembered by name, and gets no more.
-fn set_members(store: &Store, g: &mut Group, members: Vec<Member>) -> Result<(), ApplyError> {
+fn set_members(
+    store: &Store,
+    g: &mut Group,
+    members: Vec<Member>,
+) -> Result<Vec<MsgId>, ApplyError> {
     let old = std::mem::replace(&mut g.members, members);
     let now: HashSet<Key> = g.members.iter().map(|m| m.key).collect();
+    let mut done = vec![];
     g.past.retain(|p| !now.contains(&p.key));
     for m in old.into_iter().filter(|m| !now.contains(&m.key)) {
-        drop_queued(store, &m.key, &g.id)?;
+        done.extend(drop_queued(store, &m.key, &g.id)?);
         g.past.push(m);
     }
     let extra = g.past.len().saturating_sub(MAX_PAST);
     g.past.drain(..extra);
-    Ok(())
+    Ok(done)
 }
 
 /// The owner's change to the group, told to everyone in it before or after.
@@ -405,10 +426,10 @@ fn change(
     g: &mut Group,
     name: String,
     members: Vec<Member>,
-) -> Result<(), ApplyError> {
+) -> Result<Vec<MsgId>, ApplyError> {
     let mut to = keys(&g.members);
     to.extend(keys(&members).iter().filter(|k| !g.has(k)));
-    set_members(store, g, members)?;
+    let done = set_members(store, g, members)?;
     g.name = name;
     g.rev += 1;
     store.save_group(g)?;
@@ -417,7 +438,8 @@ fn change(
         members: g.members.clone(),
         rev: g.rev,
     };
-    post_now(store, g, &to, info)
+    post_now(store, g, &to, info)?;
+    Ok(done)
 }
 
 /// Contacts as members, by the names they gave themselves (never my nicknames).
@@ -590,13 +612,13 @@ pub(crate) fn apply(
     }
     let author = signed.author;
     let known = store.group(&p.group)?;
-    let mut out;
+    let mut out = Applied::default();
     let g = match p.body {
         GroupBody::Info { name, members, rev } => {
-            let Some(g) = take_info(store, known, &author, p.group, name, members, rev)? else {
+            let Some(g) = take_info(store, known, &author, p.group, name, members, rev, &mut out)?
+            else {
                 return none;
             };
-            out = Applied::default();
             out.groups.push(g.id);
             g
         }
@@ -625,6 +647,7 @@ pub(crate) fn apply(
 }
 
 /// The owner's word on the group. None if it changes nothing here.
+#[allow(clippy::too_many_arguments)]
 fn take_info(
     store: &Store,
     known: Option<Group>,
@@ -633,6 +656,7 @@ fn take_info(
     name: String,
     members: Vec<Member>,
     rev: u64,
+    out: &mut Applied,
 ) -> Result<Option<Group>, ApplyError> {
     let me = store.me().ok_or(ApplyError::NotInGroup)?;
     let name = clean_group_name(&name).ok_or(ApplyError::Invalid)?;
@@ -674,7 +698,7 @@ fn take_info(
         (Standing::Leaving, true) => Standing::Leaving,
         (_, true) => Standing::In,
     };
-    set_members(store, &mut g, members)?;
+    out.changed.extend(set_members(store, &mut g, members)?);
     g.name = name;
     g.rev = rev;
     if g.standing == Standing::In && was == Standing::Out {
@@ -693,7 +717,7 @@ fn take_info(
     }
     if g.standing == Standing::Out {
         for k in keys(&g.members) {
-            drop_queued(store, &k, &g.id)?;
+            out.changed.extend(drop_queued(store, &k, &g.id)?);
         }
     }
     store.save_group(&g)?;
@@ -729,17 +753,19 @@ fn apply_member(
                 EventBody::Profile { .. } | EventBody::Group(_) => return Err(ApplyError::Invalid),
                 _ => {}
             }
-            return apply_chat(store, &g.id, Some(author), ts, &body);
+            let mut out = apply_chat(store, &g.id, Some(author), ts, &body)?;
+            out.chat = Some(g.id);
+            return Ok(out);
         }
         GroupBody::Leave => {
             let mut members = g.members.clone();
             members.retain(|m| m.key != *author);
             if g.owner == *me {
                 let name = g.name.clone();
-                change(store, g, name, members)?;
+                out.changed = change(store, g, name, members)?;
                 out.passed_on = true;
             } else {
-                set_members(store, g, members)?;
+                out.changed = set_members(store, g, members)?;
                 store.save_group(g)?;
             }
         }
@@ -1135,6 +1161,22 @@ mod tests {
         n.settle(&[A, C, D]);
         assert!(n.texts(D, &g).contains(&"back".to_string()));
         assert_eq!(hide(&n.0[C], &g), Err(ApplyError::NotAllowed));
+    }
+
+    #[test]
+    fn nobody_waits_for_someone_who_is_out() {
+        let n = Net::new();
+        let g = n.group(&[B, C]);
+        let mine = n.say(A, &g, "hi");
+        let theirs = n.say(B, &g, "hey");
+        n.settle(&[A, B]);
+        assert_eq!(n.0[A].waiting_for(&mine.id).unwrap(), [n.key(C)]);
+        remove(&n.0[A], &g, &n.key(C)).unwrap();
+        let status = |i: usize, id| n.0[i].message(id).unwrap().unwrap().status;
+        assert_eq!(status(A, &mine.id), MessageStatus::Delivered);
+        let news = n.pass(A, B);
+        assert_eq!(news[0].changed, [theirs.id]);
+        assert_eq!(status(B, &theirs.id), MessageStatus::Delivered);
     }
 
     #[test]

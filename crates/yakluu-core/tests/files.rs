@@ -323,13 +323,14 @@ async fn one_download_loop_per_contact() {
         let dir = tempfile::tempdir().unwrap();
         let media = Arc::new(MediaStore::open(dir.path(), &[7; 32]).unwrap());
         let n = node(rand::random()).await;
-        let (m, _rx) = Messenger::start(n.clone(), store).await;
+        let (m, _rx) = Messenger::start(n.clone(), store.clone()).await;
         let m = Arc::new(m);
         let added: Vec<Key> = (0..300).map(|_| rand::random()).collect();
         let adder = {
-            let (m, added) = (m.clone(), added.clone());
+            let (m, store, added) = (m.clone(), store.clone(), added.clone());
             std::thread::spawn(move || {
                 for k in added {
+                    add(&store, k);
                     m.add_contact_runtime(k);
                 }
             })

@@ -73,6 +73,8 @@ pub struct Applied {
     pub groups: Vec<Key>,
     /// Something was queued for others in a group.
     pub passed_on: bool,
+    /// The group whose chat it was in, if not the contact's.
+    pub chat: Option<Key>,
 }
 
 impl Applied {

@@ -32,6 +32,8 @@ const HEALTHY: Duration = Duration::from_secs(10);
 const POKE_COOLDOWN: Duration = Duration::from_secs(10);
 const PATH_POLL: Duration = Duration::from_secs(2);
 const DAILY: Duration = Duration::from_secs(24 * 3600);
+/// How often to look for people there's no reason to talk to any more.
+const PEERS_POLL: Duration = Duration::from_secs(60);
 const CLOSE_CODE: u32 = 0;
 /// Downloads also look for work this often, in case a wake-up was missed.
 const FETCH_POLL: Duration = Duration::from_secs(30);
@@ -60,6 +62,10 @@ pub enum UiEvent {
     Emojis {
         contact: Key,
         picture: Option<EmojiHash>,
+    },
+    /// A group's name, people or my place in it changed.
+    Group {
+        id: Key,
     },
     /// Something in the vault with a contact changed; `added` of theirs are new.
     Vault {
@@ -118,6 +124,8 @@ impl Drop for SessionEnd {
 }
 
 struct ContactRt {
+    /// Tells a peer that was dropped and came back from its old self.
+    gen: u64,
     outbox: Arc<Notify>,
     wake: Arc<Notify>,
     hint: Option<EndpointAddr>,
@@ -133,8 +141,9 @@ struct ContactRt {
 }
 
 impl ContactRt {
-    fn new() -> Self {
+    fn new(gen: u64) -> Self {
         ContactRt {
+            gen,
             outbox: Arc::new(Notify::new()),
             wake: Arc::new(Notify::new()),
             hint: None,
@@ -159,7 +168,11 @@ struct Shared {
     node: Node,
     store: Arc<Store>,
     ui: UiTx,
+    /// Contacts, and people in my groups.
     contacts: Mutex<HashMap<Key, ContactRt>>,
+    /// Told when the people to talk to may have changed, or there may be something
+    /// queued for any of them.
+    passed: Arc<Notify>,
     tasks: Mutex<Vec<AbortHandle>>,
     next_gen: AtomicU64,
     /// Set once by `enable_files`.
@@ -239,6 +252,7 @@ impl Shared {
             let me = self.clone();
             let c = conn.clone();
             let outbox = rt.outbox.clone();
+            let passed = self.passed.clone();
             let task = self.rt.spawn(async move {
                 // Ends the session even if sync panics or the task is aborted.
                 let _end = SessionEnd {
@@ -254,6 +268,7 @@ impl Shared {
                     contact,
                     me.ui.clone(),
                     outbox,
+                    passed,
                 )
                 .await;
             });
@@ -290,19 +305,78 @@ impl Shared {
         }
     }
 
+    /// Whether the peer is still the one a loop was started for.
+    fn is_current(&self, key: &Key, gen: u64) -> bool {
+        self.lock().get(key).is_some_and(|rt| rt.gen == gen)
+    }
+
     fn add(self: &Arc<Self>, key: Key) {
+        let gen = self.next_gen.fetch_add(1, Ordering::Relaxed);
         {
             let mut contacts = self.lock();
             if contacts.contains_key(&key) {
                 return;
             }
-            contacts.insert(key, ContactRt::new());
+            contacts.insert(key, ContactRt::new(gen));
         }
         self.start_fetch(key, Lane::Chat);
         self.start_fetch(key, Lane::Vault);
         if self.node.public_key() < key {
             let me = self.clone();
-            self.spawn(async move { me.dial_loop(key).await });
+            self.spawn(async move { me.dial_loop(key, gen).await });
+        }
+    }
+
+    /// Stops talking to someone.
+    fn drop_peer(&self, key: &Key) {
+        let Some(mut rt) = self.lock().remove(key) else {
+            return;
+        };
+        self.set_state_locked(&mut rt, *key, ConnState::Offline);
+        rt.wake.notify_one();
+        if let Some(s) = rt.session.take() {
+            s.task.abort();
+            s.conn.close(CLOSE_CODE.into(), b"removed");
+        }
+        if let Some(f) = self.files.get() {
+            f.forget(key);
+        }
+    }
+
+    /// Talks to the people the store says to, and no others. Someone who's out of
+    /// every group is kept until they have what's still queued for them.
+    fn sync_peers(self: &Arc<Self>) {
+        // Read first: someone added meanwhile is in the store before they're here.
+        let known: Vec<Key> = self.lock().keys().copied().collect();
+        let (Ok(peers), Ok(queued)) = (self.store.peers(), self.store.queued_for()) else {
+            return;
+        };
+        for k in known {
+            if !peers.contains(&k) && !queued.contains(&k) {
+                self.drop_peer(&k);
+            }
+        }
+        for k in peers {
+            self.add(k);
+        }
+    }
+
+    /// After something was queued for people in a group, or its people changed.
+    async fn passed_loop(self: Arc<Self>) {
+        let mut tick = tokio::time::interval(PEERS_POLL);
+        loop {
+            tokio::select! {
+                _ = self.passed.notified() => {}
+                _ = tick.tick() => {}
+            }
+            self.sync_peers();
+            for k in self.store.queued_for().unwrap_or_default() {
+                if let Some(rt) = self.lock().get(&k) {
+                    rt.outbox.notify_waiters();
+                    rt.wake.notify_one();
+                }
+                self.poke(k);
+            }
         }
     }
 
@@ -340,21 +414,26 @@ impl Shared {
         });
     }
 
-    async fn dial_loop(self: Arc<Self>, peer: Key) {
+    async fn dial_loop(self: Arc<Self>, peer: Key, gen: u64) {
         let mut backoff = BACKOFF_MIN;
         let mut connected_at: Option<Instant> = None;
         loop {
             let (live, hint, wake) = {
                 let contacts = self.lock();
-                let Some(rt) = contacts.get(&peer) else {
+                let Some(rt) = contacts.get(&peer).filter(|rt| rt.gen == gen) else {
                     return;
                 };
                 (rt.live_conn(), rt.hint.clone(), rt.wake.clone())
             };
+            // It may have ended before we got here to see it.
+            let was_live = live.is_some();
             if let Some(conn) = live {
                 conn.closed().await;
+            }
+            let lasted = connected_at.take().map(|t| t.elapsed());
+            if was_live || lasted.is_some() {
                 // A session that died quickly is a failure: wait before redialing.
-                if connected_at.take().is_some_and(|t| t.elapsed() < HEALTHY) {
+                if lasted.is_some_and(|t| t < HEALTHY) {
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(BACKOFF_MAX);
                 } else {
@@ -370,6 +449,10 @@ impl Shared {
                 self.set_state(peer, ConnState::Connecting);
             }
             match self.node.connect_alpn(peer, hint, CHAT_ALPN).await {
+                Ok(conn) if !self.is_current(&peer, gen) => {
+                    conn.close(CLOSE_CODE.into(), b"removed");
+                    return;
+                }
                 Ok(conn) => {
                     connected_at = Some(Instant::now());
                     self.install(peer, conn, true);
@@ -424,11 +507,12 @@ impl Shared {
         if !ready {
             return;
         }
-        {
+        let gen = {
             let mut contacts = self.lock();
             let Some(rt) = contacts.get_mut(&key) else {
                 return;
             };
+            let gen = rt.gen;
             let running = match lane {
                 Lane::Chat => &mut rt.fetching,
                 Lane::Vault => &mut rt.vaulting,
@@ -436,14 +520,15 @@ impl Shared {
             if std::mem::replace(running, true) {
                 return;
             }
-        }
+            gen
+        };
         let me = self.clone();
-        self.spawn(async move { me.fetch_loop(key, lane).await });
+        self.spawn(async move { me.fetch_loop(key, gen, lane).await });
     }
 
     /// Downloads `peer`'s files, oldest first, one at a time, whenever there is
     /// something to fetch and the peer can be reached.
-    async fn fetch_loop(self: Arc<Self>, peer: Key, lane: Lane) {
+    async fn fetch_loop(self: Arc<Self>, peer: Key, gen: u64, lane: Lane) {
         let Some(files) = self.files.get().cloned() else {
             return;
         };
@@ -451,15 +536,12 @@ impl Shared {
         if let Some(rt) = self.lock().get_mut(&peer).filter(|_| lane == Lane::Chat) {
             rt.fetchers += 1;
         }
-        loop {
+        while self.is_current(&peer, gen) {
             let queue = files.queue(&peer, lane);
             if queue.is_empty() {
                 tokio::select! {
                     _ = wake.notified() => {}
                     _ = tokio::time::sleep(FETCH_POLL) => {}
-                }
-                if !self.is_known(&peer) {
-                    return;
                 }
                 continue;
             }
@@ -538,8 +620,10 @@ impl Shared {
             let _ = self
                 .store
                 .sweep_emoji_images(now_ms() - DAILY.as_millis() as i64);
-            let keys: Vec<Key> = self.lock().keys().copied().collect();
-            for k in keys {
+            let groups = self.store.groups().unwrap_or_default();
+            let mut chats: Vec<Key> = self.lock().keys().copied().collect();
+            chats.extend(groups.iter().map(|g| g.id));
+            for k in chats {
                 if let Ok(removed) = trim(&self.store, &k, now_ms(), true) {
                     for id in removed {
                         let _ = self.ui.send(UiEvent::MessageRemoved { contact: k, id });
@@ -563,31 +647,43 @@ impl Messenger {
             store: store.clone(),
             ui,
             contacts: Mutex::new(HashMap::new()),
+            passed: Arc::new(Notify::new()),
             tasks: Mutex::new(Vec::new()),
             next_gen: AtomicU64::new(0),
             files: OnceLock::new(),
             rt: tokio::runtime::Handle::current(),
         });
         shared.spawn(shared.clone().relay(inner, out));
-        for c in store.contacts().unwrap_or_default() {
-            shared.add(c.key);
-            if store.pending(&c.key).is_ok_and(|p| !p.is_empty()) {
-                shared.poke(c.key);
-            }
+        for k in store.peers().unwrap_or_default() {
+            shared.add(k);
         }
+        // The last news for someone who left may still be waiting for them.
+        for k in store.queued_for().unwrap_or_default() {
+            shared.add(k);
+            shared.poke(k);
+        }
+        shared.spawn(shared.clone().passed_loop());
         shared.spawn(shared.clone().accept_loop());
         shared.spawn(shared.clone().path_loop());
         shared.spawn(shared.clone().trim_loop());
         (Messenger { shared }, rx)
     }
 
-    /// Sends newly queued events to `contact` now, connecting if needed.
-    pub fn notify_outbox(&self, contact: &Key) {
-        if let Some(rt) = self.shared.lock().get(contact) {
+    /// Sends what was newly queued for a contact, or for a group's members, now,
+    /// connecting if needed.
+    pub fn notify_outbox(&self, chat: &Key) {
+        if let Some(rt) = self.shared.lock().get(chat) {
             rt.outbox.notify_waiters();
             rt.wake.notify_one();
+        } else {
+            return self.notify_all();
         }
-        self.shared.poke(*contact);
+        self.shared.poke(*chat);
+    }
+
+    /// The same for everyone. Also after a group I made or changed.
+    pub fn notify_all(&self) {
+        self.shared.passed.notify_one();
     }
 
     /// Sends and receives vault files, keeping their bytes in `media`. `free` tells
@@ -706,9 +802,31 @@ impl Messenger {
         }
     }
 
-    /// Starts talking to a contact added while running.
+    /// Starts talking to a contact added while running. With someone from a group
+    /// that starts afresh, for what they held back until now.
     pub fn add_contact_runtime(&self, key: Key) {
+        let conn = self.shared.lock().get(&key).and_then(|rt| rt.live_conn());
+        if let Some(c) = conn {
+            c.close(CLOSE_CODE.into(), b"now a contact");
+        }
         self.shared.add(key);
+    }
+
+    /// Whether `key` may connect, for tests.
+    pub fn knows_for_tests(&self, key: &Key) -> bool {
+        self.shared.is_known(key)
+    }
+
+    /// Sets addresses while the messenger runs, for tests where people meet later.
+    pub fn addr_hints_for_tests(&self) -> impl Fn(Key, EndpointAddr) + Send + 'static {
+        let shared = self.shared.clone();
+        move |key, addr| {
+            if let Some(rt) = shared.lock().get_mut(&key) {
+                if rt.hint.replace(addr).is_none() {
+                    rt.wake.notify_one();
+                }
+            }
+        }
     }
 
     /// The current connection state with `contact`.
