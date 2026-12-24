@@ -530,7 +530,8 @@ pub fn add(store: &Store, id: &GroupId, who: &[Key]) -> Result<Group, ApplyError
     })
 }
 
-pub fn remove(store: &Store, id: &GroupId, who: &Key) -> Result<Group, ApplyError> {
+/// Also returns my messages that now count as delivered.
+pub fn remove(store: &Store, id: &GroupId, who: &Key) -> Result<(Group, Vec<MsgId>), ApplyError> {
     store.atomically(|| {
         let mut g = owned(store, id)?;
         if *who == g.owner || !g.has(who) {
@@ -539,8 +540,8 @@ pub fn remove(store: &Store, id: &GroupId, who: &Key) -> Result<Group, ApplyErro
         let mut members = g.members.clone();
         members.retain(|m| m.key != *who);
         let name = g.name.clone();
-        change(store, &mut g, name, members)?;
-        Ok(g)
+        let done = change(store, &mut g, name, members)?;
+        Ok((g, done))
     })
 }
 

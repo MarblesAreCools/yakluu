@@ -14,6 +14,7 @@ use yakluu_net::{safety_number, ContactCode};
 
 use crate::core::{AppCore, ContactView, MeView, MessageView};
 use crate::extras::{self, ExtrasSettings};
+use crate::groups::GroupView;
 use crate::links::PreviewView;
 use crate::media::{att_from_hex, Staged};
 use crate::unread::ViewerId;
@@ -22,6 +23,7 @@ use crate::unread::ViewerId;
 pub struct InitialState {
     pub me: Option<MeView>,
     pub contacts: Vec<ContactView>,
+    pub groups: Vec<GroupView>,
     pub first_run: bool,
     pub warning: Option<String>,
     pub startup_error: Option<String>,
@@ -54,7 +56,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 pub fn get_state_impl(core: &AppCore) -> InitialState {
-    let (me, contacts) = match core.running() {
+    let (me, contacts, groups) = match core.running() {
         Ok(r) => (
             r.me().ok(),
             r.store
@@ -63,12 +65,14 @@ pub fn get_state_impl(core: &AppCore) -> InitialState {
                 .iter()
                 .map(|c| r.contact_view(c))
                 .collect(),
+            r.group_views(),
         ),
-        Err(_) => (None, Vec::new()),
+        Err(_) => (None, vec![], vec![]),
     };
     InitialState {
         me,
         contacts,
+        groups,
         first_run: core.first_run(),
         warning: core.warning.clone(),
         startup_error: core.startup_error.clone(),
@@ -190,7 +194,9 @@ pub fn send_with_preview_impl(
     if body.is_empty() && atts.is_empty() {
         return Err("Message is empty.".into());
     }
-    if r.store.contact(&key).map_err(err)?.is_none() {
+    let known = r.store.contact(&key).map_err(err)?.is_some()
+        || r.store.group(&key).map_err(err)?.is_some();
+    if !known {
         return Err("Unknown contact.".into());
     }
     let reply_to = reply_to.map(|s| id_from_hex(&s)).transpose()?;
@@ -357,9 +363,7 @@ pub fn set_profile_impl(
         avatar,
     };
     set_my_profile_and_broadcast(&r.store, &profile).map_err(err)?;
-    for c in r.store.contacts().map_err(err)? {
-        r.messenger.notify_outbox(&c.key);
-    }
+    r.messenger.notify_all();
     r.me()
 }
 

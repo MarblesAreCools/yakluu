@@ -8,7 +8,7 @@ use tauri_plugin_notification::NotificationExt;
 use yakluu_core::messenger::UiEvent;
 use yakluu_core::{Key, MsgId};
 
-use crate::core::{display_name, Running};
+use crate::core::Running;
 
 const REMEMBER: usize = 2000;
 /// After notifying about a contact, stay quiet about them this long, so a
@@ -119,13 +119,7 @@ impl Notifier {
         if !self.should_show(contact, Instant::now(), viewing, focused) {
             return;
         }
-        let name = running
-            .store
-            .contact(&contact)
-            .ok()
-            .flatten()
-            .map(|c| display_name(&c))
-            .unwrap_or_else(|| "your contact".into());
+        let name = crate::groups::arrival_name(&running.store, ev);
         let _ = app
             .notification()
             .builder()

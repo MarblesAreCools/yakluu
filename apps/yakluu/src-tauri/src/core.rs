@@ -155,6 +155,8 @@ impl AppCore {
             StoreError::WrongKey => e.to_string(),
             other => format!("Your message database couldn't be opened: {other}"),
         })?;
+        // Signs what I say in groups.
+        store.set_identity(secret);
         let store = Arc::new(store);
         let files_error = |e: std::io::Error| format!("Couldn't open the attachments folder: {e}");
         let media =
@@ -346,6 +348,8 @@ pub struct ContactView {
 pub struct ReactionView {
     pub emoji: String,
     pub mine: bool,
+    /// In a group, whose it is, if not mine.
+    pub who: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -364,6 +368,10 @@ pub struct MessageView {
     pub preview: Option<PreviewView>,
     /// The pictures behind the `:name:`s in the text and the reactions.
     pub emojis: Vec<EmojiRefView>,
+    /// In a group, who wrote it, if not me.
+    pub from: Option<String>,
+    /// In a group, who hasn't got this message of mine yet.
+    pub waiting_for: Vec<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -397,6 +405,14 @@ pub enum UiEventView {
     /// `picture`: only this one arrived, the lists are as they were.
     Emojis {
         picture: Option<String>,
+    },
+    /// A group is new, or changed.
+    Group {
+        group: crate::groups::GroupView,
+    },
+    /// A group was taken off my list.
+    GroupGone {
+        id: String,
     },
     /// The vault changed: the page reloads its list.
     Vault,
@@ -451,6 +467,14 @@ pub fn display_name(c: &Contact) -> String {
 }
 
 pub fn message_view(store: &Store, m: &Message) -> MessageView {
+    let theirs = m.others.iter().map(|(emoji, who)| ReactionView {
+        emoji: emoji.clone(),
+        mine: false,
+        who: Some(hex::encode(who)),
+    });
+    let unsure = m.from_me && m.status != MessageStatus::Delivered;
+    let in_group = unsure && store.group(&m.contact).ok().flatten().is_some();
+    let waiting = in_group.then(|| store.waiting_for(&m.id).unwrap_or_default());
     MessageView {
         id: hex::encode(m.id),
         contact: hex::encode(m.contact),
@@ -467,7 +491,9 @@ pub fn message_view(store: &Store, m: &Message) -> MessageView {
             .map(|(emoji, mine)| ReactionView {
                 emoji: emoji.clone(),
                 mine: *mine,
+                who: None,
             })
+            .chain(theirs)
             .collect(),
         attachments: m
             .attachments
@@ -476,6 +502,8 @@ pub fn message_view(store: &Store, m: &Message) -> MessageView {
             .collect(),
         preview: m.preview.as_ref().map(PreviewView::in_message),
         emojis: m.emojis.iter().map(EmojiRefView::from).collect(),
+        from: m.from.map(hex::encode),
+        waiting_for: waiting.iter().flatten().map(hex::encode).collect(),
     }
 }
 
@@ -527,14 +555,14 @@ impl Running {
             state: self.messenger.state(&c.key),
             safety_number: safety_number(&self.node.public_key(), &c.key),
             kept: self.store.count_unpinned(&c.key).unwrap_or(0),
-            unread: self
-                .store
-                .unread_counts()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|(k, _)| *k == c.key)
-                .map_or(0, |(_, n)| n),
+            unread: self.unread(&c.key),
         }
+    }
+
+    pub fn unread(&self, chat: &Key) -> u32 {
+        let counts = self.store.unread_counts().unwrap_or_default();
+        let mine = counts.into_iter().find(|(k, _)| k == chat);
+        mine.map_or(0, |(_, n)| n)
     }
 
     pub fn event_view(&self, ev: &UiEvent) -> Option<UiEventView> {
@@ -559,6 +587,9 @@ impl Running {
             },
             UiEvent::Emojis { picture, .. } => UiEventView::Emojis {
                 picture: picture.map(hex::encode),
+            },
+            UiEvent::Group { id } => UiEventView::Group {
+                group: self.group_view(&self.store.group(id).ok()??),
             },
             UiEvent::Vault { .. } => UiEventView::Vault,
             UiEvent::VaultProgress {

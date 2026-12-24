@@ -10,6 +10,7 @@ mod dev;
 mod emojis;
 mod extras;
 mod gifs;
+pub mod groups;
 mod links;
 pub mod media;
 mod net;
@@ -130,18 +131,17 @@ fn autostart_location_ok(exe: &std::path::Path) -> bool {
 }
 
 /// Tells phones with notifications on about an unread arrival, in the background.
-fn push_arrival(core: &AppCore, running: &crate::core::Running, contact: &yakluu_core::Key) {
+fn push_arrival(
+    core: &AppCore,
+    running: &crate::core::Running,
+    contact: &yakluu_core::Key,
+    ev: &yakluu_core::messenger::UiEvent,
+) {
     let Some(pusher) = running.pusher.clone() else {
         return;
     };
     let store = running.store.clone();
-    let name = running
-        .store
-        .contact(contact)
-        .ok()
-        .flatten()
-        .map(|c| crate::core::display_name(&c))
-        .unwrap_or_else(|| "your contact".into());
+    let name = groups::arrival_name(&store, ev);
     let total = core.unread_total();
     let contact = *contact;
     tauri::async_runtime::spawn(async move {
@@ -368,7 +368,7 @@ pub fn run() {
                         }
                         if let Some(contact) = crate::core::arrival(&ev) {
                             if core.on_arrived(&contact) {
-                                push_arrival(&core, running, &contact);
+                                push_arrival(&core, running, &contact, &ev);
                             }
                         }
                     }
@@ -398,6 +398,12 @@ pub fn run() {
             update::update_installing,
             commands::get_state,
             commands::add_contact,
+            groups::group_create,
+            groups::group_rename,
+            groups::group_add,
+            groups::group_remove,
+            groups::group_leave,
+            groups::group_hide,
             commands::messages,
             commands::pinned,
             commands::send,
