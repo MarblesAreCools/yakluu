@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::media::{MediaError, MediaStore};
 use crate::model::{Key, MAX_FILE_NAME};
 use crate::store::{io, Store, StoreError};
 
@@ -21,6 +22,11 @@ pub const MAX_VAULT_ITEMS: usize = 1000;
 /// Items per `Vault` frame, so the longest names and notes still fit.
 pub const VAULT_BATCH: usize = 100;
 pub const MAX_VAULT_NOTE: usize = 500;
+/// Files arrive by themselves up to this size, while the contact's files here
+/// stay under a total, and with this much of the disk left over.
+pub const AUTO_FILE: u64 = 500 * 1024 * 1024;
+pub const AUTO_TOTAL: u64 = 10 * 1024 * 1024 * 1024;
+pub const AUTO_SPARE: u64 = 5 * 1024 * 1024 * 1024;
 const MAX_FOLDER: usize = 200;
 const MAX_FOLDER_PARTS: usize = 8;
 
@@ -150,6 +156,52 @@ pub fn valid_items(items: &[VaultItem]) -> bool {
     items.len() <= MAX_VAULT_ITEMS && items.iter().all(|i| valid_item(i) && ids.insert(i.id))
 }
 
+/// True if a file may come without asking. `used`: what the contact's files
+/// take up here already; `free`: disk space, if known.
+pub fn auto_fetch(size: u64, used: u64, free: Option<u64>) -> bool {
+    size <= AUTO_FILE
+        && used.saturating_add(size) <= AUTO_TOTAL
+        && free.is_none_or(|f| f >= size.saturating_add(AUTO_SPARE))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PutError {
+    #[error("The vault holds at most {MAX_VAULT_ITEMS} files per person. Delete some first.")]
+    Full,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Media(#[from] MediaError),
+}
+
+/// Puts staged files in the vault for `contact`, all or none. `staged` is a
+/// folder with the same key. The cleanup waits meanwhile: it would delete
+/// files that are here but not listed yet.
+pub fn put(
+    store: &Store,
+    media: &MediaStore,
+    staged: &MediaStore,
+    contact: &Key,
+    items: &[VaultItem],
+    now: i64,
+) -> Result<(), PutError> {
+    let _hold = media.hold();
+    let result = (|| {
+        for i in items {
+            media.adopt(staged, &i.id)?;
+        }
+        if store.vault_add(contact, items, now)? {
+            Ok(())
+        } else {
+            Err(PutError::Full)
+        }
+    })();
+    if result.is_err() {
+        items.iter().for_each(|i| media.remove(&i.id));
+    }
+    result
+}
+
 /// Version 7 (vault). `hidden`: one of theirs I deleted while it's still on
 /// their list, remembered so the next list doesn't bring it back.
 pub(crate) const SCHEMA_V7: &str = "
@@ -234,6 +286,48 @@ impl Store {
             [&contact[..]],
         )?;
         Ok(rows.into_iter().map(|r| r.item.id).collect())
+    }
+
+    /// Every item whose bytes belong here.
+    pub fn vault_ids(&self) -> Result<HashSet<VaultId>, StoreError> {
+        let rows = self.vault_rows(None)?;
+        Ok(rows.into_iter().map(|r| r.item.id).collect())
+    }
+
+    /// What to download from `contact`, oldest first. Marks the waiting ones
+    /// that may come by themselves; true if it marked any.
+    pub fn vault_queue(
+        &self,
+        contact: &Key,
+        free: Option<u64>,
+    ) -> Result<(Vec<VaultId>, bool), StoreError> {
+        let mut rows =
+            self.vault_query("hidden = 0 AND mine = 0 AND contact = ?1", [&contact[..]])?;
+        rows.reverse();
+        let coming = |r: &VaultRow| r.state == VaultState::Fetching;
+        let on_way: u64 = rows.iter().filter(|r| coming(r)).map(|r| r.item.size).sum();
+        let here = rows.iter().filter(|r| r.state == VaultState::Done);
+        let mut used = on_way + here.map(|r| r.item.size).sum::<u64>();
+        // What's on its way will take its space too.
+        let mut free = free.map(|f| f.saturating_sub(on_way));
+        let mut picked = false;
+        for r in rows.iter_mut().filter(|r| r.state == VaultState::Waiting) {
+            let size = r.item.size;
+            if auto_fetch(size, used, free)
+                && self.vault_set_state(&r.item.id, VaultState::Fetching)?
+            {
+                r.state = VaultState::Fetching;
+                used += size;
+                free = free.map(|f| f - size);
+                picked = true;
+            }
+        }
+        let next = rows
+            .iter()
+            .filter(|r| coming(r))
+            .map(|r| r.item.id)
+            .collect();
+        Ok((next, picked))
     }
 
     /// Goes up with every change to the vault, so sessions know when to look.
@@ -614,6 +708,73 @@ mod tests {
         s.vault_remove(&[1; 16]).unwrap();
         assert_eq!(s.vault_mine(&SOFIA).unwrap(), [item(2)]);
         assert!(s.vault_rev() > rev);
+    }
+
+    #[test]
+    fn files_come_by_themselves_only_within_the_limits() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        assert!(auto_fetch(AUTO_FILE, 0, None));
+        assert!(!auto_fetch(AUTO_FILE + 1, 0, None));
+        assert!(auto_fetch(100, AUTO_TOTAL - 100, None));
+        assert!(!auto_fetch(101, AUTO_TOTAL - 100, None));
+        assert!(auto_fetch(100, 0, Some(AUTO_SPARE + 100)));
+        assert!(!auto_fetch(100, 0, Some(AUTO_SPARE + 99)));
+
+        let s = store();
+        let sized = |n, size| VaultItem { size, ..item(n) };
+        let list = [
+            sized(1, GB),
+            sized(2, GB / 4),
+            sized(3, GB / 4),
+            sized(4, GB / 4),
+        ];
+        s.vault_merge(&SOFIA, &list, 5).unwrap();
+        // Room for two of the small ones beside the 5 GB to spare.
+        let free = Some(AUTO_SPARE + GB / 2);
+        let q = s.vault_queue(&SOFIA, free).unwrap();
+        assert_eq!(q, (vec![[2; 16], [3; 16]], true));
+        // Asking again doesn't count the same space twice, or pick more.
+        assert_eq!(s.vault_queue(&SOFIA, free).unwrap(), (q.0, false));
+        // The big one comes once I say so.
+        s.vault_set_state(&[1; 16], VaultState::Fetching).unwrap();
+        let q = s.vault_queue(&SOFIA, Some(0)).unwrap();
+        assert_eq!(q, (vec![[1; 16], [2; 16], [3; 16]], false));
+        assert_eq!(s.vault_queue(&PABLO, None).unwrap(), (vec![], false));
+        // What's still on its way counts towards the total.
+        s.vault_merge(&PABLO, &[sized(5, AUTO_TOTAL)], 5).unwrap();
+        s.vault_set_state(&[5; 16], VaultState::Fetching).unwrap();
+        s.vault_merge(&PABLO, &[sized(5, AUTO_TOTAL), sized(6, 1)], 6)
+            .unwrap();
+        assert_eq!(s.vault_queue(&PABLO, None).unwrap(), (vec![[5; 16]], false));
+    }
+
+    #[test]
+    fn putting_files_in_is_all_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |n: &str| MediaStore::open(&dir.path().join(n), &[1; 32]).unwrap();
+        let (media, staged, s) = (open("vault"), open("staged"), store());
+        staged.import(&[1; 16], &mut &b"one"[..]).unwrap();
+        // The second was never staged.
+        let e = put(&s, &media, &staged, &SOFIA, &[item(1), item(2)], 5).unwrap_err();
+        assert!(matches!(e, PutError::Media(MediaError::NotFound)), "{e:?}");
+        assert_eq!((media.len(&[1; 16]), shown(&s)), (None, vec![]));
+
+        staged.import(&[1; 16], &mut &b"one"[..]).unwrap();
+        put(&s, &media, &staged, &SOFIA, &[item(1)], 5).unwrap();
+        assert_eq!(media.len(&[1; 16]), Some(3));
+
+        let many: Vec<_> = (0..MAX_VAULT_ITEMS as u128)
+            .map(|n| VaultItem {
+                id: (n + 1000).to_be_bytes(),
+                ..item(1)
+            })
+            .collect();
+        for i in &many {
+            staged.import(&i.id, &mut &b""[..]).unwrap();
+        }
+        let e = put(&s, &media, &staged, &SOFIA, &many, 6).unwrap_err();
+        assert!(matches!(e, PutError::Full), "{e:?}");
+        assert_eq!((media.len(&many[0].id), shown(&s).len()), (None, 1));
     }
 
     #[test]

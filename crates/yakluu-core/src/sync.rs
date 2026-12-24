@@ -260,8 +260,14 @@ async fn reader(
             }
             Frame::Emojis { list } => {
                 if valid_list(&list) {
-                    store.set_contact_emojis(&contact, &list)?;
-                    let _ = ui.send(UiEvent::Emojis { contact });
+                    // Usually the same as last time: every connection starts with it.
+                    if store.contact_emojis(&contact)? != list {
+                        store.set_contact_emojis(&contact, &list)?;
+                        let _ = ui.send(UiEvent::Emojis {
+                            contact,
+                            picture: None,
+                        });
+                    }
                     want_next(&store, &contact, &mut asked, &out)?;
                 }
             }
@@ -275,7 +281,10 @@ async fn reader(
                 let good = data.filter(|d| hash_of(d) == hash && check_image(d).is_some());
                 if let Some(d) = good {
                     store.save_emoji_image(&hash, &d, now_ms())?;
-                    let _ = ui.send(UiEvent::Emojis { contact });
+                    let _ = ui.send(UiEvent::Emojis {
+                        contact,
+                        picture: Some(hash),
+                    });
                 }
                 want_next(&store, &contact, &mut asked, &out)?;
             }

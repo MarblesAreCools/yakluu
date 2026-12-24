@@ -1,14 +1,16 @@
 //! Attachments travelling between two real nodes on localhost (`yakluu/files/1`).
 
 use std::io::Cursor;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedReceiver;
 use yakluu_core::apply::{local_delete, local_send};
-use yakluu_core::files::{self, FILES_ALPN};
+use yakluu_core::files::{self, What, FILES_ALPN};
 use yakluu_core::media::{MediaStore, CHUNK};
 use yakluu_core::messenger::{Messenger, UiEvent};
+use yakluu_core::vault::{self, VaultItem, VaultState, AUTO_FILE, MAX_VAULT_FILE};
 use yakluu_core::{AttState, Attachment, Contact, Key, Store};
 use yakluu_net::{NetMode, Node, CHAT_ALPN};
 
@@ -40,6 +42,9 @@ struct Peer {
     node: Node,
     store: Arc<Store>,
     media: Arc<MediaStore>,
+    vault: Arc<MediaStore>,
+    /// Disk space the vault believes is free.
+    free: Arc<AtomicU64>,
     m: Messenger,
     rx: UnboundedReceiver<UiEvent>,
     _dir: tempfile::TempDir,
@@ -61,10 +66,20 @@ async fn start(secret: [u8; 32], contacts: &[Key]) -> Peer {
     let node = node(secret).await;
     let (m, rx) = Messenger::start(node.clone(), store.clone()).await;
     m.enable_files(media.clone());
+    let vault = MediaStore::open(&dir.path().join("vault"), &[7; 32]).unwrap();
+    let vault = Arc::new(vault.with_limit(MAX_VAULT_FILE));
+    let free = Arc::new(AtomicU64::new(u64::MAX));
+    let f = free.clone();
+    m.enable_vault(
+        vault.clone(),
+        Box::new(move || Some(f.load(Ordering::Relaxed))),
+    );
     Peer {
         node,
         store,
         media,
+        vault,
+        free,
         m,
         rx,
         _dir: dir,
@@ -132,6 +147,10 @@ async fn wait_until(mut cond: impl FnMut() -> bool) {
 
 fn state(p: &Peer, id: u8) -> Option<AttState> {
     p.store.att_state(&[id; 16]).unwrap()
+}
+
+fn att(msg: [u8; 16], id: u8) -> What {
+    What::Att { msg, att: [id; 16] }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -227,22 +246,16 @@ async fn files_only_to_the_messages_contact() {
         .connect_alpn(ka, Some(a.node.local_addr_for_tests().await), FILES_ALPN)
         .await
         .unwrap();
-    assert_eq!(
-        files::request(&conn, &msg, &[6; 16], 0).await.unwrap(),
-        None
-    );
+    assert_eq!(files::request(&conn, att(msg, 6), 0).await.unwrap(), None);
     // B can't ask for a file it sent... nor an unknown one.
     let conn = b
         .node
         .connect_alpn(ka, Some(a.node.local_addr_for_tests().await), FILES_ALPN)
         .await
         .unwrap();
+    assert_eq!(files::request(&conn, att(msg, 7), 0).await.unwrap(), None);
     assert_eq!(
-        files::request(&conn, &msg, &[7; 16], 0).await.unwrap(),
-        None
-    );
-    assert_eq!(
-        files::request(&conn, &msg, &[6; 16], 0).await.unwrap(),
+        files::request(&conn, att(msg, 6), 0).await.unwrap(),
         Some(1000)
     );
     // A stranger can't connect at all.
@@ -253,7 +266,7 @@ async fn files_only_to_the_messages_contact() {
         .await;
     match conn {
         Err(_) => {}
-        Ok(conn) => assert!(files::request(&conn, &msg, &[6; 16], 0).await.is_err()),
+        Ok(conn) => assert!(files::request(&conn, att(msg, 6), 0).await.is_err()),
     }
 }
 
@@ -281,10 +294,7 @@ async fn delete_removes_media() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        files::request(&conn, &msg, &[8; 16], 0).await.unwrap(),
-        None
-    );
+    assert_eq!(files::request(&conn, att(msg, 8), 0).await.unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -336,4 +346,169 @@ async fn one_download_loop_per_contact() {
         }
         n.close().await;
     }
+}
+
+// ---- The vault ----
+
+/// Puts `bytes` in `p`'s vault for `to`, saying it's `size` long.
+fn put_sized(p: &Peer, to: Key, id: u8, bytes: &[u8], size: u64) {
+    let staged = MediaStore::open(&p._dir.path().join("staged"), &[7; 32]).unwrap();
+    let (_, hash) = staged.import(&[id; 16], &mut Cursor::new(bytes)).unwrap();
+    let item = VaultItem {
+        id: [id; 16],
+        folder: "Map".into(),
+        name: format!("part{id}.rbxl"),
+        size,
+        hash,
+        ts: 1,
+        note: String::new(),
+    };
+    vault::put(&p.store, &p.vault, &staged, &to, &[item], 1).unwrap();
+    p.m.vault_changed(&to);
+}
+
+fn put(p: &Peer, to: Key, id: u8, bytes: &[u8]) {
+    put_sized(p, to, id, bytes, bytes.len() as u64);
+}
+
+fn vstate(p: &Peer, id: u8) -> Option<VaultState> {
+    let row = p.store.vault_row(&[id; 16]).unwrap();
+    row.map(|r| r.state)
+}
+
+fn delivered(p: &Peer, id: u8) -> bool {
+    p.store.vault_row(&[id; 16]).unwrap().unwrap().delivered
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_files_arrive_by_themselves_and_are_reported() {
+    let (a, mut b) = pair().await;
+    let files = [data(0, 1), data(CHUNK * 3 + 17, 2)];
+    put(&a, b.key(), 1, &files[0]);
+    put(&a, b.key(), 2, &files[1]);
+    put(&b, a.key(), 3, &data(5000, 3));
+    wait_until(|| delivered(&a, 1) && delivered(&a, 2) && delivered(&b, 3)).await;
+    for (id, f) in [(1, &files[0]), (2, &files[1])] {
+        assert_eq!(vstate(&b, id), Some(VaultState::Done));
+        assert_eq!(b.vault.read(&[id; 16], 0, f.len() as u64).unwrap(), *f);
+    }
+    let mut done = false;
+    while let Ok(e) = b.rx.try_recv() {
+        done |= matches!(e, UiEvent::VaultProgress { item, done, total, .. }
+            if item == [2; 16] && done == total);
+    }
+    assert!(done, "progress reaches the end");
+    // Cleaning up the chat's files leaves the vault's alone.
+    b.m.sweep_media();
+    assert!(b.vault.len(&[2; 16]).is_some());
+    // Taken off A's list and disk, B's copy stays.
+    a.store.vault_remove(&[2; 16]).unwrap();
+    a.m.vault_changed(&b.key());
+    assert_eq!(a.vault.len(&[2; 16]), None);
+    wait_until(|| b.store.vault_row(&[2; 16]).unwrap().unwrap().gone).await;
+    assert!(b.vault.len(&[2; 16]).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_vault_file_resumes_while_the_chat_goes_on() {
+    let (a, b) = pair().await;
+    a.m.set_file_pace_for_tests(Some(Duration::from_millis(15)));
+    let big = data(6 * 1024 * 1024, 5);
+    put(&a, b.key(), 9, &big);
+    wait_until(|| b.vault.stored(&[9; 16]) >= 1024 * 1024).await;
+    // A photo sent meanwhile doesn't wait for it.
+    send(&a, b.key(), vec![stage(&a, 1, &data(1000, 3))]);
+    wait_until(|| state(&b, 1) == Some(AttState::Done)).await;
+    assert_eq!(vstate(&b, 9), Some(VaultState::Fetching));
+    b.m.cut_files_for_tests();
+    a.m.set_file_pace_for_tests(None);
+    wait_until(|| vstate(&b, 9) == Some(VaultState::Done)).await;
+    assert_eq!(b.vault.read(&[9; 16], 0, big.len() as u64).unwrap(), big);
+    let served = a.m.served_for_tests();
+    let last = served.iter().rfind(|(id, _)| *id == [9; 16]).unwrap();
+    assert!(last.1 >= 1024 * 1024, "{served:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vault_file_removed_midway_leaves_nothing() {
+    let (a, b) = pair().await;
+    a.m.set_file_pace_for_tests(Some(Duration::from_millis(15)));
+    put(&a, b.key(), 9, &data(6 * 1024 * 1024, 5));
+    wait_until(|| b.vault.stored(&[9; 16]) >= 1024 * 1024).await;
+    a.store.vault_remove(&[9; 16]).unwrap();
+    a.m.vault_changed(&b.key());
+    wait_until(|| vstate(&b, 9).is_none() && b.vault.stored(&[9; 16]) == 0).await;
+    // And the next one still comes.
+    a.m.set_file_pace_for_tests(None);
+    put(&a, b.key(), 8, &data(1000, 5));
+    wait_until(|| vstate(&b, 8) == Some(VaultState::Done)).await;
+    assert_eq!(b.vault.stored(&[9; 16]), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_one_on_its_way_stops_it() {
+    let (a, mut b) = pair().await;
+    a.m.set_file_pace_for_tests(Some(Duration::from_millis(15)));
+    let size = 8 * 1024 * 1024;
+    put(&a, b.key(), 9, &data(size, 5));
+    wait_until(|| b.vault.stored(&[9; 16]) >= 1024 * 1024).await;
+    b.store.vault_remove(&[9; 16]).unwrap();
+    b.m.vault_changed(&a.key());
+    put(&a, b.key(), 8, &data(1000, 5));
+    wait_until(|| vstate(&b, 8) == Some(VaultState::Done)).await;
+    assert_eq!(b.vault.stored(&[9; 16]), 0);
+    let mut most = 0;
+    while let Ok(e) = b.rx.try_recv() {
+        if let UiEvent::VaultProgress { item, done, .. } = e {
+            if item == [9; 16] {
+                most = most.max(done);
+            }
+        }
+    }
+    assert!(most < size as u64 / 2, "stopped after {most} bytes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_files_over_the_limits_wait_for_a_yes() {
+    let (a, b) = pair().await;
+    // Said to be too big to come by itself (it isn't really there in full).
+    put_sized(&a, b.key(), 1, &data(1000, 5), AUTO_FILE + 1);
+    // Too little disk for this one, for now.
+    b.free.store(1000, Ordering::Relaxed);
+    put(&a, b.key(), 2, &data(2000, 5));
+    wait_until(|| vstate(&b, 2).is_some()).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(vstate(&b, 1), Some(VaultState::Waiting));
+    assert_eq!(vstate(&b, 2), Some(VaultState::Waiting));
+    assert!(a.m.served_for_tests().is_empty());
+    b.m.vault_download(&[2; 16]);
+    wait_until(|| vstate(&b, 2) == Some(VaultState::Done)).await;
+    // The other turns out not to be there: it fails, and can be asked for again.
+    b.m.vault_download(&[1; 16]);
+    wait_until(|| vstate(&b, 1) == Some(VaultState::Failed)).await;
+    let before = a.m.served_for_tests().len();
+    b.m.vault_download(&[1; 16]);
+    wait_until(|| a.m.served_for_tests().len() > before).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vault_files_go_only_to_the_person_they_are_for() {
+    let ((sa, ka), (sb, kb), (sc, kc)) = (keys().await, keys().await, keys().await);
+    let a = start(sa, &[kb, kc]).await;
+    let b = start(sb, &[ka]).await;
+    let c = start(sc, &[ka]).await;
+    let addr = a.node.local_addr_for_tests().await;
+    put(&a, kb, 1, &data(1000, 5));
+    let what = What::Vault([1; 16]);
+    let ask = |p: &Peer| {
+        let (n, addr) = (p.node.clone(), addr.clone());
+        async move {
+            let conn = n.connect_alpn(ka, Some(addr), FILES_ALPN).await.unwrap();
+            files::request(&conn, what, 0).await.unwrap()
+        }
+    };
+    assert_eq!(ask(&c).await, None);
+    assert_eq!(ask(&b).await, Some(1000));
+    a.store.vault_remove(&[1; 16]).unwrap();
+    assert_eq!(ask(&b).await, None);
 }

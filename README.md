@@ -160,7 +160,8 @@ starts when you log in; you can turn that off in your system's login items.
 - If you both have one of the same name, theirs shows up as `:name~2:`.
 - Renaming or deleting one doesn't change messages already sent.
 - They travel straight between your computers, encrypted. Both computers need a
-  version of YaKluu with this; an older one shows `:name:` until it's updated.
+  version of YaKluu with this; an older one shows `:name:`, and messages it got
+  before updating stay that way.
 
 ### On your phone
 

@@ -41,7 +41,8 @@ copies: adding a 1 GB file uses 1 GB here and 1 GB there. The page shows the tot
   "Delivered" means. Older apps skip both frames and catch up after updating.
 - **Bytes** go over the existing file protocol (`yakluu/files/1`) with a new request,
   `GetVault { item, offset }`: same resuming, pacing and hash check as attachments. An
-  item is served only to the contact it was added for. Chat attachments go first.
+  item is served only to the contact it was added for. Vault
+  files travel on their own connection, so a big one doesn't hold up photos in the chat.
 - **Storage:** a second encrypted media folder, `vault`, limit 2 GB per file. Nothing is
   written unencrypted until Save or Open.
 - **Limits on what arrives by itself:** files up to 500 MB, while that person's files here

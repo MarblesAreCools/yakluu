@@ -495,9 +495,10 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
             check_body(body)?;
             check_refs(emojis)?;
             if let Some(mut m) = theirs(id)?.filter(|m| !m.from_me) {
-                if m.body != *body || !m.edited {
-                    set_text(&mut m, body, emojis.clone());
-                    m.edited = true;
+                let before = m.clone();
+                set_text(&mut m, body, emojis.clone());
+                m.edited = true;
+                if m != before {
                     store.upsert_message(&m)?;
                     out.changed.push(*id);
                 }
@@ -1718,6 +1719,27 @@ mod tests {
             *emojis = bad;
         }
         assert!(apply_remote(&s, &ME_PEER, &e).is_err());
+    }
+
+    /// Saving an edited message unchanged, after adding an emoji it names.
+    #[test]
+    fn a_second_edit_with_the_same_text_still_brings_its_pictures() {
+        let s = store();
+        let id = apply_remote(&s, &ME_PEER, &remote_msg(10, "hi"))
+            .unwrap()
+            .changed[0];
+        let edit = |emojis| {
+            let body = "go :dog:".into();
+            ev(30, EventBody::Edit { id, body, emojis })
+        };
+        apply_remote(&s, &ME_PEER, &edit(vec![])).unwrap();
+        let again = edit(vec![r("dog", b"d")]);
+        assert_eq!(apply_remote(&s, &ME_PEER, &again).unwrap().changed, [id]);
+        assert_eq!(s.message(&id).unwrap().unwrap().emojis, [r("dog", b"d")]);
+        assert!(apply_remote(&s, &ME_PEER, &again)
+            .unwrap()
+            .changed
+            .is_empty());
     }
 
     #[test]

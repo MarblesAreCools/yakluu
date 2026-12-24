@@ -16,11 +16,13 @@ use tokio::task::AbortHandle;
 use yakluu_net::{path_of, Node, PathKind, CHAT_ALPN};
 
 use crate::apply::trim;
-use crate::files::{Files, FILES_ALPN};
+use crate::emoji::EmojiHash;
+use crate::files::{Files, FreeSpace, Lane, VaultFiles, FILES_ALPN};
 use crate::media::MediaStore;
 use crate::model::{now_ms, AttId, Contact, Key, Message, MsgId};
 use crate::store::Store;
 use crate::sync::run_sync;
+use crate::vault::VaultId;
 
 const BACKOFF_MIN: Duration = Duration::from_secs(2);
 const BACKOFF_MAX: Duration = Duration::from_secs(15);
@@ -54,14 +56,22 @@ pub enum UiEvent {
         contact: Key,
         state: ConnState,
     },
-    /// A contact's custom emoji changed, or one of its pictures arrived.
+    /// A contact's custom emoji changed, or (`picture`) one of the pictures arrived.
     Emojis {
         contact: Key,
+        picture: Option<EmojiHash>,
     },
     /// Something in the vault with a contact changed; `added` of theirs are new.
     Vault {
         contact: Key,
         added: u32,
+    },
+    /// A vault file on its way, in either direction (at most ~5 a second).
+    VaultProgress {
+        contact: Key,
+        item: VaultId,
+        done: u64,
+        total: u64,
     },
     /// An attachment on its way, in either direction (at most ~5 a second).
     Progress {
@@ -116,6 +126,8 @@ struct ContactRt {
     last_poke: Option<Instant>,
     /// A download loop was started for this contact (only ever one).
     fetching: bool,
+    /// The same for vault files.
+    vaulting: bool,
     /// Download loops running for this contact, for tests.
     fetchers: usize,
 }
@@ -128,6 +140,7 @@ impl ContactRt {
             hint: None,
             session: None,
             fetching: false,
+            vaulting: false,
             fetchers: 0,
             state: ConnState::Offline,
             last_poke: None,
@@ -285,7 +298,8 @@ impl Shared {
             }
             contacts.insert(key, ContactRt::new());
         }
-        self.start_fetch(key);
+        self.start_fetch(key, Lane::Chat);
+        self.start_fetch(key, Lane::Vault);
         if self.node.public_key() < key {
             let me = self.clone();
             self.spawn(async move { me.dial_loop(key).await });
@@ -400,32 +414,45 @@ impl Shared {
         }
     }
 
-    /// Downloads `peer`'s attachments, oldest first, one at a time, whenever
-    /// there is something to fetch and the peer can be reached.
-    /// Starts the contact's download loop once files are on, unless it runs already.
+    /// Starts one of the contact's download loops once files are on, unless it runs already.
     /// `add` and `enable_files` can both get here for a contact added at start.
-    fn start_fetch(self: &Arc<Self>, key: Key) {
-        if self.files.get().is_none() {
+    fn start_fetch(self: &Arc<Self>, key: Key, lane: Lane) {
+        let ready = self
+            .files
+            .get()
+            .is_some_and(|f| lane == Lane::Chat || f.vault.get().is_some());
+        if !ready {
             return;
         }
-        match self.lock().get_mut(&key) {
-            Some(rt) if !rt.fetching => rt.fetching = true,
-            _ => return,
+        {
+            let mut contacts = self.lock();
+            let Some(rt) = contacts.get_mut(&key) else {
+                return;
+            };
+            let running = match lane {
+                Lane::Chat => &mut rt.fetching,
+                Lane::Vault => &mut rt.vaulting,
+            };
+            if std::mem::replace(running, true) {
+                return;
+            }
         }
         let me = self.clone();
-        self.spawn(async move { me.fetch_loop(key).await });
+        self.spawn(async move { me.fetch_loop(key, lane).await });
     }
 
-    async fn fetch_loop(self: Arc<Self>, peer: Key) {
+    /// Downloads `peer`'s files, oldest first, one at a time, whenever there is
+    /// something to fetch and the peer can be reached.
+    async fn fetch_loop(self: Arc<Self>, peer: Key, lane: Lane) {
         let Some(files) = self.files.get().cloned() else {
             return;
         };
-        let wake = files.wake_handle(&peer);
-        if let Some(rt) = self.lock().get_mut(&peer) {
+        let wake = files.wake_handle(&peer, lane);
+        if let Some(rt) = self.lock().get_mut(&peer).filter(|_| lane == Lane::Chat) {
             rt.fetchers += 1;
         }
         loop {
-            let queue = files.store.fetch_queue(&peer).unwrap_or_default();
+            let queue = files.queue(&peer, lane);
             if queue.is_empty() {
                 tokio::select! {
                     _ = wake.notified() => {}
@@ -436,13 +463,13 @@ impl Shared {
                 }
                 continue;
             }
-            let conn = match files.conn_for(&peer) {
+            let conn = match files.conn_for(&peer, lane) {
                 Some(c) => Some(c),
                 None => {
                     let hint = self.lock().get(&peer).and_then(|rt| rt.hint.clone());
                     match self.node.connect_alpn(peer, hint, FILES_ALPN).await {
                         Ok(c) => {
-                            files.keep_conn(peer, c.clone());
+                            files.keep_conn(peer, lane, c.clone());
                             Some(c)
                         }
                         Err(_) => None,
@@ -451,10 +478,16 @@ impl Shared {
             };
             let mut lost = conn.is_none();
             if let Some(conn) = conn {
-                for (msg, att) in queue {
-                    if files.fetch_one(&conn, &peer, &msg, &att).await.is_err() {
+                for what in queue {
+                    if files.fetch_one(&conn, &peer, &what).await.is_err() {
                         lost = true;
                         break;
+                    }
+                    if lane == Lane::Vault {
+                        // Tells them it's here.
+                        if let Some(rt) = self.lock().get(&peer) {
+                            rt.outbox.notify_waiters();
+                        }
                     }
                 }
             }
@@ -487,6 +520,10 @@ impl Shared {
                 match &ev {
                     UiEvent::Arrived { contact, .. } => f.wake(contact),
                     UiEvent::MessageRemoved { .. } => f.sweep(),
+                    UiEvent::Vault { contact, .. } => {
+                        f.sweep_vault();
+                        f.wake(contact);
+                    }
                     _ => {}
                 }
             }
@@ -553,9 +590,34 @@ impl Messenger {
         self.shared.poke(*contact);
     }
 
+    /// Sends and receives vault files, keeping their bytes in `media`. `free` tells
+    /// how much disk space is left there. Call once, right after `enable_files`.
+    pub fn enable_vault(&self, media: Arc<MediaStore>, free: FreeSpace) {
+        let s = &self.shared;
+        let Some(files) = s.files.get() else { return };
+        if files.vault.set(VaultFiles { media, free }).is_err() {
+            return;
+        }
+        files.sweep_vault();
+        let keys: Vec<Key> = s.lock().keys().copied().collect();
+        for k in keys {
+            s.start_fetch(k, Lane::Vault);
+        }
+    }
+
+    /// Downloads a vault file that didn't come by itself, or failed.
+    pub fn vault_download(&self, id: &VaultId) {
+        if let Some(f) = self.shared.files.get() {
+            f.vault_download(id);
+        }
+    }
+
     /// The vault with `contact` changed here: tells them if they're connected,
-    /// else when they connect.
+    /// else when they connect, and deletes the bytes of what was removed.
     pub fn vault_changed(&self, contact: &Key) {
+        if let Some(f) = self.shared.files.get() {
+            f.sweep_vault();
+        }
         self.notify_outbox(contact);
     }
 
@@ -583,7 +645,7 @@ impl Messenger {
         s.spawn(s.clone().serve_files(incoming));
         let keys: Vec<Key> = s.lock().keys().copied().collect();
         for k in keys {
-            s.start_fetch(k);
+            s.start_fetch(k, Lane::Chat);
         }
     }
 

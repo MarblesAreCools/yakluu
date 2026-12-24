@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 use yakluu_core::emoji::{
     check_image, clean_name, hash_of, usable, valid_name, EmojiRef, MAX_EMOJIS, MAX_EMOJI_IMAGE,
-    MAX_EMOJI_NAME, MAX_EMOJI_SIDE,
+    MAX_EMOJI_NAME,
 };
 use yakluu_core::now_ms;
 
@@ -26,7 +26,8 @@ const SIDE: u32 = 128;
 const MAX_FRAMES: usize = 600;
 
 const WRONG_KIND: &str = "Emoji can be PNG, JPEG, GIF or WebP pictures.";
-const BAD_NAME: &str = "Use 2 to 28 letters (a–z), numbers or _ for the name.";
+const BAD_NAME: &str =
+    "Use 2 to 28 letters (a–z), numbers or _ for the name, with at least one letter.";
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct EmojiRefView {
@@ -143,7 +144,7 @@ pub fn make_picture(bytes: &[u8]) -> Result<Vec<u8>, String> {
         return Err("That picture is too big for an emoji.".into());
     }
     let out = if let Some(frames) = frames(bytes, format).map_err(bad)? {
-        if w.max(h) <= MAX_EMOJI_SIDE && bytes.len() <= MAX_EMOJI_IMAGE {
+        if check_image(bytes).is_some() {
             bytes.to_vec()
         } else {
             small_gif(frames)?
@@ -181,7 +182,7 @@ fn err(e: yakluu_core::StoreError) -> String {
 /// My list changed: tells contacts and every screen.
 fn changed(core: &AppCore) -> Result<(), String> {
     core.running()?.messenger.emojis_changed();
-    core.publish(UiEventView::Emojis);
+    core.publish(UiEventView::Emojis { picture: None });
     Ok(())
 }
 
@@ -417,6 +418,15 @@ mod tests {
     }
 
     #[test]
+    fn odd_animations_are_made_again() {
+        // It says it's 16 wide, but its frames are 64.
+        let mut g = animated(64, 3, false);
+        g[6..10].copy_from_slice(&[16, 0, 16, 0]);
+        assert_eq!(check_image(&g), None);
+        assert_eq!(check_image(&make_picture(&g).unwrap()), Some("image/gif"));
+    }
+
+    #[test]
     fn big_animations_are_shrunk_and_stay_animated_and_see_through() {
         let g = animated(600, 3, false);
         let p = make_picture(&g).unwrap();
@@ -480,7 +490,10 @@ mod tests {
         // The same picture twice is one emoji; two pictures of one name get two names.
         let list = emoji_add_impl(&core, &[a.clone(), b, a]).unwrap();
         assert_eq!(names(&list), ["happy_cat", "happy_cat2"]);
-        assert_eq!(events.try_recv().unwrap(), UiEventView::Emojis);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            UiEventView::Emojis { picture: None }
+        );
         let url = emoji_image_impl(&core, &list[0].hash).unwrap().unwrap();
         assert!(url.starts_with("data:image/png;base64,"));
         assert_eq!(emoji_image_impl(&core, &"0".repeat(64)).unwrap(), None);
@@ -505,7 +518,10 @@ mod tests {
         let e = emoji_add_impl(&core, &[good, bad]).unwrap_err();
         assert!(e.contains("bad.png") && e.contains(WRONG_KIND), "{e}");
         assert_eq!(names(&my_emojis_impl(&core).unwrap()), ["good"]);
-        assert_eq!(events.try_recv().unwrap(), UiEventView::Emojis);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            UiEventView::Emojis { picture: None }
+        );
     }
 
     #[tokio::test]

@@ -361,9 +361,18 @@ pub enum UiEventView {
     /// The list of paired phones (or which are online) changed.
     Devices,
     /// Someone's custom emoji changed, or a picture arrived.
-    Emojis,
+    /// `picture`: only this one arrived, the lists are as they were.
+    Emojis {
+        picture: Option<String>,
+    },
     /// The vault changed: the page reloads its list.
     Vault,
+    /// A vault file on its way, in either direction.
+    VaultProgress {
+        id: String,
+        done: u64,
+        total: u64,
+    },
     /// An attachment on its way, in either direction.
     Progress {
         contact: String,
@@ -515,8 +524,17 @@ impl Running {
                 contact: hex::encode(contact),
                 state: *state,
             },
-            UiEvent::Emojis { .. } => UiEventView::Emojis,
+            UiEvent::Emojis { picture, .. } => UiEventView::Emojis {
+                picture: picture.map(hex::encode),
+            },
             UiEvent::Vault { .. } => UiEventView::Vault,
+            UiEvent::VaultProgress {
+                item, done, total, ..
+            } => UiEventView::VaultProgress {
+                id: hex::encode(item),
+                done: *done,
+                total: *total,
+            },
             UiEvent::Progress {
                 contact,
                 msg,

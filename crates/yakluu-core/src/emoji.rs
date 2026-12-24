@@ -36,9 +36,10 @@ pub struct Usable {
     pub mine: bool,
 }
 
-/// A name someone can give an emoji.
+/// A name someone can give an emoji. It needs a letter, or `10:30:45` would hold one.
 pub fn valid_name(name: &str) -> bool {
-    (MIN_EMOJI_NAME..=MAX_EMOJI_NAME).contains(&name.len())
+    name.bytes().any(|b| b.is_ascii_lowercase())
+        && (MIN_EMOJI_NAME..=MAX_EMOJI_NAME).contains(&name.len())
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
@@ -56,6 +57,13 @@ pub fn clean_name(text: &str) -> String {
         _ => text,
     };
     let mut out = String::new();
+    if !stem
+        .to_lowercase()
+        .contains(|c: char| c.is_ascii_lowercase())
+        && stem.contains(|c: char| c.is_ascii_digit())
+    {
+        out.push_str("emoji_");
+    }
     for c in stem.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
             out.push(c);
@@ -166,7 +174,7 @@ pub fn hash_of(bytes: &[u8]) -> EmojiHash {
 }
 
 /// The kind of picture, if it's one an emoji may be: PNG, GIF or WebP within the limits.
-/// Only the header is decoded.
+/// Only sizes are read, no pixels.
 pub fn check_image(bytes: &[u8]) -> Option<&'static str> {
     use image::ImageFormat;
     if bytes.is_empty() || bytes.len() > MAX_EMOJI_IMAGE {
@@ -182,7 +190,27 @@ pub fn check_image(bytes: &[u8]) -> Option<&'static str> {
     let (w, h) = image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
         .into_dimensions()
         .ok()?;
-    ((1..=MAX_EMOJI_SIDE).contains(&w) && (1..=MAX_EMOJI_SIDE).contains(&h)).then_some(mime)
+    let fits = (1..=MAX_EMOJI_SIDE).contains(&w) && (1..=MAX_EMOJI_SIDE).contains(&h);
+    (fits && (format != ImageFormat::Gif || gif_frames_fit(bytes))).then_some(mime)
+}
+
+/// True if every frame lies within the size the GIF says it has. Browsers grow
+/// the picture to its first frame, so a tiny file could otherwise take up
+/// hundreds of megabytes on screen.
+fn gif_frames_fit(bytes: &[u8]) -> bool {
+    let mut opts = gif::DecodeOptions::new();
+    opts.check_frame_consistency(true);
+    opts.skip_frame_decoding(true);
+    let Ok(mut gif) = opts.read_info(bytes) else {
+        return false;
+    };
+    loop {
+        match gif.next_frame_info() {
+            Ok(Some(_)) => {}
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -214,13 +242,25 @@ pub(crate) mod tests {
     #[test]
     fn names_are_checked_and_cleaned() {
         assert!(valid_name("cat_2"));
-        for bad in ["a", "Cat", "ca t", "gató", "cat~2", "", &"x".repeat(29)] {
+        for bad in [
+            "a",
+            "Cat",
+            "30",
+            "2_0",
+            "ca t",
+            "gató",
+            "cat~2",
+            "",
+            &"x".repeat(29),
+        ] {
             assert!(!valid_name(bad), "{bad}");
         }
         assert_eq!(clean_name("My Cat (1).PNG"), "my_cat_1");
         assert_eq!(clean_name("ñandú.gif"), "and");
         assert_eq!(clean_name("🐱.png"), "emoji");
         assert_eq!(clean_name(".png"), "png");
+        assert_eq!(clean_name("30.png"), "emoji_30");
+        assert!(valid_name(&clean_name(&"7".repeat(40))));
         assert_eq!(clean_name(""), "emoji");
         let long = clean_name(&format!("{}_b.png", "a".repeat(27)));
         assert!(valid_name(&long), "{long}");
@@ -247,6 +287,10 @@ pub(crate) mod tests {
         assert_eq!(names_in(":cat:dog~2:", known), ["cat"]);
         // A time before an emoji doesn't swallow its first colon.
         assert_eq!(names_in("12:30:cat:", known), ["cat"]);
+        // Times and addresses stay as typed whatever emoji there are.
+        assert!(names_in("10:30:45 2001:db8:30:1", |_| true)
+            .iter()
+            .all(|n| *n == "db8"));
         assert!(names_in("10:30:45 :: :Cat: :cat ñ:gató: :", known).is_empty());
     }
 
@@ -338,5 +382,22 @@ pub(crate) mod tests {
             .write_to(&mut jpg, image::ImageFormat::Jpeg)
             .unwrap();
         assert_eq!(check_image(&jpg.into_inner()), None);
+    }
+
+    /// Browsers grow a GIF to its first frame, whatever size it says it is.
+    #[test]
+    fn a_gif_with_frames_bigger_than_it_says_is_refused() {
+        let mut gif = Vec::new();
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut gif);
+            for _ in 0..2 {
+                let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([9, 9, 9, 255]));
+                enc.encode_frame(image::Frame::new(img)).unwrap();
+            }
+        }
+        assert_eq!(check_image(&gif), Some("image/gif"));
+        // Bytes 6 to 9 are the size it says it is.
+        gif[6..10].copy_from_slice(&[16, 0, 16, 0]);
+        assert_eq!(check_image(&gif), None);
     }
 }

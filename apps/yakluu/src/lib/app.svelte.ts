@@ -230,7 +230,8 @@ class AppState {
         else this.progress[ev.att] = { done: ev.done, total: ev.total };
         break;
       case "emojis":
-        customEmojis.refresh();
+        if (ev.picture) customEmojis.arrived(ev.picture);
+        else customEmojis.refresh();
         break;
       case "devices":
         if (this.devices !== null) this.loadDevices();

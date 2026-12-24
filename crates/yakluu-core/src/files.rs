@@ -5,9 +5,12 @@
 //! end, or `NotFound`. The sender only serves a file of its own message to the
 //! contact that message went to. The receiver writes as bytes arrive (so a cut
 //! connection resumes from what it has) and checks size and BLAKE3 at the end.
+//!
+//! Vault files travel the same way with `GetVault { item, offset }`, on a
+//! connection of their own, so a big one doesn't hold up photos in the chat.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -18,6 +21,7 @@ use crate::media::{MediaError, MediaStore, CHUNK};
 use crate::messenger::{UiEvent, UiTx};
 use crate::model::{AttId, AttState, Key, MsgId};
 use crate::store::Store;
+use crate::vault::{VaultId, VaultState};
 
 pub const FILES_ALPN: &[u8] = b"yakluu/files/1";
 /// Requests and replies are tiny; anything bigger is refused.
@@ -32,6 +36,7 @@ enum FileFrame {
     Get { msg: MsgId, att: AttId, offset: u64 },
     Ok { size: u64 },
     NotFound,
+    GetVault { item: VaultId, offset: u64 },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,48 +71,76 @@ async fn read_ff(recv: &mut RecvStream) -> Result<FileFrame, FileError> {
     serde_json::from_slice(&buf).map_err(|_| FileError::Bad)
 }
 
+/// A file that can travel: a message's attachment, or something in the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Att { msg: MsgId, att: AttId },
+    Vault(VaultId),
+}
+
+impl What {
+    /// The name its bytes are kept under.
+    fn id(&self) -> &[u8; 16] {
+        match self {
+            What::Att { att, .. } => att,
+            What::Vault(id) => id,
+        }
+    }
+
+    fn get(self, offset: u64) -> FileFrame {
+        match self {
+            What::Att { msg, att } => FileFrame::Get { msg, att, offset },
+            What::Vault(item) => FileFrame::GetVault { item, offset },
+        }
+    }
+}
+
+/// Downloads run side by side per contact: one for the chat, one for the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Lane {
+    Chat,
+    Vault,
+}
+
+/// Where vault files are kept, and how to ask for the free disk space there.
+pub(crate) struct VaultFiles {
+    pub media: Arc<MediaStore>,
+    pub free: FreeSpace,
+}
+
+pub type FreeSpace = Box<dyn Fn() -> Option<u64> + Send + Sync>;
+
 /// Asks for a file from `offset`. Some((size, bytes to come)) or None if the peer won't serve it.
 async fn open_get(
     conn: &Connection,
-    msg: &MsgId,
-    att: &AttId,
+    what: What,
     offset: u64,
 ) -> Result<Option<(u64, RecvStream)>, FileError> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(|_| FileError::Lost)?;
-    let get = FileFrame::Get {
-        msg: *msg,
-        att: *att,
-        offset,
-    };
-    write_ff(&mut send, &get).await?;
+    write_ff(&mut send, &what.get(offset)).await?;
     let _ = send.finish();
     match read_ff(&mut recv).await? {
         FileFrame::Ok { size } => Ok(Some((size, recv))),
         FileFrame::NotFound => Ok(None),
-        FileFrame::Get { .. } => Err(FileError::Bad),
+        FileFrame::Get { .. } | FileFrame::GetVault { .. } => Err(FileError::Bad),
     }
 }
 
 /// Asks for a file and reads only the answer: its size, or None if refused.
-pub async fn request(
-    conn: &Connection,
-    msg: &MsgId,
-    att: &AttId,
-    offset: u64,
-) -> Result<Option<u64>, FileError> {
-    Ok(open_get(conn, msg, att, offset)
-        .await?
-        .map(|(size, _)| size))
+pub async fn request(conn: &Connection, what: What, offset: u64) -> Result<Option<u64>, FileError> {
+    Ok(open_get(conn, what, offset).await?.map(|(size, _)| size))
 }
 
 /// File transfer state shared by the messenger's tasks.
 pub struct Files {
     pub(crate) store: Arc<Store>,
     pub(crate) media: Arc<MediaStore>,
+    /// Set once by `enable_vault`.
+    pub(crate) vault: OnceLock<VaultFiles>,
     ui: UiTx,
-    wakes: Mutex<HashMap<Key, Arc<Notify>>>,
-    /// Open download connections, by contact.
-    conns: Mutex<HashMap<Key, Connection>>,
+    wakes: Mutex<HashMap<(Key, Lane), Arc<Notify>>>,
+    /// Open download connections.
+    conns: Mutex<HashMap<(Key, Lane), Connection>>,
     pace: Mutex<Option<Duration>>,
     served: Mutex<Vec<(AttId, u64)>>,
     /// Per download: tries in a row that ended early with nothing new, and
@@ -142,6 +175,7 @@ impl Files {
         Files {
             store,
             media,
+            vault: OnceLock::new(),
             ui,
             wakes: Mutex::new(HashMap::new()),
             conns: Mutex::new(HashMap::new()),
@@ -151,23 +185,31 @@ impl Files {
         }
     }
 
-    pub(crate) fn wake_handle(&self, contact: &Key) -> Arc<Notify> {
+    pub(crate) fn wake_handle(&self, contact: &Key, lane: Lane) -> Arc<Notify> {
         self.wakes
             .lock()
             .expect("wakes lock")
-            .entry(*contact)
+            .entry((*contact, lane))
             .or_default()
             .clone()
     }
 
     /// Something to fetch from `contact` may have changed.
     pub(crate) fn wake(&self, contact: &Key) {
-        self.wake_handle(contact).notify_one();
+        self.wake_handle(contact, Lane::Chat).notify_one();
+        self.wake_handle(contact, Lane::Vault).notify_one();
     }
 
-    /// Deletes files no message has any more.
+    /// Deletes files that no message has any more, or that left the vault.
     pub(crate) fn sweep(&self) {
         self.media.sweep_with(|| self.store.attachment_ids().ok());
+        self.sweep_vault();
+    }
+
+    pub(crate) fn sweep_vault(&self) {
+        if let Some(v) = self.vault.get() {
+            v.media.sweep_with(|| self.store.vault_ids().ok());
+        }
     }
 
     pub(crate) fn set_pace(&self, pace: Option<Duration>) {
@@ -184,23 +226,131 @@ impl Files {
         }
     }
 
-    pub(crate) fn conn_for(&self, contact: &Key) -> Option<Connection> {
+    pub(crate) fn conn_for(&self, contact: &Key, lane: Lane) -> Option<Connection> {
         self.conns
             .lock()
             .expect("conns lock")
-            .get(contact)
+            .get(&(*contact, lane))
             .filter(|c| c.close_reason().is_none())
             .cloned()
     }
 
-    pub(crate) fn keep_conn(&self, contact: Key, conn: Connection) {
-        self.conns.lock().expect("conns lock").insert(contact, conn);
+    pub(crate) fn keep_conn(&self, contact: Key, lane: Lane, conn: Connection) {
+        self.conns
+            .lock()
+            .expect("conns lock")
+            .insert((contact, lane), conn);
     }
 
-    fn announce(&self, msg: &MsgId) {
-        if let Ok(Some(m)) = self.store.message(msg) {
-            let _ = self.ui.send(UiEvent::Message(m));
+    fn announce(&self, contact: &Key, what: &What) {
+        match what {
+            What::Att { msg, .. } => {
+                if let Ok(Some(m)) = self.store.message(msg) {
+                    let _ = self.ui.send(UiEvent::Message(m));
+                }
+            }
+            What::Vault(_) => {
+                let _ = self.ui.send(UiEvent::Vault {
+                    contact: *contact,
+                    added: 0,
+                });
+            }
         }
+    }
+
+    fn progress(&self, contact: &Key, what: &What, done: u64, total: u64) {
+        let contact = *contact;
+        let _ = self.ui.send(match *what {
+            What::Att { msg, att } => UiEvent::Progress {
+                contact,
+                msg,
+                att,
+                done,
+                total,
+            },
+            What::Vault(item) => UiEvent::VaultProgress {
+                contact,
+                item,
+                done,
+                total,
+            },
+        });
+    }
+
+    fn media_for(&self, what: &What) -> Option<&MediaStore> {
+        match what {
+            What::Att { .. } => Some(&self.media),
+            What::Vault(_) => self.vault.get().map(|v| &*v.media),
+        }
+    }
+
+    /// Something of mine `peer` may have: its size, if all of it is here.
+    fn offered(&self, peer: &Key, what: &What) -> Option<u64> {
+        let size = match what {
+            What::Att { msg, att } => self
+                .store
+                .message(msg)
+                .ok()
+                .flatten()
+                .filter(|m| m.from_me && m.contact == *peer)
+                .and_then(|m| m.attachments.into_iter().find(|a| a.id == *att))
+                .map(|a| a.size),
+            What::Vault(id) => self
+                .store
+                .vault_row(id)
+                .ok()
+                .flatten()
+                .filter(|r| r.mine && r.contact == *peer)
+                .map(|r| r.item.size),
+        }?;
+        (self.media_for(what)?.len(what.id()) == Some(size)).then_some(size)
+    }
+
+    /// The size and hash of something of `contact`'s that should be downloaded now.
+    fn wanted(&self, contact: &Key, what: &What) -> Option<(u64, [u8; 32])> {
+        if !self.fetching(what) {
+            return None;
+        }
+        match what {
+            What::Att { msg, att } => self
+                .store
+                .message(msg)
+                .ok()
+                .flatten()
+                .filter(|m| !m.from_me && m.contact == *contact)
+                .and_then(|m| m.attachments.into_iter().find(|a| a.id == *att))
+                .map(|a| (a.size, a.hash)),
+            What::Vault(id) => self
+                .store
+                .vault_row(id)
+                .ok()
+                .flatten()
+                .filter(|r| !r.mine && r.contact == *contact)
+                .map(|r| (r.item.size, r.item.hash)),
+        }
+    }
+
+    fn fetching(&self, what: &What) -> bool {
+        match what {
+            What::Att { att, .. } => {
+                self.store.att_state(att).ok().flatten() == Some(AttState::Fetching)
+            }
+            What::Vault(id) => {
+                let row = self.store.vault_row(id).ok().flatten();
+                row.is_some_and(|r| r.state == VaultState::Fetching)
+            }
+        }
+    }
+
+    /// Notes how a download ended. False if what it was for is gone.
+    fn ended(&self, what: &What, ok: bool) -> bool {
+        match (what, ok) {
+            (What::Att { att, .. }, true) => self.store.set_att_state(att, AttState::Done),
+            (What::Att { att, .. }, false) => self.store.set_att_state(att, AttState::Failed),
+            (What::Vault(id), true) => self.store.vault_set_state(id, VaultState::Done),
+            (What::Vault(id), false) => self.store.vault_set_state(id, VaultState::Failed),
+        }
+        .unwrap_or(false)
     }
 
     fn tries(&self, att: &AttId) -> Tries {
@@ -220,15 +370,13 @@ impl Files {
         };
     }
 
-    fn give_up(&self, msg: &MsgId, att: &AttId) {
-        self.set_tries(att, None);
-        self.media.remove(att);
-        if self
-            .store
-            .set_att_state(att, AttState::Failed)
-            .unwrap_or(false)
-        {
-            self.announce(msg);
+    fn give_up(&self, contact: &Key, what: &What) {
+        self.set_tries(what.id(), None);
+        if let Some(m) = self.media_for(what) {
+            m.remove(what.id());
+        }
+        if self.ended(what, false) {
+            self.announce(contact, what);
         }
     }
 
@@ -248,21 +396,18 @@ impl Files {
         mut send: SendStream,
         mut recv: RecvStream,
     ) -> Result<(), FileError> {
-        let FileFrame::Get { msg, att, offset } = read_ff(&mut recv).await? else {
-            return Err(FileError::Bad);
+        let (what, offset) = match read_ff(&mut recv).await? {
+            FileFrame::Get { msg, att, offset } => (What::Att { msg, att }, offset),
+            FileFrame::GetVault { item, offset } => (What::Vault(item), offset),
+            _ => return Err(FileError::Bad),
         };
-        self.served.lock().expect("served lock").push((att, offset));
-        // Only my own message's file, only to the contact it went to, only if I have it all.
-        let size = self
-            .store
-            .message(&msg)
-            .ok()
-            .flatten()
-            .filter(|m| m.from_me && m.contact == peer)
-            .and_then(|m| m.attachments.into_iter().find(|a| a.id == att))
-            .filter(|a| self.media.len(&att) == Some(a.size) && offset <= a.size)
-            .map(|a| a.size);
-        let Some(size) = size else {
+        self.served
+            .lock()
+            .expect("served lock")
+            .push((*what.id(), offset));
+        // Only what I sent, only to the contact it's for, only if I have it all.
+        let offer = self.offered(&peer, &what).filter(|size| offset <= *size);
+        let (Some(size), Some(media)) = (offer, self.media_for(&what)) else {
             write_ff(&mut send, &FileFrame::NotFound).await?;
             let _ = send.finish();
             return Ok(());
@@ -272,17 +417,11 @@ impl Files {
         let mut throttle = Throttle(None);
         while at < size {
             let end = (at + CHUNK as u64).min(size);
-            let bytes = self.media.read(&att, at, end).map_err(|_| FileError::Bad)?;
+            let bytes = media.read(what.id(), at, end).map_err(|_| FileError::Bad)?;
             send.write_all(&bytes).await.map_err(|_| FileError::Lost)?;
             at = end;
             if throttle.due() || at == size {
-                let _ = self.ui.send(UiEvent::Progress {
-                    contact: peer,
-                    msg,
-                    att,
-                    done: at,
-                    total: size,
-                });
+                self.progress(&peer, &what, at, size);
             }
             let pace = *self.pace.lock().expect("pace lock");
             if let Some(p) = pace {
@@ -294,44 +433,37 @@ impl Files {
         Ok(())
     }
 
-    /// Downloads one attachment from `contact`. Err only when the connection
+    /// Downloads one file from `contact`. Err only when the connection
     /// failed (try again later, resuming); every other outcome is final.
     pub(crate) async fn fetch_one(
         &self,
         conn: &Connection,
         contact: &Key,
-        msg: &MsgId,
-        att: &AttId,
+        what: &What,
     ) -> Result<(), FileError> {
-        let Some(meta) = self
-            .store
-            .message(msg)
-            .ok()
-            .flatten()
-            .filter(|m| !m.from_me && m.contact == *contact)
-            .and_then(|m| m.attachments.into_iter().find(|a| a.id == *att))
-        else {
+        let id = what.id();
+        let Some(media) = self.media_for(what) else {
             return Ok(());
         };
         loop {
-            if self.store.att_state(att).ok().flatten() != Some(AttState::Fetching) {
+            let Some((want_size, want_hash)) = self.wanted(contact, what) else {
                 return Ok(());
-            }
-            let mut w = match self.media.writer(att) {
+            };
+            let mut w = match media.writer(id) {
                 Ok(w) => w,
                 Err(_) => {
-                    self.give_up(msg, att);
+                    self.give_up(contact, what);
                     return Ok(());
                 }
             };
             let start = w.offset();
-            let Some((size, mut recv)) = open_get(conn, msg, att, start).await? else {
+            let Some((size, mut recv)) = open_get(conn, *what, start).await? else {
                 drop(w);
-                self.give_up(msg, att);
+                self.give_up(contact, what);
                 return Ok(());
             };
             let mut done = start;
-            let mut bad = size != meta.size;
+            let mut bad = size != want_size;
             let mut throttle = Throttle(None);
             let mut next_check = done + CHECK_EVERY;
             let mut buf = vec![0u8; CHUNK];
@@ -340,14 +472,14 @@ impl Files {
                 let n = match recv.read(&mut buf[..want]).await {
                     Ok(Some(n)) => n,
                     _ => {
-                        let mut t = self.tries(att);
+                        let mut t = self.tries(id);
                         t.stalls = if done == start { t.stalls + 1 } else { 0 };
                         if t.stalls >= MAX_STALLS {
                             drop(w);
-                            self.give_up(msg, att);
+                            self.give_up(contact, what);
                             return Ok(());
                         }
-                        self.set_tries(att, Some(t));
+                        self.set_tries(id, Some(t));
                         return Err(FileError::Lost);
                     }
                 };
@@ -357,67 +489,51 @@ impl Files {
                         break;
                     }
                     drop(w);
-                    self.give_up(msg, att);
+                    self.give_up(contact, what);
                     return Ok(());
                 }
                 done += n as u64;
                 if throttle.due() {
-                    let _ = self.ui.send(UiEvent::Progress {
-                        contact: *contact,
-                        msg: *msg,
-                        att: *att,
-                        done,
-                        total: size,
-                    });
+                    self.progress(contact, what, done, size);
                 }
                 if done >= next_check {
                     next_check = done + CHECK_EVERY;
                     // Deleted meanwhile: stop and drop what we have.
-                    if self.store.att_state(att).ok().flatten().is_none() {
+                    if !self.fetching(what) {
                         drop(w);
-                        self.media.remove(att);
+                        media.remove(id);
                         return Ok(());
                     }
                 }
             }
             let result = if bad {
                 drop(w);
-                self.media.remove(att);
+                media.remove(id);
                 Err(MediaError::Mismatch)
             } else {
-                w.finish(meta.size, meta.hash)
+                w.finish(want_size, want_hash)
             };
             match result {
                 Ok(()) => {
-                    self.set_tries(att, None);
-                    if self
-                        .store
-                        .set_att_state(att, AttState::Done)
-                        .unwrap_or(false)
-                    {
-                        let _ = self.ui.send(UiEvent::Progress {
-                            contact: *contact,
-                            msg: *msg,
-                            att: *att,
-                            done: size,
-                            total: size,
-                        });
-                        self.announce(msg);
+                    self.set_tries(id, None);
+                    if self.ended(what, true) {
+                        self.progress(contact, what, size, size);
+                        self.announce(contact, what);
                     } else {
                         // The message went away while the last bytes came in.
-                        self.media.remove(att);
+                        media.remove(id);
                     }
                     return Ok(());
                 }
-                Err(MediaError::Mismatch) if self.tries(att).mismatches == 0 => {
+                Err(MediaError::Mismatch) if self.tries(id).mismatches == 0 => {
                     // Maybe damaged on the way: once more, from the start.
-                    let mut t = self.tries(att);
+                    let mut t = self.tries(id);
                     t.mismatches += 1;
-                    self.set_tries(att, Some(t));
-                    self.media.remove(att);
+                    self.set_tries(id, Some(t));
+                    media.remove(id);
                 }
                 Err(_) => {
-                    self.give_up(msg, att);
+                    self.give_up(contact, what);
                     return Ok(());
                 }
             }
@@ -433,6 +549,51 @@ impl Files {
                 .unwrap_or(false)
         {
             self.wake(contact);
+        }
+    }
+
+    /// Asks for a vault file that was waiting for a yes, or failed.
+    pub(crate) fn vault_download(&self, id: &VaultId) {
+        let Ok(Some(r)) = self.store.vault_row(id) else {
+            return;
+        };
+        let asked = !r.mine
+            && !r.gone
+            && matches!(r.state, VaultState::Waiting | VaultState::Failed)
+            && self
+                .store
+                .vault_set_state(id, VaultState::Fetching)
+                .unwrap_or(false);
+        if asked {
+            self.announce(&r.contact, &What::Vault(*id));
+            self.wake(&r.contact);
+        }
+    }
+
+    /// What to download next. Vault files that may come by themselves are
+    /// picked here, so more follow once there's room.
+    pub(crate) fn queue(&self, contact: &Key, lane: Lane) -> Vec<What> {
+        match (lane, self.vault.get()) {
+            (Lane::Chat, _) => {
+                let q = self.store.fetch_queue(contact).unwrap_or_default();
+                q.into_iter()
+                    .map(|(msg, att)| What::Att { msg, att })
+                    .collect()
+            }
+            (Lane::Vault, None) => vec![],
+            (Lane::Vault, Some(v)) => {
+                let (next, picked) = self
+                    .store
+                    .vault_queue(contact, (v.free)())
+                    .unwrap_or_default();
+                if picked {
+                    let _ = self.ui.send(UiEvent::Vault {
+                        contact: *contact,
+                        added: 0,
+                    });
+                }
+                next.into_iter().map(What::Vault).collect()
+            }
         }
     }
 }
