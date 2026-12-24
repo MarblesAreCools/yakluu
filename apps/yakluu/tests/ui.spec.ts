@@ -2483,8 +2483,11 @@ test("vault_empty_says_how_it_works", async ({ page }) => {
 
 test("vault_drop_asks_who_it_is_for", async ({ page }) => {
   await withVault(page, [item({ folder: "Map/v2", name: "old.txt" })]);
-  await page.evaluate(() => (window as any).__mock.emit("tauri://drag-enter", { paths: ["/x"], position: { x: 5, y: 5 } }));
-  await expect(page.getByText("Drop to add to the vault")).toBeVisible();
+  // The page starts listening for drops a moment after it's drawn.
+  await expect(async () => {
+    await page.evaluate(() => (window as any).__mock.emit("tauri://drag-enter", { paths: ["/x"], position: { x: 5, y: 5 } }));
+    await expect(page.getByText("Drop to add to the vault")).toBeVisible({ timeout: 200 });
+  }).toPass();
   await drop(page, ["/home/u/map.rbxl", "C:\\Users\\u\\Lobby"]);
   await expect(page.getByText("Drop to add to the vault")).toBeHidden();
   const dlg = page.getByRole("dialog", { name: "Add 2 items to the vault" });
