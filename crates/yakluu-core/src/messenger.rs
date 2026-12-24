@@ -17,7 +17,7 @@ use yakluu_net::{path_of, Node, PathKind, CHAT_ALPN};
 
 use crate::apply::trim;
 use crate::emoji::EmojiHash;
-use crate::files::{Files, FreeSpace, Lane, VaultFiles, FILES_ALPN};
+use crate::files::{Files, FreeSpace, Lane, VaultFiles, What, FILES_ALPN};
 use crate::media::MediaStore;
 use crate::model::{now_ms, AttId, Contact, Key, Message, MsgId};
 use crate::store::Store;
@@ -540,8 +540,19 @@ impl Shared {
         if let Some(rt) = self.lock().get_mut(&peer).filter(|_| lane == Lane::Chat) {
             rt.fetchers += 1;
         }
+        let mut tried: Vec<What> = Vec::new();
         while self.is_current(&peer, gen) {
             let queue = files.queue(&peer, lane);
+            // Still there: how it ended couldn't be written down (a full disk).
+            let stuck = queue.iter().any(|w| tried.contains(w));
+            tried = if stuck { vec![] } else { queue.clone() };
+            if stuck {
+                tokio::select! {
+                    _ = wake.notified() => {}
+                    _ = tokio::time::sleep(FETCH_RETRY) => {}
+                }
+                continue;
+            }
             if queue.is_empty() {
                 tokio::select! {
                     _ = wake.notified() => {}
@@ -578,6 +589,7 @@ impl Shared {
                 }
             }
             if lost {
+                tried.clear();
                 tokio::select! {
                     _ = wake.notified() => {}
                     _ = tokio::time::sleep(FETCH_RETRY) => {}

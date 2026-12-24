@@ -46,6 +46,8 @@ struct Peer {
     vault: Arc<MediaStore>,
     /// Disk space the vault believes is free.
     free: Arc<AtomicU64>,
+    /// How often it looked for something to download.
+    looks: Arc<AtomicU64>,
     m: Messenger,
     rx: UnboundedReceiver<UiEvent>,
     _dir: tempfile::TempDir,
@@ -76,10 +78,14 @@ async fn start_with(secret: [u8; 32], store: Arc<Store>) -> Peer {
     let vault = MediaStore::open(&dir.path().join("vault"), &[7; 32]).unwrap();
     let vault = Arc::new(vault.with_limit(MAX_VAULT_FILE));
     let free = Arc::new(AtomicU64::new(u64::MAX));
-    let f = free.clone();
+    let looks = Arc::new(AtomicU64::new(0));
+    let (f, l) = (free.clone(), looks.clone());
     m.enable_vault(
         vault.clone(),
-        Box::new(move || Some(f.load(Ordering::Relaxed))),
+        Box::new(move || {
+            l.fetch_add(1, Ordering::Relaxed);
+            Some(f.load(Ordering::Relaxed))
+        }),
     );
     Peer {
         secret,
@@ -88,6 +94,7 @@ async fn start_with(secret: [u8; 32], store: Arc<Store>) -> Peer {
         media,
         vault,
         free,
+        looks,
         m,
         rx,
         _dir: dir,
@@ -500,6 +507,37 @@ async fn deleting_one_on_its_way_stops_it() {
         }
     }
     assert!(most < size as u64 / 2, "stopped after {most} bytes");
+}
+
+/// On a full disk it can't even be written down that a download failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_that_cant_be_written_isnt_tried_without_pause() {
+    let ((sa, ka), (sb, kb)) = (keys().await, keys().await);
+    let a = start(sa, &[kb]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("b.db");
+    let store = Arc::new(Store::open(&path, &[7; 32]).unwrap());
+    store.set_identity(sb);
+    add(&store, ka);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(&format!(
+        "PRAGMA key = \"x'{}'\";
+         CREATE TRIGGER disk_full BEFORE UPDATE ON vault WHEN NEW.state IN ('done', 'failed')
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        hex::encode([7; 32])
+    ))
+    .unwrap();
+    let b = start_with(sb, store).await;
+    introduce(&a, &b).await;
+    put(&a, b.key(), 1, &data(5000, 3));
+    wait_until(|| vstate(&b, 1) == Some(VaultState::Fetching)).await;
+    let before = b.looks.load(Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let looks = b.looks.load(Ordering::Relaxed) - before;
+    assert!(looks < 10, "tried {looks} times in a second");
+    // Once there's room again, it comes by itself.
+    db.execute_batch("DROP TRIGGER disk_full;").unwrap();
+    wait_until(|| delivered(&a, 1)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -849,17 +849,22 @@ async fn live_folders_and_their_lists_sync() {
         assert!(!matches!(e, UiEvent::Vault { added: 1.., .. }), "{e:?}");
     }
 
-    // Kept here and changed: they hear of it once they let me edit.
+    // Kept here and changed: they hear of it once they let me edit and I say so.
     b.store.live_set_root(&id, Some("/b/Lobby")).unwrap();
     b.store.live_put(&id, "new.txt", Some(&state(9))).unwrap();
     b.m.vault_changed(&ka);
     a.store.live_set_edit(&id, true).unwrap();
     a.m.vault_changed(&kb);
+    wait_until(|| b.store.live_row(&id).unwrap().unwrap().held).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(a.store.live_theirs(&id).unwrap().is_empty());
+    b.store.live_release(&id).unwrap();
+    b.m.vault_changed(&ka);
     wait_until(|| a.store.live_theirs(&id).unwrap().contains_key("new.txt")).await;
 
     a.store.live_remove(&id).unwrap();
     a.m.vault_changed(&kb);
-    wait_until(|| b.store.live_rows().unwrap().is_empty()).await;
+    wait_until(|| b.store.live_row(&id).unwrap().unwrap().ended).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

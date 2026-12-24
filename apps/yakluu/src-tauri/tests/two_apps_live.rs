@@ -408,14 +408,16 @@ async fn keeping_a_folder_gets_all_of_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_wont_come_can_be_asked_for() {
     let (a, b) = pair(true, false).await;
-    until(&a, &b, "it's listed", || {
-        !vault_list_impl(&b.core).unwrap().is_empty()
-    })
-    .await;
+    // Not before it's here: one that's on its way would arrive after all.
+    let done = || {
+        let l = vault_list_impl(&b.core).unwrap();
+        l.iter().any(|i| i.state == VaultState::Done)
+    };
+    until(&a, &b, "it's here", done).await;
     let r = b.core.running().unwrap();
     let id = r.store.vault_rows(None).unwrap()[0].item.id;
-    live_keep_impl(&b.core, &b.folder().id, &b.dir.path().to_string_lossy()).unwrap();
     r.store.vault_set_state(&id, VaultState::Failed).unwrap();
+    live_keep_impl(&b.core, &b.folder().id, &b.dir.path().to_string_lossy()).unwrap();
     // She has one of that name herself, so this will be hers to settle.
     std::fs::write(b.dir.path().join("Lobby/map.txt"), "hers").unwrap();
     b.look();
@@ -459,6 +461,10 @@ async fn files_outlive_the_one_who_made_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_settled_and_newest_versions_are_kept_to_send() {
     let (a, b) = pair(true, true).await;
+    until(&a, &b, "he knows she has it", || {
+        vault_list_impl(&a.core).unwrap()[0].delivered
+    })
+    .await;
     b.core.shutdown().await;
     for n in 0..6 {
         a.put("map.txt", &"x".repeat(n + 10));
