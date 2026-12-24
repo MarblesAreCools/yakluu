@@ -3161,3 +3161,16 @@ test("the_list_says_when_the_last_message_came", async ({ page }) => {
   await page.evaluate((k) => (window as any).__mock.receive(k, "ahora"), SOFIA_KEY);
   await expect(row.locator("time")).toHaveText(/\d:\d\d/);
 });
+
+test("vault_header_fits_the_smallest_window", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await withVault(page, [item({ name: "a.txt" })]);
+  const title = (await page.locator(".vault .title, .vault h1").first().boundingBox())!;
+  const search = (await page.getByPlaceholder("Search").boundingBox())!;
+  const apart = search.y >= title.y + title.height || search.x >= title.x + title.width;
+  expect(apart).toBe(true);
+  expect(search.width).toBeGreaterThan(120);
+  const add = (await page.getByRole("button", { name: "Add files" }).first().boundingBox())!;
+  expect(add.x + add.width).toBeLessThanOrEqual(720);
+  await shot(page, "vault_small");
+});

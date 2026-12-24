@@ -283,6 +283,12 @@
   h1 { margin: 0; font-size: 16px; }
   .sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .head .btn { white-space: nowrap; flex: none; }
+  /* A small window: the name and the search on one line, the buttons on the next. */
+  @media (max-width: 900px) {
+    .head { flex-wrap: wrap; }
+    .who { flex: 1 0 45%; }
+    .head input { flex: 1 0 40%; min-width: 0; }
+  }
   input[type="search"] { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; width: 200px; min-width: 80px; }
   input[type="search"]:focus { border-color: var(--accent); outline: none; }
   .people { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 18px 0; flex: none; }
@@ -309,7 +315,7 @@
   .act { background: none; border: 0; border-radius: 8px; width: 32px; height: 32px; font-size: 15px; opacity: 0.75; flex: none; transition: background-color 120ms ease, opacity 120ms ease; }
   .act:hover, .act:focus-visible { background: var(--panel2); opacity: 1; }
   .empty { margin: auto; text-align: center; max-width: 420px; border: 2px dashed var(--line); border-radius: 18px; padding: 34px 30px; }
-  .big { font-size: 40px; }
+  .big { display: grid; place-items: center; color: var(--accent); font-size: 40px; }
   h2 { margin: 8px 0 6px; font-size: 18px; }
   .empty p { margin: 0 0 10px; }
   .inline { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; text-decoration: underline; }

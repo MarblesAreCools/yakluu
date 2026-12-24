@@ -7,7 +7,7 @@
     ["🚫", "No server storing your chats", "Your messages live only on your two computers. There's no central database for a hacker to break into."],
     ["🪪", "Verified contacts", "You add people by code and compare safety numbers. Nobody else can connect to you or pretend to be them."],
     ["💾", "Locked on your computer", "Saved messages are encrypted on your disk, with the key kept in your system keychain."],
-    ["🧹", "Auto-cleanup", "Each chat keeps the latest 1000 messages. Older ones are deleted on both computers. 📌 Pinned messages are always kept."],
+    ["🧹", "Auto-cleanup", "Each chat keeps the latest 1000 messages. Older ones are deleted on both computers. Pinned messages, photos, videos and files are always kept."],
     ["📎", "Photos, videos and files", "They travel encrypted straight between your computers and stay encrypted there. Saved copies are ordinary files outside the app, kept until you delete them."],
     ["🛡", "Nothing in a message can run", "Messages are shown as plain text, and pictures and videos are only shown, so a message can't run code on your computer. YaKluu never opens other files."],
   ];
