@@ -422,6 +422,7 @@ pub fn run() {
             live::live_edit,
             live::live_keep,
             live::live_stop,
+            live::live_release,
             live::live_open,
             emojis::my_emojis,
             emojis::custom_emojis,

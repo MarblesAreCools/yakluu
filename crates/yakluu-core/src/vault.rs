@@ -95,6 +95,13 @@ pub struct VaultRow {
     pub gone: bool,
 }
 
+/// What's to be downloaded, what isn't, and whether that's news.
+struct Queue {
+    next: Vec<VaultId>,
+    left: Vec<VaultId>,
+    picked: bool,
+}
+
 /// What a contact's new list changed.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct VaultChange {
@@ -306,6 +313,11 @@ impl Store {
         contact: &Key,
         free: Option<u64>,
     ) -> Result<(Vec<VaultId>, bool), StoreError> {
+        let q = self.queue(contact, free, true)?;
+        Ok((q.next, q.picked))
+    }
+
+    fn queue(&self, contact: &Key, free: Option<u64>, mark: bool) -> Result<Queue, StoreError> {
         // One at a time: every contact's downloads share the same disk.
         self.atomically(|| {
             let coming = |r: &VaultRow| r.state == VaultState::Fetching;
@@ -319,20 +331,51 @@ impl Store {
             let kept = |r: &&VaultRow| coming(r) || r.state == VaultState::Done;
             let mut used: u64 = rows.iter().filter(kept).map(size).sum();
             let mut picked = false;
-            for r in rows.iter_mut().filter(|r| r.state == VaultState::Waiting) {
+            let mut left = Vec::new();
+            for r in &mut rows {
                 let size = r.item.size;
-                if auto_fetch(size, used, free)
-                    && self.vault_set_state(&r.item.id, VaultState::Fetching)?
-                {
+                if r.state == VaultState::Waiting && auto_fetch(size, used, free) {
                     r.state = VaultState::Fetching;
                     used += size;
                     free = free.map(|f| f - size);
-                    picked = true;
+                    if mark {
+                        picked |= self.vault_set_state(&r.item.id, VaultState::Fetching)?;
+                    }
+                } else if matches!(r.state, VaultState::Waiting | VaultState::Failed) {
+                    left.push(r.item.id);
                 }
             }
             let next = rows.iter().filter(|r| coming(r)).map(|r| r.item.id);
-            Ok((next.collect(), picked))
+            Ok(Queue {
+                next: next.collect(),
+                left,
+                picked,
+            })
         })
+    }
+
+    /// What won't come from `contact` until I ask for it: too much, or it failed.
+    pub fn vault_left(
+        &self,
+        contact: &Key,
+        free: Option<u64>,
+    ) -> Result<HashSet<VaultId>, StoreError> {
+        Ok(self.queue(contact, free, false)?.left.into_iter().collect())
+    }
+
+    /// Items of theirs in a live folder that I took out: as if they were new.
+    pub(crate) fn vault_bring_back(&self, live: &LiveId) -> Result<(), StoreError> {
+        for r in self.vault_query("hidden = 1 AND mine = 0 AND gone = 0", [])? {
+            if r.item.live == Some(*live) {
+                self.db()
+                    .execute(
+                        "UPDATE vault SET hidden = 0, state = 'waiting' WHERE id = ?1",
+                        [&r.item.id[..]],
+                    )
+                    .map_err(io)?;
+            }
+        }
+        Ok(())
     }
 
     /// Goes up with every change to the vault, so sessions know when to look.

@@ -45,43 +45,118 @@ impl Version {
     }
 }
 
-/// What to do about one file, and what mine is afterwards.
+/// Who I am in a folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// Nothing new from them, or it's theirs to sort out.
-    Nothing,
-    /// Mine stays, knowing about theirs.
-    Note(Version),
-    /// Mine becomes theirs.
-    Take(Version),
-    /// We both changed it: mine gets another name, and theirs takes this one.
-    KeepBoth(Version),
+pub enum Role {
+    Owner,
+    /// It's theirs, and what I change goes back.
+    Editor,
+    /// It's theirs, and what I change stays with me.
+    Viewer,
 }
 
-/// `next` is the number of my next edit. When we both changed something, the
-/// owner waits for the other to settle it, and settling is an edit: if both did
-/// it, each could settle it differently and never notice.
-pub fn step(owner: bool, mine: &Version, theirs: &Version, next: u64) -> Step {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// The file stays as it is.
+    Note,
+    /// Mine becomes theirs.
+    Take,
+    /// We both changed it: mine gets another name, and theirs takes this one.
+    KeepBoth,
+}
+
+/// What to do about one file, and what's remembered of it afterwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    pub act: Act,
+    pub version: Version,
+    /// This settles something, so it's an edit of mine: `version` needs its number.
+    pub settles: bool,
+    /// It has something of mine that the owner doesn't have.
+    pub unsent: bool,
+}
+
+impl Step {
+    fn new(act: Act, version: Version, unsent: bool) -> Step {
+        Step {
+            act,
+            version,
+            settles: false,
+            unsent,
+        }
+    }
+}
+
+/// `unsent`: mine has a change the owner hasn't heard of. `theirs`: nothing if
+/// it isn't on their list. None if there's nothing to do, or it's theirs to
+/// sort out.
+///
+/// When we both changed something, the owner waits for the other to settle it,
+/// and settling is an edit: if both did it, each could settle it differently
+/// and never notice.
+pub fn step(role: Role, mine: &Version, unsent: bool, theirs: Option<&Version>) -> Option<Step> {
+    use Act::*;
+    let Some(theirs) = theirs else {
+        // The owner had it as it is here, and it's gone.
+        let gone = Version {
+            hash: None,
+            ..*mine
+        };
+        let deleted = role != Role::Owner && !unsent && mine.hash.is_some();
+        return deleted.then_some(Step::new(Take, gone, false));
+    };
+    if role == Role::Viewer {
+        return view(mine, unsent, theirs);
+    }
     let both = theirs.with_edits_of(mine);
-    let settled = |v: Version| Version {
-        edits: [both.edits[0], next],
-        ..v
+    let still = role == Role::Editor && !theirs.covers(mine);
+    let settle = |act, v: &Version| Step {
+        act,
+        version: Version {
+            hash: v.hash,
+            ..both
+        },
+        settles: true,
+        unsent: true,
     };
     if mine.covers(theirs) {
-        Step::Nothing
+        // Nothing new from them, except perhaps that they have mine.
+        (unsent && !still).then_some(Step::new(Note, *mine, false))
     } else if mine.hash == theirs.hash {
-        Step::Note(both)
+        Some(Step::new(Note, both, still))
     } else if theirs.covers(mine) {
-        Step::Take(both)
-    } else if owner {
-        Step::Nothing
+        Some(Step::new(Take, both, false))
+    } else if role == Role::Owner {
+        None
     } else if mine.hash.is_none() {
         // I deleted what they changed, or the other way round: the change wins.
-        Step::Take(settled(*theirs))
+        Some(settle(Take, theirs))
     } else if theirs.hash.is_none() {
-        Step::Note(settled(*mine))
+        Some(settle(Note, mine))
     } else {
-        Step::KeepBoth(settled(*theirs))
+        Some(settle(KeepBoth, theirs))
+    }
+}
+
+/// The same for someone who may only look. The owner never hears of their
+/// changes, so there's nothing to count: what's remembered is the owner's
+/// version that theirs is based on.
+fn view(mine: &Version, unsent: bool, theirs: &Version) -> Option<Step> {
+    use Act::*;
+    if mine.hash == theirs.hash {
+        (unsent || mine != theirs).then_some(Step::new(Note, *theirs, false))
+    } else if mine.covers(theirs) {
+        None
+    } else if !unsent || mine.hash.is_none() {
+        Some(Step::new(Take, *theirs, false))
+    } else if theirs.hash.is_none() {
+        let version = Version {
+            hash: mine.hash,
+            edits: theirs.edits,
+        };
+        Some(Step::new(Note, version, true))
+    } else {
+        Some(Step::new(KeepBoth, *theirs, false))
     }
 }
 
@@ -149,17 +224,31 @@ pub struct LiveRow {
     pub root: Option<String>,
     /// When it was shared.
     pub ts: i64,
+    /// I may change it since a moment ago, but what I did before that was for
+    /// me: nothing goes until I say so.
+    pub held: bool,
+    /// They stopped sharing it. What I kept is still here.
+    pub ended: bool,
 }
 
 impl LiveRow {
     /// What I do in it is for them to see.
     pub fn sends(&self) -> bool {
-        self.root.is_some() && (self.mine || self.can_edit)
+        let may = self.mine || (self.can_edit && !self.held);
+        self.root.is_some() && !self.ended && may
     }
 
     /// What they do in it is for me to follow.
     pub fn follows(&self) -> bool {
-        self.root.is_some() && (!self.mine || self.can_edit)
+        self.root.is_some() && !self.ended && (!self.mine || self.can_edit)
+    }
+
+    pub fn role(&self) -> Role {
+        match (self.mine, self.sends()) {
+            (true, _) => Role::Owner,
+            (false, true) => Role::Editor,
+            (false, false) => Role::Viewer,
+        }
     }
 
     /// Where an item is inside the folder.
@@ -187,16 +276,36 @@ impl LiveRow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveState {
     pub version: Version,
+    /// In someone else's folder: a change of mine that they don't have.
+    pub unsent: bool,
     pub item: Option<VaultId>,
     pub size: u64,
     /// Changes when the file does; only ever compared.
     pub mtime: i64,
 }
 
+/// Without the characters some Mac disks leave out when they look for a name.
+fn plain(name: &str) -> String {
+    let skipped = |c: char| {
+        matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+    };
+    name.chars().filter(|c| !skipped(*c)).collect()
+}
+
+/// The kind of second name Windows gives files: `GIT~1` is `.git`.
+fn short_name(name: &str) -> bool {
+    let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
+    let number = stem.rsplit_once('~').map(|(_, n)| n);
+    stem.chars().count() <= 8
+        && ext.chars().count() <= 3
+        && number.is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// Files and folders that stay out, in both directions: hidden ones (keys, `.git`),
 /// what tools leave behind, and files that are still being written.
 pub fn ignored(name: &str) -> bool {
-    let n = name.to_lowercase();
+    let n = plain(name).to_lowercase();
     n.starts_with('.')
         || n.starts_with("~$")
         || n.ends_with('~')
@@ -221,7 +330,9 @@ pub fn valid_path(name: &str, path: &str) -> bool {
         Some((sub, file)) => (format!("{name}/{sub}"), file),
         None => (name.to_string(), path),
     };
-    valid_folder(&folder) && valid_name(file) && !path.split('/').any(ignored)
+    valid_folder(&folder)
+        && valid_name(file)
+        && !path.split('/').any(|p| ignored(p) || short_name(p))
 }
 
 pub fn valid_live_name(name: &str) -> bool {
@@ -230,6 +341,7 @@ pub fn valid_live_name(name: &str) -> bool {
         && !name.is_empty()
         && !name.contains('/')
         && !ignored(name)
+        && !short_name(name)
 }
 
 pub fn valid_offers(offers: &[LiveOffer]) -> bool {
@@ -258,10 +370,11 @@ pub(crate) const SCHEMA_V10: &str = "
 CREATE TABLE IF NOT EXISTS live (
     id BLOB PRIMARY KEY, contact BLOB NOT NULL, mine INTEGER NOT NULL, name TEXT NOT NULL,
     can_edit INTEGER NOT NULL, root TEXT, ts INTEGER NOT NULL,
+    held INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0,
     clock INTEGER NOT NULL DEFAULT 0, theirs TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS live_files (
     live BLOB NOT NULL, path TEXT NOT NULL, hash BLOB, owner_edits INTEGER NOT NULL,
-    other_edits INTEGER NOT NULL, item BLOB, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+    other_edits INTEGER NOT NULL, unsent INTEGER NOT NULL, item BLOB, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
     PRIMARY KEY (live, path)) WITHOUT ROWID;
 PRAGMA user_version = 10;
 ";
@@ -282,7 +395,7 @@ impl Store {
     ) -> Result<Vec<LiveRow>, StoreError> {
         let db = self.db();
         let sql = format!(
-            "SELECT id, contact, mine, name, can_edit, root, ts FROM live
+            "SELECT id, contact, mine, name, can_edit, root, ts, held, ended FROM live
              WHERE {filter} ORDER BY ts, rowid"
         );
         let mut q = db.prepare(&sql).map_err(io)?;
@@ -295,6 +408,8 @@ impl Store {
                 can_edit: r.get(4)?,
                 root: r.get(5)?,
                 ts: r.get(6)?,
+                held: r.get(7)?,
+                ended: r.get(8)?,
             })
         };
         let rows = q.query_map(args, row).map_err(io)?;
@@ -352,11 +467,13 @@ impl Store {
         Ok(())
     }
 
-    /// Whether they may change a folder of mine.
+    /// Whether they may change a folder of mine. What they said they had in it
+    /// before that was changed is over.
     pub fn live_set_edit(&self, id: &LiveId, can_edit: bool) -> Result<(), StoreError> {
         self.db()
             .execute(
-                "UPDATE live SET can_edit = ?2 WHERE id = ?1 AND mine = 1",
+                "UPDATE live SET can_edit = ?2, theirs = '[]'
+                 WHERE id = ?1 AND mine = 1 AND can_edit <> ?2",
                 params![&id[..], can_edit],
             )
             .map_err(io)?;
@@ -373,10 +490,15 @@ impl Store {
             db.execute("DELETE FROM live_files WHERE live = ?1", [&id[..]])
                 .map_err(io)?;
             db.execute(
-                "UPDATE live SET root = ?2 WHERE id = ?1 AND mine = 0",
+                "UPDATE live SET root = ?2, held = 0 WHERE id = ?1 AND mine = 0",
                 params![&id[..], root],
             )
             .map_err(io)?;
+            drop(db);
+            if root.is_some() {
+                // Files I took out of the vault belong in the folder all the same.
+                self.vault_bring_back(id)?;
+            }
             Ok::<_, StoreError>(())
         })?;
         self.vault_touched();
@@ -411,6 +533,30 @@ impl Store {
         Ok(())
     }
 
+    /// What I did in a folder of theirs while I could only look may go to them
+    /// now. Except deletions: those were to have less here, so the files return.
+    pub fn live_release(&self, id: &LiveId) -> Result<(), StoreError> {
+        self.atomically(|| {
+            for (path, mut s) in self.live_files(id)? {
+                if !s.unsent {
+                    continue;
+                }
+                if s.version.hash.is_none() {
+                    self.live_put(id, &path, None)?;
+                    continue;
+                }
+                s.version.edits[1] = self.live_next(id)?;
+                self.live_put(id, &path, Some(&s))?;
+            }
+            self.db()
+                .execute("UPDATE live SET held = 0 WHERE id = ?1", [&id[..]])
+                .map_err(io)?;
+            Ok::<_, StoreError>(())
+        })?;
+        self.vault_touched();
+        Ok(())
+    }
+
     /// Takes in the folders a contact shares with me (already checked with
     /// `valid_offers`). Returns how many are new, and whether anything changed.
     pub fn live_merge(
@@ -423,11 +569,13 @@ impl Store {
         let (mut new, mut changed) = (0, false);
         for o in offers {
             match have.iter().find(|r| r.id == o.id) {
-                Some(r) if r.can_edit != o.can_edit => {
+                Some(r) if r.can_edit != o.can_edit || r.ended => {
+                    let news = r.held || !r.can_edit || r.ended;
+                    let held = r.root.is_some() && o.can_edit && news;
                     self.db()
                         .execute(
-                            "UPDATE live SET can_edit = ?2 WHERE id = ?1",
-                            params![&o.id[..], o.can_edit],
+                            "UPDATE live SET can_edit = ?2, held = ?3, ended = 0 WHERE id = ?1",
+                            params![&o.id[..], o.can_edit, held],
                         )
                         .map_err(io)?;
                     changed = true;
@@ -444,16 +592,27 @@ impl Store {
                         can_edit: o.can_edit,
                         root: None,
                         ts: now,
+                        held: false,
+                        ended: false,
                     })?;
                     new += 1;
                 }
             }
         }
         for r in have {
-            if !offers.iter().any(|o| o.id == r.id) {
-                self.live_remove(&r.id)?;
-                changed = true;
+            if r.ended || offers.iter().any(|o| o.id == r.id) {
+                continue;
             }
+            if r.root.is_some() {
+                // I still have the folder, so I should know it no longer changes.
+                self.live_forget_mine(&r.id)?;
+                self.db()
+                    .execute("UPDATE live SET ended = 1 WHERE id = ?1", [&r.id[..]])
+                    .map_err(io)?;
+            } else {
+                self.live_remove(&r.id)?;
+            }
+            changed = true;
         }
         changed |= new > 0;
         if changed {
@@ -510,7 +669,7 @@ impl Store {
         let db = self.db();
         let mut q = db
             .prepare(
-                "SELECT path, hash, owner_edits, other_edits, item, size, mtime
+                "SELECT path, hash, owner_edits, other_edits, item, size, mtime, unsent
                  FROM live_files WHERE live = ?1",
             )
             .map_err(io)?;
@@ -523,6 +682,7 @@ impl Store {
                 item: r.get(4)?,
                 size: r.get::<_, i64>(5)? as u64,
                 mtime: r.get(6)?,
+                unsent: r.get(7)?,
             };
             Ok((r.get(0)?, state))
         };
@@ -542,8 +702,8 @@ impl Store {
             match state {
                 Some(s) => db.execute(
                     "INSERT OR REPLACE INTO live_files
-                     (live, path, hash, owner_edits, other_edits, item, size, mtime)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (live, path, hash, owner_edits, other_edits, item, size, mtime, unsent)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         &id[..],
                         path,
@@ -552,7 +712,8 @@ impl Store {
                         s.version.edits[1] as i64,
                         s.item,
                         s.size as i64,
-                        s.mtime
+                        s.mtime,
+                        s.unsent
                     ],
                 ),
                 None => db.execute(
@@ -654,130 +815,283 @@ mod tests {
     }
 
     #[test]
+    fn a_viewer_remembers_the_owners_version_only() {
+        let see = |m, unsent, t| step(Role::Viewer, &m, unsent, Some(&t));
+        let theirs = v(2, 5, 3);
+        for (mine, act) in [(v(9, 4, 7), Act::KeepBoth), (v(0, 4, 0), Act::Take)] {
+            let s = see(mine, true, theirs).unwrap();
+            assert_eq!((s.act, s.version, s.unsent), (act, theirs, false));
+        }
+        assert_eq!(see(v(9, 5, 3), true, theirs), None);
+        let s = see(v(2, 5, 3), true, theirs).unwrap();
+        assert_eq!((s.act, s.unsent), (Act::Note, false));
+        let s = see(v(9, 4, 0), true, v(0, 5, 0)).unwrap();
+        assert_eq!((s.act, s.version, s.unsent), (Act::Note, v(9, 5, 0), true));
+    }
+
+    /// What `step` does, short: the act, the version, and `!` if it settles.
+    fn did(role: Role, mine: Version, theirs: Version) -> Option<(Act, Version, bool)> {
+        let s = step(role, &mine, role != Role::Owner, Some(&theirs))?;
+        assert!(!s.settles || s.unsent, "the owner has yet to hear of it");
+        Some((s.act, s.version, s.settles))
+    }
+
+    #[test]
     fn a_change_on_one_side_is_taken_by_the_other() {
-        use Step::*;
-        for owner in [true, false] {
+        use Act::*;
+        for role in [Role::Owner, Role::Editor] {
+            let did = |m, t| did(role, m, t);
             // New, changed, and gone.
-            assert_eq!(step(owner, &v(0, 0, 0), &v(1, 1, 0), 9), Take(v(1, 1, 0)));
-            assert_eq!(step(owner, &v(1, 1, 0), &v(2, 1, 1), 9), Take(v(2, 1, 1)));
-            assert_eq!(step(owner, &v(1, 1, 0), &v(0, 2, 0), 9), Take(v(0, 2, 0)));
+            assert_eq!(did(v(0, 0, 0), v(1, 1, 0)), Some((Take, v(1, 1, 0), false)));
+            assert_eq!(did(v(1, 1, 0), v(2, 1, 1)), Some((Take, v(2, 1, 1), false)));
+            assert_eq!(did(v(1, 1, 0), v(0, 2, 0)), Some((Take, v(0, 2, 0), false)));
             // Mine is the newer one, and the other way round it's nothing.
-            assert_eq!(step(owner, &v(1, 1, 0), &v(0, 0, 0), 9), Nothing);
-            assert_eq!(step(owner, &v(2, 3, 1), &v(1, 1, 1), 9), Nothing);
-            assert_eq!(step(owner, &v(0, 3, 1), &v(1, 1, 1), 9), Nothing);
+            assert_eq!(did(v(1, 1, 0), v(0, 0, 0)), None);
+            assert_eq!(did(v(2, 3, 1), v(1, 1, 1)), None);
+            assert_eq!(did(v(0, 3, 1), v(1, 1, 1)), None);
             // The same on both.
-            assert_eq!(step(owner, &v(1, 1, 0), &v(1, 0, 1), 9), Note(v(1, 1, 1)));
-            assert_eq!(step(owner, &v(1, 1, 1), &v(1, 1, 1), 9), Nothing);
+            assert_eq!(did(v(1, 1, 0), v(1, 0, 1)), Some((Note, v(1, 1, 1), false)));
         }
     }
 
     #[test]
     fn when_both_changed_it_nothing_is_lost() {
-        use Step::*;
-        assert_eq!(step(true, &v(2, 2, 0), &v(3, 1, 2), 9), Nothing);
+        use Act::*;
+        let owner = |m, t| did(Role::Owner, m, t);
+        let editor = |m, t| did(Role::Editor, m, t);
+        assert_eq!(owner(v(2, 2, 0), v(3, 1, 2)), None);
         assert_eq!(
-            step(false, &v(3, 1, 2), &v(2, 2, 0), 9),
-            KeepBoth(v(2, 2, 9))
+            editor(v(3, 1, 2), v(2, 2, 0)),
+            Some((KeepBoth, v(2, 2, 2), true))
         );
         // A change wins from a deletion, whoever did which.
-        assert_eq!(step(false, &v(2, 1, 2), &v(0, 2, 0), 9), Note(v(2, 2, 9)));
-        assert_eq!(step(false, &v(0, 1, 2), &v(2, 2, 0), 9), Take(v(2, 2, 9)));
-        assert_eq!(step(true, &v(2, 2, 0), &v(0, 1, 2), 9), Nothing);
-        assert_eq!(step(true, &v(0, 2, 0), &v(2, 1, 2), 9), Nothing);
+        assert_eq!(
+            editor(v(2, 1, 2), v(0, 2, 0)),
+            Some((Note, v(2, 2, 2), true))
+        );
+        assert_eq!(
+            editor(v(0, 1, 2), v(2, 2, 0)),
+            Some((Take, v(2, 2, 2), true))
+        );
+        assert_eq!(owner(v(2, 2, 0), v(0, 1, 2)), None);
+        assert_eq!(owner(v(0, 2, 0), v(2, 1, 2)), None);
+    }
+
+    #[test]
+    fn a_file_the_owner_no_longer_lists_is_gone_unless_its_news_to_them() {
+        let mine = v(1, 3, 2);
+        for role in [Role::Editor, Role::Viewer] {
+            let s = step(role, &mine, false, None).unwrap();
+            assert_eq!((s.act, s.version.hash), (Act::Take, None));
+            assert_eq!(step(role, &mine, true, None), None);
+        }
+        assert_eq!(step(Role::Owner, &mine, false, None), None);
+        // They have what I sent.
+        let s = step(Role::Editor, &mine, true, Some(&mine)).unwrap();
+        assert_eq!((s.act, s.version, s.unsent), (Act::Note, mine, false));
+        assert_eq!(step(Role::Editor, &mine, false, Some(&mine)), None);
     }
 
     type List = BTreeMap<u32, Version>;
 
+    enum Said {
+        List(List),
+        MayEdit(bool),
+    }
+
     /// One side of a folder.
-    #[derive(Default)]
     struct Side {
-        files: List,
+        role: Role,
+        files: BTreeMap<u32, (Version, bool)>,
         theirs: List,
         clock: u64,
+        names: u32,
+        typed: u32,
     }
 
     impl Side {
-        fn edit(&mut self, me: usize, path: u32, hash: u8) {
-            let f = self.files.entry(path).or_default();
+        fn new(role: Role) -> Side {
+            Side {
+                role,
+                files: Default::default(),
+                theirs: List::new(),
+                clock: 0,
+                names: 0,
+                typed: 0,
+            }
+        }
+
+        fn number(&mut self, v: &mut Version) {
+            self.clock += 1;
+            v.edits[usize::from(self.role != Role::Owner)] = self.clock;
+        }
+
+        fn edit(&mut self, path: u32, hash: u8) {
+            let (mut f, _) = self.files.get(&path).copied().unwrap_or_default();
             let hash = v(hash, 0, 0).hash;
             if f.hash != hash {
-                self.clock += 1;
                 f.hash = hash;
-                f.edits[me] = self.clock;
+                if self.role != Role::Viewer {
+                    self.number(&mut f);
+                }
+                self.typed += 1;
+                self.files.insert(path, (f, self.role != Role::Owner));
             }
         }
 
         /// One round over every file, as the app does it.
-        fn round(&mut self, me: usize, names: &mut u32) {
-            let paths: Vec<u32> = self
-                .files
-                .keys()
-                .chain(self.theirs.keys())
-                .copied()
-                .collect();
-            for p in paths {
-                let mine = self.files.get(&p).copied().unwrap_or_default();
-                let theirs = self.theirs.get(&p).copied().unwrap_or_default();
-                let now = match step(me == 0, &mine, &theirs, self.clock + 1) {
-                    Step::Nothing => mine,
-                    Step::Note(v) | Step::Take(v) => v,
-                    Step::KeepBoth(v) => {
-                        self.clock += 1;
-                        *names += 1;
-                        self.edit(me, 1000 + *names, mine.hash.unwrap()[0]);
-                        v
+        fn round(&mut self) {
+            let have = self.files.keys().chain(self.theirs.keys());
+            for p in have.copied().collect::<Vec<u32>>() {
+                let (mine, unsent) = self.files.get(&p).copied().unwrap_or_default();
+                let theirs = self.theirs.get(&p).copied();
+                if let Some(s) = step(self.role, &mine, unsent, theirs.as_ref()) {
+                    let mut version = s.version;
+                    if s.settles {
+                        self.number(&mut version);
                     }
-                };
-                self.clock = self.clock.max(now.edits[me]);
-                self.files.insert(p, now);
-                if now.hash.is_none() && theirs.hash.is_none() {
+                    if s.act == Act::KeepBoth {
+                        self.names += 1;
+                        let name = 1000 * (1 + self.names);
+                        self.edit(name, mine.hash.unwrap()[0]);
+                        self.typed -= 1;
+                    }
+                    self.files.insert(p, (version, s.unsent));
+                }
+                let none = |v: Option<Version>| v.is_none_or(|v| v.hash.is_none());
+                if none(self.files.get(&p).map(|f| f.0)) && none(theirs) {
                     self.files.remove(&p);
                 }
             }
         }
 
+        /// As `live_release` does it.
+        fn may_edit(&mut self, may: bool) {
+            if may && self.role == Role::Viewer {
+                self.role = Role::Editor;
+                self.files.retain(|_, (f, new)| f.hash.is_some() || !*new);
+                for (p, (mut f, new)) in self.files.clone() {
+                    if new {
+                        self.number(&mut f);
+                        self.files.insert(p, (f, true));
+                    }
+                }
+            } else if !may {
+                self.role = Role::Viewer;
+            }
+        }
+
+        fn list(&self) -> List {
+            self.files.iter().map(|(p, f)| (*p, f.0)).collect()
+        }
+
         fn shown(&self) -> Vec<(u32, u8)> {
             let there = self.files.iter();
-            there.filter_map(|(p, f)| Some((*p, f.hash?[0]))).collect()
+            there
+                .filter_map(|(p, f)| Some((*p, f.0.hash?[0])))
+                .collect()
         }
     }
 
-    /// Whatever the order of edits and lists, both end up with the same files.
-    #[test]
-    fn both_sides_always_end_up_the_same() {
-        let mut seed = 7u64;
-        let mut rnd = |n: u64| {
+    fn random(mut seed: u64) -> impl FnMut(u64) -> u64 {
+        move |n| {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
             (seed >> 33) % n
-        };
-        for run in 0..20_000 {
-            let mut sides = [Side::default(), Side::default()];
-            let mut lines: [VecDeque<List>; 2] = Default::default();
-            let mut names = 0;
+        }
+    }
+
+    /// The other side hears what's so now, a few times over.
+    fn settle(sides: &mut [Side; 2]) {
+        for _ in 0..6 {
+            for me in 0..2 {
+                if me == 1 && sides[1].role == Role::Viewer {
+                    sides[0].theirs.clear();
+                } else {
+                    sides[1 - me].theirs = sides[me].list();
+                }
+                sides[1 - me].round();
+            }
+        }
+    }
+
+    /// Whatever the order of edits, lists and permissions, both end up with the
+    /// same files.
+    #[test]
+    fn both_sides_always_end_up_the_same() {
+        let mut rnd = random(7);
+        for run in 0..30_000 {
+            // Without changes of permission in a third of them.
+            let switches = run % 3 > 0;
+            let mut sides = [Side::new(Role::Owner), Side::new(Role::Editor)];
+            let mut lines: [VecDeque<Said>; 2] = Default::default();
+            let mut may = true;
             for _ in 0..40 {
                 let me = rnd(2) as usize;
-                match rnd(5) {
+                match rnd(6) {
                     // Few contents, so old ones come back.
-                    0 | 1 => sides[me].edit(me, rnd(2) as u32, rnd(4) as u8),
-                    2 => lines[me].push_back(sides[me].files.clone()),
-                    3 => {
-                        if let Some(l) = lines[1 - me].pop_front() {
-                            sides[me].theirs = l;
-                        }
+                    0 | 1 => sides[me].edit(rnd(2) as u32, rnd(4) as u8),
+                    2 if sides[me].role != Role::Viewer => {
+                        lines[me].push_back(Said::List(sides[me].list()))
                     }
-                    _ => sides[me].round(me, &mut names),
+                    3 => match lines[1 - me].pop_front() {
+                        // The owner drops what a viewer says.
+                        Some(Said::List(_)) if me == 0 && !may => {}
+                        Some(Said::List(l)) => sides[me].theirs = l,
+                        Some(Said::MayEdit(b)) => sides[me].may_edit(b),
+                        None => {}
+                    },
+                    4 if switches && rnd(4) == 0 => {
+                        may = !may;
+                        sides[0].theirs.clear();
+                        lines[0].push_back(Said::MayEdit(may));
+                    }
+                    _ => sides[me].round(),
                 }
             }
-            // Everyone stops typing, and the lists catch up.
-            for _ in 0..6 {
-                for me in 0..2 {
-                    sides[1 - me].theirs = sides[me].files.clone();
-                    sides[1 - me].round(1 - me, &mut names);
-                }
-            }
+            // Everyone stops typing, she may edit, and the lists catch up.
+            sides[1].may_edit(may);
+            sides[1].may_edit(true);
+            settle(&mut sides);
             assert_eq!(sides[0].shown(), sides[1].shown(), "run {run}");
+            let unsent = sides[1].files.values().any(|f| f.1);
+            assert!(!unsent, "run {run}");
+        }
+    }
+
+    /// Someone who only looks has the owner's files, and what they did themselves:
+    /// a copy for each change at most.
+    #[test]
+    fn a_viewer_follows_and_loses_nothing() {
+        let mut rnd = random(9);
+        for run in 0..10_000 {
+            let mut sides = [Side::new(Role::Owner), Side::new(Role::Viewer)];
+            for _ in 0..40 {
+                match rnd(6) {
+                    0 | 1 => sides[0].edit(rnd(2) as u32, rnd(6) as u8),
+                    2 => sides[1].edit(rnd(3) as u32, 100 + rnd(9) as u8),
+                    3 | 4 => sides[1].theirs = sides[0].list(),
+                    _ => {
+                        sides[1].round();
+                        sides[0].round();
+                    }
+                }
+            }
+            settle(&mut sides);
+            assert!(sides[1].names <= sides[1].typed, "run {run}");
+            for (p, h) in sides[0].shown() {
+                let (f, own) = sides[1].files[&p];
+                assert!(own || f.hash.unwrap()[0] == h, "run {run}");
+            }
+            for (p, (f, own)) in &sides[1].files {
+                let listed = sides[0].files.contains_key(p);
+                assert!(
+                    *own || listed || f.hash.is_none(),
+                    "run {run}: {p} is left over"
+                );
+            }
+            assert!(sides[0].shown().iter().all(|(_, h)| *h < 100), "run {run}");
         }
     }
 
@@ -786,19 +1100,12 @@ mod tests {
     #[test]
     fn edits_made_apart_all_survive() {
         for (a, b) in [(1, 2), (1, 0), (0, 2)] {
-            let mut sides = [Side::default(), Side::default()];
-            let mut names = 0;
-            sides[0].edit(0, 5, 3);
-            for me in [1, 0, 1, 0] {
-                sides[me].theirs = sides[1 - me].files.clone();
-                sides[me].round(me, &mut names);
-            }
-            sides[0].edit(0, 5, a);
-            sides[1].edit(1, 5, b);
-            for me in [1, 0, 1, 0, 1, 0] {
-                sides[me].theirs = sides[1 - me].files.clone();
-                sides[me].round(me, &mut names);
-            }
+            let mut sides = [Side::new(Role::Owner), Side::new(Role::Editor)];
+            sides[0].edit(5, 3);
+            settle(&mut sides);
+            sides[0].edit(5, a);
+            sides[1].edit(5, b);
+            settle(&mut sides);
             let have: Vec<u8> = sides[0].shown().iter().map(|f| f.1).collect();
             let typed: Vec<u8> = [a, b].into_iter().filter(|h| *h > 0).collect();
             assert_eq!(have, typed);
@@ -822,6 +1129,8 @@ mod tests {
             can_edit,
             root: Some("/games/Lobby".into()),
             ts: n as i64,
+            held: false,
+            ended: false,
         }
     }
 
@@ -863,6 +1172,9 @@ mod tests {
             "a/b/c.txt",
             "Cargo.lock",
             "part.png",
+            "map~2.rbxl",
+            "a much longer name~1.txt",
+            "👩\u{200D}🚀.png",
         ] {
             assert!(valid_path("Lobby", ok), "{ok}");
         }
@@ -882,6 +1194,13 @@ mod tests {
             "con.txt",
             "",
             "1/2/3/4/5/6/7/8/too-deep.txt",
+            // What Windows also calls `.git`, and what older Mac disks do.
+            "GIT~1/hooks/pre-commit",
+            "gi7d29~1/config",
+            "src/ENV~1",
+            "SECRET~1.TXT",
+            "\u{200C}.git/config",
+            ".g\u{200D}it/config",
         ] {
             assert!(!valid_path("Lobby", bad), "{bad:?}");
         }
@@ -970,6 +1289,7 @@ mod tests {
         s.live_merge(&SOFIA, &[offer(1, false)], 5).unwrap();
         let state = LiveState {
             version: v(1, 1, 0),
+            unsent: false,
             item: None,
             size: 3,
             mtime: 4,
@@ -979,6 +1299,8 @@ mod tests {
         assert_eq!(s.live_files(&id).unwrap()["a.txt"], state);
         assert_eq!(s.live_lists(&SOFIA).unwrap(), []);
         s.live_merge(&SOFIA, &[offer(1, true)], 5).unwrap();
+        assert_eq!(s.live_lists(&SOFIA).unwrap(), [], "not before I say so");
+        s.live_release(&id).unwrap();
         let lists = s.live_lists(&SOFIA).unwrap();
         assert_eq!(lists, [(id, vec![file("a.txt", 1)])]);
         assert_eq!(
@@ -989,6 +1311,83 @@ mod tests {
         s.live_set_root(&id, None).unwrap();
         assert!(s.live_files(&id).unwrap().is_empty());
         assert_eq!(s.live_lists(&SOFIA).unwrap(), []);
+    }
+
+    #[test]
+    fn what_i_did_as_a_viewer_goes_only_when_i_say_so() {
+        let s = store();
+        let id = [1; 16];
+        s.live_merge(&SOFIA, &[offer(1, false)], 5).unwrap();
+        s.live_set_root(&id, Some("/here")).unwrap();
+        let put = |path: &str, version, unsent| {
+            let state = LiveState {
+                version,
+                unsent,
+                ..Default::default()
+            };
+            s.live_put(&id, path, Some(&state)).unwrap();
+        };
+        put("theirs.txt", v(1, 4, 0), false);
+        put("changed.txt", v(2, 5, 0), true);
+        put("deleted.txt", v(0, 6, 0), true);
+        s.live_merge(&SOFIA, &[offer(1, true)], 6).unwrap();
+        let row = || s.live_row(&id).unwrap().unwrap();
+        assert_eq!((row().held, row().role()), (true, Role::Viewer));
+        // The same offer again changes nothing about that.
+        s.live_merge(&SOFIA, &[offer(1, true)], 7).unwrap();
+        assert!(row().held);
+        s.live_release(&id).unwrap();
+        assert_eq!((row().held, row().role()), (false, Role::Editor));
+        let files = s.live_files(&id).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files["theirs.txt"].version, v(1, 4, 0));
+        assert_eq!(files["changed.txt"].version, v(2, 5, 1));
+        // Taken back and given again.
+        s.live_merge(&SOFIA, &[offer(1, false)], 8).unwrap();
+        s.live_merge(&SOFIA, &[offer(1, true)], 9).unwrap();
+        assert!(row().held);
+    }
+
+    #[test]
+    fn a_folder_i_keep_stays_when_they_stop_sharing_it() {
+        let s = store();
+        let id = [1; 16];
+        s.live_merge(&SOFIA, &[offer(1, true), offer(2, true)], 5)
+            .unwrap();
+        s.live_set_root(&id, Some("/here")).unwrap();
+        assert_eq!(s.live_merge(&SOFIA, &[], 6).unwrap(), (0, true));
+        assert_eq!(s.live_merge(&SOFIA, &[], 7).unwrap(), (0, false));
+        let rows = s.live_rows().unwrap();
+        assert_eq!(rows.len(), 1, "the one I don't keep just goes");
+        assert!(rows[0].ended && !rows[0].sends() && !rows[0].follows());
+        // Shared again after all: what I did in between waits for my word.
+        assert_eq!(
+            s.live_merge(&SOFIA, &[offer(1, true)], 8).unwrap(),
+            (0, true)
+        );
+        let r = s.live_row(&id).unwrap().unwrap();
+        assert!(!r.ended && r.held && r.follows());
+    }
+
+    #[test]
+    fn keeping_a_folder_brings_back_what_i_took_out() {
+        let s = store();
+        s.live_merge(&SOFIA, &[offer(1, false)], 1).unwrap();
+        let items = [
+            item(1, 1, "Lobby", "a.txt"),
+            item(2, 1, "Lobby", "b.txt"),
+            item(3, 9, "Other", "c.txt"),
+        ];
+        s.vault_merge(&SOFIA, &items, 1).unwrap();
+        for i in &items {
+            s.vault_set_state(&i.id, VaultState::Done).unwrap();
+            s.vault_remove(&i.id).unwrap();
+        }
+        assert!(s.vault_rows(None).unwrap().is_empty());
+        s.live_set_root(&[1; 16], Some("/here")).unwrap();
+        let rows = s.vault_rows(None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.state == VaultState::Waiting));
     }
 
     #[test]

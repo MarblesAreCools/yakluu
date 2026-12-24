@@ -58,6 +58,25 @@ jobs:
           path: apps/yakluu/test-results/*.png
           if-no-files-found: ignore
 
+  # Live folders write to people's real folders, and Mac and Windows disks have
+  # rules of their own: capitals don't count, second names, a bin.
+  disks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Something for Tauri to compile in
+        shell: bash
+        run: mkdir -p apps/yakluu/dist && echo ok > apps/yakluu/dist/index.html
+      - run: cargo test -p yakluu --lib live:: -- --nocapture
+      - run: cargo test -p yakluu --test two_apps_live
+        if: always()
+
   # Publishes the phone web app to GitHub Pages in YaKluu's own organization,
   # so its address hosts nothing else. Off until that organization exists:
   # then set the repository variable PAGES_REPO (e.g. "yakluu-org/yakluu-org.github.io")
@@ -87,7 +106,7 @@ jobs:
           git push
 
   bundle:
-    needs: test
+    needs: [test, disks]
     strategy:
       fail-fast: false
       matrix:

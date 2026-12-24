@@ -717,6 +717,8 @@ impl Messenger {
     pub fn vault_changed(&self, contact: &Key) {
         if let Some(f) = self.shared.files.get() {
             f.sweep_vault();
+            // There may be room for more now, or something came back.
+            f.wake(contact);
         }
         self.notify_outbox(contact);
     }

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use yakluu_core::live::{
-    ignored, overlaps, step, valid_live_name, valid_path, LiveFile, LiveId, LiveRow, LiveState,
-    Step, Version, LIVE_VERSIONS,
+    ignored, overlaps, step, valid_live_name, valid_path, Act, LiveFile, LiveId, LiveRow,
+    LiveState, Step, Version, LIVE_VERSIONS,
 };
 use yakluu_core::media::{MediaError, CHUNK};
 use yakluu_core::now_ms;
@@ -46,6 +46,8 @@ pub struct LiveView {
     /// Where it is on this computer.
     pub root: Option<String>,
     pub ts: i64,
+    /// They stopped sharing it; the folder here is what's left.
+    pub ended: bool,
     /// Theirs, and new since the vault was last looked at.
     pub fresh: bool,
     #[serde(flatten)]
@@ -60,6 +62,11 @@ pub struct Status {
     pub left_out: Vec<String>,
     /// Files of theirs that aren't in the folder here yet.
     pub waiting: usize,
+    /// Vault items for it that won't come until they're asked for: too much, or
+    /// the download failed.
+    pub stuck: Vec<String>,
+    /// I may edit now, and changed something before that: mine to send or not.
+    pub held: bool,
 }
 
 /// What's remembered between looks. Not saved: the first look after a start
@@ -117,6 +124,8 @@ impl Found {
 struct Scan {
     files: BTreeMap<String, Found>,
     left_out: Vec<String>,
+    /// Files the system took off this disk to make room, but still has.
+    away: Vec<String>,
     /// What an interrupted write left behind.
     parts: Vec<PathBuf>,
     entries: usize,
@@ -144,14 +153,18 @@ fn scan_dir(dir: &Path, name: &str, inside: &str, out: &mut Scan) -> Result<(), 
         if inside.is_empty() && raw.starts_with(PART) {
             out.parts.push(e.path());
         }
+        let at = |name: &str| match inside {
+            "" => name.to_string(),
+            _ => format!("{inside}/{name}"),
+        };
+        if let Some(name) = in_icloud(&raw) {
+            out.away.push(at(name));
+        }
         if ignored(&raw) {
             continue;
         }
         out.entries += 1;
-        let path = match inside {
-            "" => raw,
-            _ => format!("{inside}/{raw}"),
-        };
+        let path = at(&raw);
         // Gone again already: the next look decides.
         let m = match e.metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -174,6 +187,12 @@ fn scan_dir(dir: &Path, name: &str, inside: &str, out: &mut Scan) -> Result<(), 
     Ok(())
 }
 
+/// `map.rbxl` for `.map.rbxl.icloud`, which is all a Mac short of space leaves of it.
+fn in_icloud(name: &str) -> Option<&str> {
+    let name = name.strip_prefix('.')?.strip_suffix(".icloud")?;
+    (!name.is_empty()).then_some(name)
+}
+
 fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
     let mut h = blake3::Hasher::new();
     std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
@@ -186,6 +205,30 @@ fn on_disk(root: &Path, path: &str) -> PathBuf {
     p
 }
 
+/// What the folder `name` in `dir` is really called. Macs and Windows also open
+/// it with other capitals, and Windows with a short name.
+#[cfg(unix)]
+fn real_name(dir: &Path, name: &str) -> std::io::Result<String> {
+    use std::os::unix::fs::{DirEntryExt, MetadataExt};
+    let id = std::fs::symlink_metadata(dir.join(name))?.ino();
+    let mut real = name.to_string();
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_name() == name {
+            return Ok(name.into());
+        }
+        if e.ino() == id {
+            real = e.file_name().to_string_lossy().into_owned();
+        }
+    }
+    Ok(real)
+}
+
+#[cfg(not(unix))]
+fn real_name(dir: &Path, name: &str) -> std::io::Result<String> {
+    Ok(file_name(&std::fs::canonicalize(dir.join(name))?))
+}
+
 /// Makes the folders a file goes in. A link among them could lead anywhere.
 fn make_parents(root: &Path, path: &str) -> Result<(), String> {
     let mut dir = root.to_path_buf();
@@ -195,12 +238,17 @@ fn make_parents(root: &Path, path: &str) -> Result<(), String> {
     for f in folders.split('/') {
         dir.push(f);
         match std::fs::symlink_metadata(&dir) {
-            Ok(m) if m.is_dir() => {}
-            Ok(_) => return Err(format!("“{f}” is in the way of a folder with that name.")),
+            Ok(m) if m.is_dir() => {
+            }
+            Ok(_) => return Err(in_the_way(f)),
             Err(_) => std::fs::create_dir(&dir).map_err(|_| cant_write(path))?,
         }
     }
     Ok(())
+}
+
+fn in_the_way(name: &str) -> String {
+    format!("“{name}” is in the way of a folder with that name.")
 }
 
 fn cant_write(path: &str) -> String {
@@ -246,6 +294,8 @@ struct Folder<'a> {
     /// Being written, so not to be touched yet.
     busy: HashSet<String>,
     later: HashMap<String, Instant>,
+    /// Vault items of theirs that don't come by themselves.
+    left: Option<HashSet<VaultId>>,
     /// How many more items the contact's vault takes.
     room: usize,
     status: Status,
@@ -274,12 +324,18 @@ impl Folder<'_> {
         self.status.problem.get_or_insert(e);
     }
 
-    /// Mine with one more edit of mine.
-    fn edited(&self, path: &str, hash: Option<[u8; 32]>) -> Result<Version, String> {
-        let mut v = self.files.get(path).cloned().unwrap_or_default().version;
-        v.hash = hash;
-        v.edits[usize::from(!self.row.mine)] = self.next()?;
-        Ok(v)
+    /// Mine with one more edit of mine, counted if they'll hear of it.
+    fn edited(&self, path: &str, hash: Option<[u8; 32]>) -> Result<LiveState, String> {
+        let mut version = self.files.get(path).cloned().unwrap_or_default().version;
+        version.hash = hash;
+        if self.row.sends() {
+            version.edits[usize::from(!self.row.mine)] = self.next()?;
+        }
+        Ok(LiveState {
+            version,
+            unsent: !self.row.mine,
+            ..Default::default()
+        })
     }
 
     fn their_row(&self, item: Option<VaultId>) -> Option<VaultRow> {
@@ -317,31 +373,47 @@ impl Folder<'_> {
                 self.busy.insert(path.clone());
             }
         }
-        // Left out isn't gone: it may only have grown too big.
-        let left: HashSet<&String> = scan.left_out.iter().collect();
+        // Left out isn't gone: it may only have grown too big, or be in a folder
+        // that's now a link.
+        let left: HashSet<&str> = scan
+            .left_out
+            .iter()
+            .chain(&scan.away)
+            .map(|p| &p[..])
+            .collect();
+        let is_left = |p: &str| {
+            let ends = p.match_indices('/').map(|(i, _)| &p[..i]);
+            ends.chain([p]).any(|p| left.contains(p))
+        };
         let there = |s: &LiveState| s.version.hash.is_some();
         let files = self
             .files
             .iter()
-            .filter(|(p, s)| there(s) && !scan.files.contains_key(*p) && !left.contains(p));
+            .filter(|(p, s)| there(s) && !scan.files.contains_key(*p) && !is_left(p));
         let missing: HashSet<String> = files.map(|(p, _)| p.clone()).collect();
         // Some apps save by deleting first, so once isn't enough.
         let before = std::mem::replace(&mut look.missing, missing.clone());
         for path in missing {
             if before.contains(&path) {
-                let version = self.edited(&path, None)?;
-                self.put(
-                    &path,
-                    Some(LiveState {
-                        version,
-                        ..Default::default()
-                    }),
-                )?;
+                let gone = self.edited(&path, None)?;
+                self.put(&path, Some(gone))?;
             } else {
                 self.busy.insert(path);
             }
         }
+        // Until the ones that just changed have been taken in, there's no
+        // telling whether anything here is mine alone.
+        let sorted = self.busy.is_empty();
         self.busy.extend(scan.left_out.iter().cloned());
+        self.busy.extend(scan.away.iter().cloned());
+        if self.row.held && !self.row.ended {
+            if sorted && !self.files.values().any(|s| s.unsent) {
+                self.r.store.live_release(&self.row.id).map_err(err)?;
+                self.changed = true;
+            } else {
+                self.status.held = true;
+            }
+        }
         Ok(())
     }
 
@@ -359,7 +431,8 @@ impl Folder<'_> {
                 return Ok(false);
             };
             if old.version.hash != Some(hash) {
-                state.version = self.edited(path, Some(hash))?;
+                state.version.hash = Some(hash);
+                state.unsent = true;
             }
             let still = Found::at(&disk) == Some(*f);
             if still {
@@ -389,11 +462,10 @@ impl Folder<'_> {
         };
         let same = old.version.hash == Some(hash);
         let theirs = self.theirs.get(path).is_some_and(|t| t.hash == Some(hash));
-        let version = match same {
-            true => old.version,
-            false => self.edited(path, Some(hash))?,
-        };
-        state.version = version;
+        if !same {
+            let new = self.edited(path, Some(hash))?;
+            (state.version, state.unsent) = (new.version, new.unsent);
+        }
         let bare = LiveState {
             item: None,
             ..state.clone()
@@ -462,34 +534,59 @@ impl Folder<'_> {
         let (first, then): (Vec<_>, Vec<_>) = paths.into_iter().partition(gone);
         for path in first.iter().chain(&then) {
             let mine = self.files.get(path).cloned().unwrap_or_default();
-            let mut theirs = self.theirs.get(path).map(LiveFile::version);
-            if theirs.is_none() && !self.row.mine && mine.version.edits[1] == 0 {
-                // It came from them, untouched, and they no longer list it.
-                let edits = [mine.version.edits[0] + 1, 0];
-                theirs = mine.version.hash.map(|_| Version { hash: None, edits });
-            }
-            let theirs = theirs.unwrap_or_default();
-            if mine.version.covers(&theirs) {
+            let theirs = self.theirs.get(path).map(LiveFile::version);
+            let role = self.row.role();
+            let Some(step) = step(role, &mine.version, mine.unsent, theirs.as_ref()) else {
                 continue;
-            }
+            };
             if self.busy.contains(path) {
-                self.status.waiting += usize::from(theirs.hash.is_some());
+                let bytes = step.act != Act::Note && step.version.hash.is_some();
+                self.status.waiting += usize::from(bytes);
                 continue;
             }
-            // The owner never settles anything, so has no use for a number.
-            let next = if self.row.mine { 0 } else { self.next()? };
-            let done = match step(self.row.mine, &mine.version, &theirs, next) {
-                Step::Nothing => Ok(()),
-                Step::Note(version) => self.put(path, Some(LiveState { version, ..mine })),
-                Step::Take(v) if v.hash.is_none() => self.throw_away(path, &mine, v),
-                Step::Take(v) => self.write(path, &mine, v, false),
-                Step::KeepBoth(v) => self.write(path, &mine, v, true),
+            let done = match step.act {
+                Act::Note => self.number(&step).and_then(|version| {
+                    let unsent = step.unsent;
+                    self.put(
+                        path,
+                        Some(LiveState {
+                            version,
+                            unsent,
+                            ..mine
+                        }),
+                    )
+                }),
+                Act::Take if step.version.hash.is_none() => {
+                    self.throw_away(path, &mine, step.version)
+                }
+                Act::Take | Act::KeepBoth => self.write(path, &mine, &step),
             };
             if let Err(e) = done {
                 self.problem(e);
             }
         }
         Ok(())
+    }
+
+    /// What `step` leaves, with its number if it needs one. Asked for as late as
+    /// possible: every number is a write to the database.
+    fn number(&self, step: &Step) -> Result<Version, String> {
+        let mut version = step.version;
+        if step.settles {
+            version.edits[1] = self.next()?;
+        }
+        Ok(version)
+    }
+
+    /// Whether an item of theirs only comes if it's asked for.
+    fn is_stuck(&mut self, id: &VaultId) -> bool {
+        let (r, contact, dir) = (self.r, &self.row.contact, self.data_dir);
+        let left = self.left.get_or_insert_with(|| {
+            r.store
+                .vault_left(contact, free_space(dir))
+                .unwrap_or_default()
+        });
+        left.contains(id)
     }
 
     /// The file on the disk is still the one I know about.
@@ -525,15 +622,8 @@ impl Folder<'_> {
         self.put(path, Some(state))
     }
 
-    /// Puts their version in its place, once it's all here. With `keep`, mine
-    /// stays beside it under another name.
-    fn write(
-        &mut self,
-        path: &str,
-        mine: &LiveState,
-        version: Version,
-        keep: bool,
-    ) -> Result<(), String> {
+    /// Puts their version in its place, once it's all here.
+    fn write(&mut self, path: &str, mine: &LiveState, step: &Step) -> Result<(), String> {
         self.later.retain(|_, t| t.elapsed() < AGAIN);
         if self.later.contains_key(path) {
             self.status.waiting += 1;
@@ -541,11 +631,14 @@ impl Folder<'_> {
         }
         let item = self.theirs.get(path).and_then(|t| t.item);
         let ready = self.their_row(item).filter(|r| {
-            let same = Some(r.item.hash) == version.hash;
+            let same = Some(r.item.hash) == step.version.hash;
             same && r.state == VaultState::Done && self.r.vault.len(&r.item.id) == Some(r.item.size)
         });
         let Some(from) = ready.map(|r| r.item) else {
-            self.status.waiting += 1;
+            match item.filter(|i| self.is_stuck(i)) {
+                Some(i) => self.status.stuck.push(hex::encode(i)),
+                None => self.status.waiting += 1,
+            }
             return Ok(());
         };
         // On most Macs and Windows PCs these would be one file.
@@ -566,6 +659,8 @@ impl Folder<'_> {
             self.status.waiting += 1;
             return Ok(());
         }
+        let version = self.number(step)?;
+        let keep = step.act == Act::KeepBoth;
         let part = self
             .root
             .join(format!("{PART}{}.part", hex::encode(from.id)));
@@ -585,6 +680,7 @@ impl Folder<'_> {
         };
         let state = LiveState {
             version,
+            unsent: step.unsent,
             item: None,
             size: f.size,
             mtime: f.mtime,
@@ -662,10 +758,15 @@ pub fn look(core: &AppCore, bin: &Bin) -> Result<(), String> {
     let r = core.running()?;
     let mut turn = r.live.turn.lock().expect("live lock");
     let rows = r.store.live_rows().map_err(err)?;
-    turn.retain(|id, _| rows.iter().any(|l| l.id == *id && l.root.is_some()));
+    turn.retain(|id, _| {
+        rows.iter()
+            .any(|l| l.id == *id && l.root.is_some() && !l.ended)
+    });
     let me = r.store.my_profile().map_err(err)?.name;
     for row in &rows {
-        let Some(root) = &row.root else { continue };
+        let Some(root) = row.root.as_ref().filter(|_| !row.ended) else {
+            continue;
+        };
         let last = turn.entry(row.id).or_default();
         let used = r.store.vault_mine(&row.contact).map_err(err)?.len();
         let mut f = Folder {
@@ -683,6 +784,7 @@ pub fn look(core: &AppCore, bin: &Bin) -> Result<(), String> {
                 false => BTreeMap::new(),
             },
             busy: HashSet::new(),
+            left: None,
             status: Status::default(),
             changed: false,
         };
@@ -751,9 +853,10 @@ pub fn live_list_impl(core: &AppCore) -> Result<Vec<LiveView>, String> {
         mine: l.mine,
         fresh: !l.mine && l.ts > seen,
         status: match l.root {
-            Some(_) => status.get(&l.id).cloned().unwrap_or_default(),
-            None => Status::default(),
+            Some(_) if !l.ended => status.get(&l.id).cloned().unwrap_or_default(),
+            _ => Status::default(),
         },
+        ended: l.ended,
         name: l.name,
         can_edit: l.can_edit,
         root: l.root,
@@ -813,6 +916,8 @@ pub fn live_share_impl(
             can_edit: *can_edit,
             root: Some(root.to_string_lossy().into_owned()),
             ts: now_ms(),
+            held: false,
+            ended: false,
         });
     }
     scan(&root, &name)?;
@@ -868,12 +973,26 @@ pub fn live_keep_impl(core: &AppCore, id: &str, parent: &str) -> Result<(), Stri
     Ok(())
 }
 
-/// Mine: no longer shared. Theirs: no longer kept here. What's on the disk stays.
+/// What I changed while I could only look goes to them after all.
+pub fn live_release_impl(core: &AppCore, id: &str) -> Result<(), String> {
+    let r = core.running()?;
+    let _turn = r.live.turn.lock().expect("live lock");
+    let row = row_of(r, id)?;
+    if row.held {
+        r.store.live_release(&row.id).map_err(err)?;
+        r.messenger.vault_changed(&row.contact);
+        core.publish(UiEventView::Vault);
+    }
+    Ok(())
+}
+
+/// Mine: no longer shared. Theirs: no longer kept here, or if they stopped
+/// sharing it, forgotten. What's on the disk stays.
 pub fn live_stop_impl(core: &AppCore, id: &str) -> Result<(), String> {
     let r = core.running()?;
     let _turn = r.live.turn.lock().expect("live lock");
     let row = row_of(r, id)?;
-    match row.mine {
+    match row.mine || row.ended {
         true => r.store.live_remove(&row.id),
         false => r.store.live_set_root(&row.id, None),
     }
@@ -917,6 +1036,11 @@ pub async fn live_stop(app: AppHandle, id: String) -> Result<(), String> {
     blocking(app, move |core| live_stop_impl(core, &id)).await
 }
 
+#[tauri::command]
+pub async fn live_release(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |core| live_release_impl(core, &id)).await
+}
+
 /// Shows the folder in the Finder or Explorer.
 #[tauri::command]
 pub async fn live_open(app: AppHandle, id: String) -> Result<(), String> {
@@ -927,4 +1051,56 @@ pub async fn live_open(app: AppHandle, id: String) -> Result<(), String> {
         tauri_plugin_opener::reveal_item_in_dir(root).map_err(err)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_known_by_its_real_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Maps")).unwrap();
+        assert_eq!(real_name(dir.path(), "Maps").unwrap(), "Maps");
+        std::fs::write(dir.path().join("Maps/kept.txt"), "x").unwrap();
+        make_parents(dir.path(), "Maps/deep/one.txt").unwrap();
+        assert!(dir.path().join("Maps/deep").is_dir());
+        if dir.path().join("maps").exists() {
+            // A disk that ignores capitals, as Macs and Windows PCs have.
+            assert_eq!(real_name(dir.path(), "maps").unwrap(), "Maps");
+            make_parents(dir.path(), "maps/one.txt").unwrap();
+            assert_eq!(real_name(dir.path(), "maps").unwrap(), "maps");
+            assert!(dir.path().join("maps/kept.txt").exists());
+        } else {
+            assert!(cfg!(target_os = "linux"));
+        }
+    }
+
+    /// On Windows `GIT~1` is `.git`, where a file could run by itself.
+    #[cfg(windows)]
+    #[test]
+    fn nothing_gets_into_a_hidden_folder_by_its_short_name() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".git/hooks")).unwrap();
+        // Drives can have short names turned off; then there's nothing to open.
+        if dir.path().join("GIT~1").exists() {
+            assert_eq!(real_name(dir.path(), "GIT~1").unwrap(), ".git");
+            assert!(make_parents(dir.path(), "GIT~1/hooks/pre-commit").is_err());
+        } else {
+            println!("no short names on this drive");
+        }
+        assert!(!valid_path("Lobby", "GIT~1/hooks/pre-commit"));
+    }
+
+    /// Nothing else tries the system's own bin.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_system_bin_takes_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("yakluu-test.txt");
+        std::fs::write(&file, "x").unwrap();
+        system_bin(&file).unwrap();
+        assert!(!file.exists());
+        assert!(system_bin(&file).is_err());
+    }
 }

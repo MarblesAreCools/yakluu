@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use yakluu_app::commands::add_contact_impl;
 use yakluu_app::core::AppCore;
 use yakluu_app::live::{
-    live_edit_impl, live_keep_impl, live_list_impl, live_share_impl, live_stop_impl, look, LiveView,
+    live_edit_impl, live_keep_impl, live_list_impl, live_release_impl, live_share_impl,
+    live_stop_impl, look, LiveView,
 };
 use yakluu_app::vault::{vault_lines_impl, vault_list_impl, vault_remove_impl};
 use yakluu_core::vault::VaultState;
@@ -211,15 +212,70 @@ async fn someone_who_can_only_view_keeps_their_edits_to_themselves() {
     ];
     until(&a, &b, "both versions", || b.files() == have(&want)).await;
     assert_eq!(a.files(), have(&[("map.txt", "two")]));
-    // Allowed to edit after all: what she made meanwhile comes over.
+    // Every save after that is just the newest version: no copy for each.
+    for text in ["three", "four", "five"] {
+        a.put("map.txt", text);
+        let now = [want[0], ("map.txt", text), want[2]];
+        until(&a, &b, text, || b.files() == have(&now)).await;
+    }
+    // What he deletes goes here too, except what's hers.
+    a.remove("map.txt");
+    until(&a, &b, "his delete", || {
+        b.files() == have(&[want[0], want[2]])
+    })
+    .await;
+}
+
+/// He lets her edit: what she did in her copy before that was for herself.
+#[tokio::test(flavor = "multi_thread")]
+async fn being_allowed_to_edit_sends_nothing_from_before() {
+    let (a, b) = pair(false, true).await;
+    b.put("diary.txt", "private");
+    b.remove("map.txt");
+    a_while(&a, &b).await;
     live_edit_impl(&a.core, &a.folder().id, true).unwrap();
-    until(&a, &b, "her files", || a.files() == have(&want)).await;
-    // And no more.
+    until(&a, &b, "she's asked", || b.folder().status.held).await;
+    a_while(&a, &b).await;
+    assert_eq!(a.files(), have(&[("map.txt", "one")]));
+    assert!(a.binned().is_empty());
+    // She agrees: her file goes, and his is back rather than deleted.
+    live_release_impl(&b.core, &b.folder().id).unwrap();
+    let both = have(&[("diary.txt", "private"), ("map.txt", "one")]);
+    until(&a, &b, "both files on both", || {
+        a.files() == both && b.files() == both
+    })
+    .await;
+    assert!(!b.folder().status.held);
+    assert!(a.binned().is_empty());
+    b.put("diary.txt", "more");
+    until(&a, &b, "an edit like any other", || {
+        a.files()["diary.txt"] == "more"
+    })
+    .await;
+    // Back to only looking: hers stay hers, and what he has of hers follows him.
     live_edit_impl(&a.core, &a.folder().id, false).unwrap();
     until(&a, &b, "she knows", || !b.folder().can_edit).await;
-    b.put("notes.txt", "changed");
+    b.put("map.txt", "changed");
     a_while(&a, &b).await;
-    assert_eq!(a.files(), have(&want));
+    assert_eq!(a.files()["map.txt"], "one");
+    a.remove("diary.txt");
+    until(&a, &b, "his delete of her file", || {
+        !b.root.join("diary.txt").exists()
+    })
+    .await;
+    assert_eq!(b.files(), have(&[("map.txt", "changed")]));
+}
+
+/// With nothing of her own in it, there's nothing to ask.
+#[tokio::test(flavor = "multi_thread")]
+async fn being_allowed_to_edit_just_works() {
+    let (a, b) = pair(false, true).await;
+    live_edit_impl(&a.core, &a.folder().id, true).unwrap();
+    until(&a, &b, "she knows", || b.folder().can_edit).await;
+    a_while(&a, &b).await;
+    assert!(!b.folder().status.held);
+    b.put("new.txt", "hers");
+    until(&a, &b, "her file", || a.root.join("new.txt").exists()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -314,6 +370,71 @@ async fn stopping_leaves_the_files_where_they_are() {
     assert!(vault_list_impl(&a.core).unwrap().is_empty());
 }
 
+/// A folder she keeps doesn't quietly stop changing.
+#[tokio::test(flavor = "multi_thread")]
+async fn she_is_told_when_he_stops_sharing() {
+    let (a, b) = pair(true, true).await;
+    live_stop_impl(&a.core, &a.folder().id).unwrap();
+    until(&a, &b, "she's told", || b.folder().ended).await;
+    b.put("map.txt", "two");
+    a_while(&a, &b).await;
+    assert_eq!(a.files(), have(&[("map.txt", "one")]));
+    assert_eq!(b.files(), have(&[("map.txt", "two")]));
+    assert_eq!(vault_lines_impl(&b.core, &b.to).unwrap().len(), 1);
+    live_stop_impl(&b.core, &b.folder().id).unwrap();
+    assert!(live_list_impl(&b.core).unwrap().is_empty());
+    assert_eq!(b.files(), have(&[("map.txt", "two")]));
+}
+
+/// She took a file out of her vault, and then wants the whole folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn keeping_a_folder_gets_all_of_it() {
+    let (a, b) = pair(false, false).await;
+    let done = || {
+        let l = vault_list_impl(&b.core).unwrap();
+        l.iter().any(|i| i.state == VaultState::Done)
+    };
+    until(&a, &b, "it's here", done).await;
+    let id = vault_list_impl(&b.core).unwrap()[0].id.clone();
+    vault_remove_impl(&b.core, &[id]).unwrap();
+    live_keep_impl(&b.core, &b.folder().id, &b.dir.path().to_string_lossy()).unwrap();
+    let at = b.dir.path().join("Lobby/map.txt");
+    until(&a, &b, "the file", || at.exists()).await;
+    a_while(&a, &b).await;
+    assert_eq!(b.folder().status, Default::default());
+}
+
+/// One that won't come by itself isn't "on its way", and waiting costs nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_wont_come_can_be_asked_for() {
+    let (a, b) = pair(true, false).await;
+    until(&a, &b, "it's listed", || {
+        !vault_list_impl(&b.core).unwrap().is_empty()
+    })
+    .await;
+    let r = b.core.running().unwrap();
+    let id = r.store.vault_rows(None).unwrap()[0].item.id;
+    live_keep_impl(&b.core, &b.folder().id, &b.dir.path().to_string_lossy()).unwrap();
+    r.store.vault_set_state(&id, VaultState::Failed).unwrap();
+    // She has one of that name herself, so this will be hers to settle.
+    std::fs::write(b.dir.path().join("Lobby/map.txt"), "hers").unwrap();
+    b.look();
+    b.look();
+    let live = r.store.live_rows().unwrap()[0].id;
+    let before = r.store.live_next(&live).unwrap();
+    a_while(&a, &b).await;
+    let status = b.folder().status;
+    assert_eq!((status.waiting, status.stuck.len()), (0, 1));
+    assert_eq!(status.stuck, [hex::encode(id)]);
+    assert_eq!(r.store.live_next(&live).unwrap(), before + 1);
+    r.messenger.vault_download(&id);
+    let copy = b.dir.path().join("Lobby/map (Sofía's copy).txt");
+    until(&a, &b, "both", || {
+        copy.exists() && b.folder().status.stuck.is_empty()
+    })
+    .await;
+}
+
 /// She made a file, he has it, and she stops keeping the folder: he's the one
 /// who offers it from then on.
 #[tokio::test(flavor = "multi_thread")]
@@ -378,6 +499,62 @@ async fn nothing_is_written_through_a_link() {
     std::os::unix::fs::symlink(elsewhere.join("private.txt"), b.root.join("l.txt")).unwrap();
     a_while(&a, &b).await;
     assert_eq!(a.files().len(), 2);
+}
+
+/// Files that are only somewhere else aren't deleted.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn moved_away_isnt_deleted() {
+    let (a, b) = pair(true, true).await;
+    a.put("src/main.luau", "print()");
+    until(&a, &b, "both files", || b.files().len() == 2).await;
+    // Behind a link now.
+    let away = a.dir.path().join("away");
+    std::fs::rename(a.root.join("src"), &away).unwrap();
+    std::os::unix::fs::symlink(&away, a.root.join("src")).unwrap();
+    // And what a Mac short of space leaves of a file that's in iCloud.
+    a.remove("map.txt");
+    a.put(".map.txt.icloud", "bplist00");
+    a_while(&a, &b).await;
+    assert_eq!(a.folder().status.left_out, ["src"]);
+    assert_eq!(b.files().len(), 2);
+    assert!(b.binned().is_empty());
+    // Back again.
+    a.remove(".map.txt.icloud");
+    a.put("map.txt", "two");
+    until(&a, &b, "a new version", || b.files()["map.txt"] == "two").await;
+}
+
+/// On disks that ignore capitals the old folder is the new one, and it stays
+/// when something hidden is in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_renamed_to_other_capitals_settles() {
+    let (a, b) = pair(true, true).await;
+    a.put("Maps/one.txt", "1");
+    a.put("Maps/two.txt", "2");
+    until(&a, &b, "the folder", || b.files().len() == 3).await;
+    b.put("Maps/.DS_Store", "x");
+    a.put("Maps/.DS_Store", "x");
+    std::fs::rename(a.root.join("Maps"), a.root.join("maps")).unwrap();
+    let shown = |one: &One| {
+        let mut f = one.files();
+        f.retain(|p, _| !p.ends_with(".DS_Store"));
+        let own = |p: String| p.replace('\\', "/");
+        f.into_keys().map(own).collect::<Vec<_>>()
+    };
+    let want = ["map.txt", "maps/one.txt", "maps/two.txt"];
+    until(&a, &b, "the new name", || {
+        shown(&a) == want && shown(&b) == want
+    })
+    .await;
+    let bins = (a.binned().len(), b.binned().len());
+    a_while(&a, &b).await;
+    a_while(&a, &b).await;
+    assert_eq!(
+        (shown(&a), shown(&b)),
+        (want.map(String::from).into(), want.map(String::from).into())
+    );
+    assert_eq!((a.binned().len(), b.binned().len()), bins);
 }
 
 #[tokio::test(flavor = "multi_thread")]
