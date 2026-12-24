@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-group-hide"
+description = "Enables the group_hide command without any pre-configured scope."
+commands.allow = ["group_hide"]
+
+[[permission]]
+identifier = "deny-group-hide"
+description = "Denies the group_hide command without any pre-configured scope."
+commands.deny = ["group_hide"]
