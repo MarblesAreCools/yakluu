@@ -79,6 +79,22 @@ const COMMANDS: &[&str] = &[
     "video_send",
     "video_listen",
     "call_lines",
+    "group_create",
+    "group_rename",
+    "group_add",
+    "group_remove",
+    "group_leave",
+    "group_hide",
+    "files",
+    "disk_status",
+    "disk_retry",
+    "live_list",
+    "live_share",
+    "live_edit",
+    "live_keep",
+    "live_stop",
+    "live_release",
+    "live_open",
 ];
 
 fn main() {

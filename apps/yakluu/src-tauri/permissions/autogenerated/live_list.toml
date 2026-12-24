@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-live-list"
+description = "Enables the live_list command without any pre-configured scope."
+commands.allow = ["live_list"]
+
+[[permission]]
+identifier = "deny-live-list"
+description = "Denies the live_list command without any pre-configured scope."
+commands.deny = ["live_list"]

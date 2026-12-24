@@ -90,6 +90,22 @@
     "allow-screen-capture-allowed",
     "allow-video-send",
     "allow-video-listen",
-    "allow-call-lines"
+    "allow-call-lines",
+    "allow-group-create",
+    "allow-group-rename",
+    "allow-group-add",
+    "allow-group-remove",
+    "allow-group-leave",
+    "allow-group-hide",
+    "allow-files",
+    "allow-disk-status",
+    "allow-disk-retry",
+    "allow-live-list",
+    "allow-live-share",
+    "allow-live-edit",
+    "allow-live-keep",
+    "allow-live-stop",
+    "allow-live-release",
+    "allow-live-open"
   ]
 }

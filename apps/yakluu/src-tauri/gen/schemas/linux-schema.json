@@ -453,6 +453,18 @@
           "markdownDescription": "Enables the discard_staged command without any pre-configured scope."
         },
         {
+          "description": "Enables the disk_retry command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-disk-retry",
+          "markdownDescription": "Enables the disk_retry command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the disk_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-disk-status",
+          "markdownDescription": "Enables the disk_status command without any pre-configured scope."
+        },
+        {
           "description": "Enables the dismiss_first_run command without any pre-configured scope.",
           "type": "string",
           "const": "allow-dismiss-first-run",
@@ -493,6 +505,12 @@
           "type": "string",
           "const": "allow-extras-settings",
           "markdownDescription": "Enables the extras_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the files command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-files",
+          "markdownDescription": "Enables the files command without any pre-configured scope."
         },
         {
           "description": "Enables the get_autostart command without any pre-configured scope.",
@@ -567,6 +585,42 @@
           "markdownDescription": "Enables the gif_upload command without any pre-configured scope."
         },
         {
+          "description": "Enables the group_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-group-add",
+          "markdownDescription": "Enables the group_add command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the group_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-group-create",
+          "markdownDescription": "Enables the group_create command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the group_hide command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-group-hide",
+          "markdownDescription": "Enables the group_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the group_leave command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-group-leave",
+          "markdownDescription": "Enables the group_leave command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the group_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-group-remove",
+          "markdownDescription": "Enables the group_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the group_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-group-rename",
+          "markdownDescription": "Enables the group_rename command without any pre-configured scope."
+        },
+        {
           "description": "Enables the install_update command without any pre-configured scope.",
           "type": "string",
           "const": "allow-install-update",
@@ -577,6 +631,48 @@
           "type": "string",
           "const": "allow-link-preview",
           "markdownDescription": "Enables the link_preview command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_edit command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-edit",
+          "markdownDescription": "Enables the live_edit command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_keep command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-keep",
+          "markdownDescription": "Enables the live_keep command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-list",
+          "markdownDescription": "Enables the live_list command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-open",
+          "markdownDescription": "Enables the live_open command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-release",
+          "markdownDescription": "Enables the live_release command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_share command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-share",
+          "markdownDescription": "Enables the live_share command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-stop",
+          "markdownDescription": "Enables the live_stop command without any pre-configured scope."
         },
         {
           "description": "Enables the mark_read command without any pre-configured scope.",
@@ -933,6 +1029,18 @@
           "markdownDescription": "Denies the discard_staged command without any pre-configured scope."
         },
         {
+          "description": "Denies the disk_retry command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-disk-retry",
+          "markdownDescription": "Denies the disk_retry command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the disk_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-disk-status",
+          "markdownDescription": "Denies the disk_status command without any pre-configured scope."
+        },
+        {
           "description": "Denies the dismiss_first_run command without any pre-configured scope.",
           "type": "string",
           "const": "deny-dismiss-first-run",
@@ -973,6 +1081,12 @@
           "type": "string",
           "const": "deny-extras-settings",
           "markdownDescription": "Denies the extras_settings command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the files command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-files",
+          "markdownDescription": "Denies the files command without any pre-configured scope."
         },
         {
           "description": "Denies the get_autostart command without any pre-configured scope.",
@@ -1047,6 +1161,42 @@
           "markdownDescription": "Denies the gif_upload command without any pre-configured scope."
         },
         {
+          "description": "Denies the group_add command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-group-add",
+          "markdownDescription": "Denies the group_add command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the group_create command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-group-create",
+          "markdownDescription": "Denies the group_create command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the group_hide command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-group-hide",
+          "markdownDescription": "Denies the group_hide command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the group_leave command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-group-leave",
+          "markdownDescription": "Denies the group_leave command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the group_remove command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-group-remove",
+          "markdownDescription": "Denies the group_remove command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the group_rename command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-group-rename",
+          "markdownDescription": "Denies the group_rename command without any pre-configured scope."
+        },
+        {
           "description": "Denies the install_update command without any pre-configured scope.",
           "type": "string",
           "const": "deny-install-update",
@@ -1057,6 +1207,48 @@
           "type": "string",
           "const": "deny-link-preview",
           "markdownDescription": "Denies the link_preview command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_edit command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-edit",
+          "markdownDescription": "Denies the live_edit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_keep command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-keep",
+          "markdownDescription": "Denies the live_keep command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_list command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-list",
+          "markdownDescription": "Denies the live_list command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_open command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-open",
+          "markdownDescription": "Denies the live_open command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-release",
+          "markdownDescription": "Denies the live_release command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_share command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-share",
+          "markdownDescription": "Denies the live_share command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_stop command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-stop",
+          "markdownDescription": "Denies the live_stop command without any pre-configured scope."
         },
         {
           "description": "Denies the mark_read command without any pre-configured scope.",
