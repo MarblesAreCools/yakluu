@@ -982,6 +982,8 @@ mod tests {
         }
 
         fn say(&self, i: usize, g: &GroupId, text: &str) -> Message {
+            // Messages of the same millisecond have no order of their own.
+            std::thread::sleep(std::time::Duration::from_millis(1));
             local_send(&self.0[i], g, text, None, vec![]).unwrap()
         }
 
