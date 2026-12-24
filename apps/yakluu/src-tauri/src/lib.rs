@@ -406,6 +406,7 @@ pub fn run() {
             groups::group_hide,
             commands::messages,
             commands::pinned,
+            commands::files,
             commands::send,
             vault::vault_list,
             vault::vault_lines,

@@ -38,6 +38,7 @@ pub const ALLOWED: &[&str] = &[
     "get_state",
     "messages",
     "pinned",
+    "files",
     "send",
     "edit",
     "delete",
@@ -238,6 +239,14 @@ struct ContactArg {
 }
 
 #[derive(Deserialize)]
+struct FilesArgs {
+    contact: String,
+    query: String,
+    kind: Option<String>,
+    before: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct MessagesArgs {
     contact: String,
     before: Option<String>,
@@ -367,6 +376,12 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
         "pinned" => {
             let x: ContactArg = args(a)?;
             out(commands::pinned_impl(core, &x.contact)?)
+        }
+        "files" => {
+            let x: FilesArgs = args(a)?;
+            let page =
+                commands::files_impl(core, &x.contact, &x.query, x.kind.as_deref(), x.before)?;
+            out(page)
         }
         "send" => {
             let x: SendArgs = args(a)?;

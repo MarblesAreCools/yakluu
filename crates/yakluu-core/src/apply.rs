@@ -663,7 +663,8 @@ pub(crate) fn apply_chat(
     Ok(out)
 }
 
-/// Removes unpinned messages beyond the newest `RETAIN`. Recently unpinned
+/// Removes messages beyond the newest `RETAIN`, except pinned ones and ones with
+/// files in them, which don't count. Recently unpinned
 /// messages (with a grace period) are only removed by the daily trim, once
 /// their grace has expired.
 pub fn trim(store: &Store, contact: &Key, now: i64, daily: bool) -> Result<Vec<MsgId>, ApplyError> {
@@ -867,6 +868,48 @@ mod tests {
         assert!(s.message(&ids[0]).unwrap().unwrap().pinned);
         assert!(s.message(&ids[1]).unwrap().unwrap().pinned);
         assert!(s.message(&ids[2]).unwrap().is_none());
+    }
+
+    #[test]
+    fn files_are_never_cleared_and_dont_count() {
+        let s = store();
+        let gif = Attachment {
+            mime: "image/gif".into(),
+            ..att(4, 9)
+        };
+        let send = |body: &str, atts| {
+            let m = local_send(&s, &ME_PEER, body, None, atts).unwrap();
+            m.id
+        };
+        let photo = send("the lobby", vec![att(1, 5)]);
+        // One file among GIFs is enough.
+        let mixed = send("", vec![gif.clone(), att(2, 5)]);
+        let only_gif = send("", vec![Attachment { id: [5; 16], ..gif }]);
+        let got = remote_with(10, "", vec![att(3, 5)]);
+        apply_remote(&s, &ME_PEER, &got).unwrap();
+        assert_eq!(s.count_unpinned(&ME_PEER).unwrap(), 1);
+        let later = now_ms() + 10_000;
+        for i in 0..1001 {
+            apply_remote(&s, &ME_PEER, &remote_msg(later + i, "m")).unwrap();
+        }
+        trim(&s, &ME_PEER, later + 2 * GRACE, true).unwrap();
+        assert_eq!(s.count_unpinned(&ME_PEER).unwrap(), 1000);
+        for id in [photo, mixed, got.id] {
+            assert!(s.message(&id).unwrap().is_some());
+        }
+        assert!(s.message(&only_gif).unwrap().is_none());
+
+        // And they can be listed by themselves, newest first.
+        let ids = |l: Vec<Message>| l.iter().map(|m| m.id).collect::<Vec<_>>();
+        let all = s.with_files(&ME_PEER, 10, None).unwrap();
+        let (ts, first) = (all[0].ts, all[0].id);
+        assert_eq!(ids(all), [mixed, photo, got.id]);
+        let next = s.with_files(&ME_PEER, 1, Some((ts, first))).unwrap();
+        assert_eq!(ids(next), [photo]);
+        assert!(s.with_files(&[7; 32], 10, None).unwrap().is_empty());
+        // Deleting still deletes.
+        local_delete(&s, &photo).unwrap();
+        assert_eq!(s.with_files(&ME_PEER, 10, None).unwrap().len(), 2);
     }
 
     #[test]

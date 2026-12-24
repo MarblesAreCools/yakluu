@@ -89,6 +89,26 @@ CREATE TABLE IF NOT EXISTS emoji_images (
     hash BLOB PRIMARY KEY, data BLOB NOT NULL, added INTEGER NOT NULL);
 PRAGMA user_version = 6;
 ";
+/// Version 9: messages with files in them are marked, so they're kept and found.
+/// Every open sets an earlier version first, so look for the column, not the number.
+fn schema_v9(db: &Connection) -> rusqlite::Result<()> {
+    let has = "SELECT count(*) FROM pragma_table_info('messages') WHERE name = 'files'";
+    if db.query_row(has, [], |r| r.get::<_, i64>(0))? == 0 {
+        db.execute_batch(
+            "BEGIN;
+             ALTER TABLE messages ADD COLUMN files INTEGER NOT NULL DEFAULT 0;
+             UPDATE messages SET files = 1 WHERE EXISTS (
+                 SELECT 1 FROM json_each(messages.json, '$.attachments')
+                 WHERE json_extract(value, '$.mime') <> 'image/gif');
+             COMMIT;",
+        )?;
+    }
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_with_files ON messages(contact, ts, id)
+             WHERE files = 1;
+         PRAGMA user_version = 9;",
+    )
+}
 /// `emojis.owner` for my own.
 const MINE: &[u8] = &[];
 
@@ -132,6 +152,7 @@ impl Store {
         db.execute_batch(SCHEMA_V6).map_err(io)?;
         db.execute_batch(crate::vault::SCHEMA_V7).map_err(io)?;
         db.execute_batch(crate::group::SCHEMA_V8).map_err(io)?;
+        schema_v9(&db).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
@@ -496,10 +517,18 @@ impl Store {
         let json = serde_json::to_string(m).map_err(io)?;
         let db = self.db();
         db.execute(
-            "INSERT INTO messages (id, contact, ts, pinned, json) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO messages (id, contact, ts, pinned, files, json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, pinned = excluded.pinned,
-             json = excluded.json",
-            params![&m.id[..], &m.contact[..], m.ts, m.pinned, json],
+             files = excluded.files, json = excluded.json",
+            params![
+                &m.id[..],
+                &m.contact[..],
+                m.ts,
+                m.pinned,
+                m.has_files(),
+                json
+            ],
         )
         .map_err(io)?;
         let state = if m.from_me {
@@ -638,6 +667,31 @@ impl Store {
             .collect::<Result<_, _>>()?;
         out.reverse();
         Ok(out)
+    }
+
+    /// Up to `limit` messages with files in them, older than `before`, newest first.
+    pub fn with_files(
+        &self,
+        chat: &Key,
+        limit: usize,
+        before: Option<(i64, MsgId)>,
+    ) -> Result<Vec<Message>, StoreError> {
+        let (bts, bid) = before.unwrap_or((i64::MAX, [0xff; 16]));
+        let db = self.db();
+        let mut st = db
+            .prepare(
+                "SELECT json FROM messages WHERE contact = ?1 AND files = 1
+                 AND (ts < ?2 OR (ts = ?2 AND id < ?3))
+                 ORDER BY ts DESC, id DESC LIMIT ?4",
+            )
+            .map_err(io)?;
+        let rows = st
+            .query_map(params![&chat[..], bts, &bid[..], limit as i64], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(io)?;
+        rows.map(|j| serde_json::from_str(&j.map_err(io)?).map_err(io))
+            .collect()
     }
 
     pub fn add_device(&self, key: &Key, name: &str, added_at: i64) -> Result<(), StoreError> {
@@ -805,7 +859,8 @@ impl Store {
             .map_err(io)
     }
 
-    /// Unpinned messages, newest first, after skipping the newest `skip`.
+    /// Messages that count toward the 1000 kept (not pinned, no files in them),
+    /// newest first, after skipping the newest `skip`.
     pub fn unpinned_newest_first(
         &self,
         contact: &Key,
@@ -814,7 +869,7 @@ impl Store {
         let db = self.db();
         let mut st = db
             .prepare(
-                "SELECT json FROM messages WHERE contact = ?1 AND pinned = 0 \
+                "SELECT json FROM messages WHERE contact = ?1 AND pinned = 0 AND files = 0 \
                  ORDER BY ts DESC, id DESC LIMIT -1 OFFSET ?2",
             )
             .map_err(io)?;
@@ -827,10 +882,11 @@ impl Store {
             .collect()
     }
 
+    /// How many messages count toward the 1000 kept.
     pub fn count_unpinned(&self, contact: &Key) -> Result<usize, StoreError> {
         self.db()
             .query_row(
-                "SELECT count(*) FROM messages WHERE contact = ?1 AND pinned = 0",
+                "SELECT count(*) FROM messages WHERE contact = ?1 AND pinned = 0 AND files = 0",
                 [&contact[..]],
                 |r| r.get::<_, i64>(0),
             )
@@ -1004,7 +1060,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -1035,7 +1091,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -1286,6 +1342,62 @@ PRAGMA user_version = 1;
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 20);
     }
 
+    /// Files sent before the update are kept from then on, too.
+    #[test]
+    fn migrates_files_to_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("db");
+        let with = |b: u8, mime: &str| {
+            let mut m = msg(2, b as i64, "x");
+            m.id = [b; 16];
+            m.attachments = vec![crate::Attachment {
+                id: [b; 16],
+                name: "a".into(),
+                mime: mime.into(),
+                size: 1,
+                hash: [0; 32],
+                thumb: None,
+                width: None,
+                height: None,
+                duration_ms: None,
+            }];
+            m
+        };
+        let mut plain = msg(2, 50, "words");
+        plain.id = [50; 16];
+        // As old as they come: no list of attachments at all.
+        let mut old = serde_json::to_value(&plain).unwrap();
+        old.as_object_mut().unwrap().remove("attachments");
+        let rows: [([u8; 16], serde_json::Value); 3] = [
+            (
+                [1; 16],
+                serde_json::to_value(with(1, "application/pdf")).unwrap(),
+            ),
+            ([2; 16], serde_json::to_value(with(2, "image/gif")).unwrap()),
+            ([50; 16], old),
+        ];
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(&format!("PRAGMA key = \"x'{}'\";", hex::encode(K1)))
+                .unwrap();
+            db.execute_batch(SCHEMA_V1).unwrap();
+            for (id, json) in rows {
+                db.execute(
+                    "INSERT INTO messages (id, contact, ts, pinned, json) VALUES (?1, ?2, 1, 0, ?3)",
+                    params![&id[..], &[2u8; 32][..], json.to_string()],
+                )
+                .unwrap();
+            }
+        }
+        // Opened twice: the second time there's nothing left to do.
+        for _ in 0..2 {
+            let s = Store::open(&path, &K1).unwrap();
+            let l = s.with_files(&[2; 32], 10, None).unwrap();
+            assert_eq!(l.iter().map(|m| m.id).collect::<Vec<_>>(), [[1; 16]]);
+            assert_eq!(s.count_unpinned(&[2; 32]).unwrap(), 2);
+        }
+    }
+
     #[test]
     fn migrates_v3_to_v4() {
         let dir = tempfile::tempdir().unwrap();
@@ -1315,7 +1427,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
     }
@@ -1378,7 +1490,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         s.save_gif(&gif(1, GifKind::Upload, 1)).unwrap();
         assert_eq!(s.saved_gifs(GifKind::Upload).unwrap().len(), 1);
     }
@@ -1400,7 +1512,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 8);
+        assert_eq!(v, 9);
         assert!(s.add_my_emoji("cat", b"img", 1).unwrap());
     }
 

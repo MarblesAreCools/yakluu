@@ -16,7 +16,7 @@ use crate::core::{AppCore, ContactView, MeView, MessageView};
 use crate::extras::{self, ExtrasSettings};
 use crate::groups::GroupView;
 use crate::links::PreviewView;
-use crate::media::{att_from_hex, Staged};
+use crate::media::{att_from_hex, attachment_view, FilePage, FileView, Staged};
 use crate::unread::ViewerId;
 
 #[derive(Serialize, Clone, Debug)]
@@ -151,6 +151,60 @@ pub fn messages_impl(
     };
     let list = r.store.messages(&key, PAGE, before).map_err(err)?;
     Ok(list.iter().map(|m| r.message_view(m)).collect())
+}
+
+/// How many files a page of them has, about: a message's files stay together.
+const FILES_PAGE: usize = 60;
+
+/// A chat's photos, videos and files, newest first: ones whose name or message has
+/// `query` in it, and only photos and videos ("media") or the rest ("file") if `kind` says so.
+pub fn files_impl(
+    core: &AppCore,
+    contact: &str,
+    query: &str,
+    kind: Option<&str>,
+    before: Option<String>,
+) -> Result<FilePage, String> {
+    let r = core.running()?;
+    let key = key_from_hex(contact)?;
+    let query = query.trim().to_lowercase();
+    let mut at = match before {
+        Some(id) => {
+            let id = id_from_hex(&id)?;
+            let m = r.store.message(&id).map_err(err)?;
+            Some((m.ok_or("That message no longer exists.")?.ts, id))
+        }
+        None => None,
+    };
+    let mut files = vec![];
+    loop {
+        let batch = r.store.with_files(&key, FILES_PAGE, at).map_err(err)?;
+        for m in &batch {
+            let said = m.body.to_lowercase().contains(&query);
+            for a in m.attachments.iter().filter(|a| a.is_file()) {
+                let v = attachment_view(&r.store, a, m.from_me);
+                let of_kind = kind.is_none_or(|k| (k == "file") == (v.kind == "file"));
+                if of_kind && (said || a.name.to_lowercase().contains(&query)) {
+                    files.push(FileView {
+                        file: v,
+                        msg: hex::encode(m.id),
+                        ts: m.ts,
+                        from_me: m.from_me,
+                        from: m.from.map(hex::encode),
+                    });
+                }
+            }
+            at = Some((m.ts, m.id));
+            if files.len() >= FILES_PAGE {
+                break;
+            }
+        }
+        let more = !r.store.with_files(&key, 1, at).map_err(err)?.is_empty();
+        if !more || files.len() >= FILES_PAGE {
+            let next = at.filter(|_| more).map(|(_, id)| hex::encode(id));
+            return Ok(FilePage { files, next });
+        }
+    }
 }
 
 pub fn pinned_impl(core: &AppCore, contact: &str) -> Result<Vec<MessageView>, String> {
@@ -390,6 +444,17 @@ pub fn messages(
     before: Option<String>,
 ) -> Result<Vec<MessageView>, String> {
     messages_impl(&core, &contact, before)
+}
+
+#[tauri::command]
+pub fn files(
+    core: State<'_, AppCore>,
+    contact: String,
+    query: String,
+    kind: Option<String>,
+    before: Option<String>,
+) -> Result<FilePage, String> {
+    files_impl(&core, &contact, &query, kind.as_deref(), before)
 }
 
 #[tauri::command]

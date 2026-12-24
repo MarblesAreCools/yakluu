@@ -107,6 +107,25 @@ pub fn attachment_view(store: &Store, a: &Attachment, from_me: bool) -> Attachme
     }
 }
 
+/// A file in a chat's list of files.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FileView {
+    #[serde(flatten)]
+    pub file: AttachmentView,
+    pub msg: String,
+    pub ts: i64,
+    pub from_me: bool,
+    /// In a group, who sent it, if not me.
+    pub from: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FilePage {
+    pub files: Vec<FileView>,
+    /// Ask with this for the ones before these.
+    pub next: Option<String>,
+}
+
 fn staged_view(a: &Attachment) -> Staged {
     Staged {
         id: hex::encode(a.id),
@@ -935,17 +954,72 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn files_are_found_by_name_words_and_kind() {
+        use crate::commands::files_impl;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, contact) = core_with_contact(dir.path()).await;
+        let r = core.running().unwrap();
+        let send = |name: &str, bytes: &[u8], body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            let s = r.staging.stage_path(&p).unwrap();
+            send_impl(&core, &contact, body, None, vec![s.id]).unwrap()
+        };
+        send("Lobby Plan.pdf", b"%PDF-1.4 hello", "");
+        send("IMG_1.png", &png(30, 20), "the new lobby");
+        let last = send("notes.txt", b"hello", "");
+        let names = |q: &str, kind: Option<&str>| {
+            let page = files_impl(&core, &contact, q, kind, None).unwrap();
+            assert_eq!(page.next, None);
+            page.files
+                .into_iter()
+                .map(|f| f.file.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names("", None),
+            ["notes.txt", "IMG_1.png", "Lobby Plan.pdf"]
+        );
+        // By name or by what was written with it, whatever the capitals.
+        assert_eq!(names(" LOBBY ", None), ["IMG_1.png", "Lobby Plan.pdf"]);
+        assert_eq!(names("lobby", Some("media")), ["IMG_1.png"]);
+        assert_eq!(names("", Some("file")), ["notes.txt", "Lobby Plan.pdf"]);
+        assert!(names("nothing", None).is_empty());
+
+        let page = files_impl(&core, &contact, "", None, None).unwrap();
+        let v = serde_json::to_value(&page.files[0]).unwrap();
+        assert_eq!(v["msg"], last.id);
+        assert_eq!((&v["kind"], &v["from_me"]), (&"file".into(), &true.into()));
+
+        // Many come a page at a time, each once.
+        for i in 0..70 {
+            send(&format!("part {i}.txt"), b"x", "");
+        }
+        let first = files_impl(&core, &contact, "part", None, None).unwrap();
+        let rest = files_impl(&core, &contact, "part", None, first.next).unwrap();
+        assert_eq!(rest.next, None);
+        let mut all: Vec<_> = first.files.iter().chain(&rest.files).collect();
+        assert!(first.files.len() < 70);
+        assert_eq!(all.len(), 70);
+        all.sort_by_key(|f| &f.file.id);
+        all.dedup_by_key(|f| &f.file.id);
+        assert_eq!(all.len(), 70);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn files_of_messages_trimmed_by_sending_are_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let (core, contact) = core_with_contact(dir.path()).await;
         let r = core.running().unwrap();
-        let a = dir.path().join("a.png");
-        std::fs::write(&a, png(30, 20)).unwrap();
+        // Of all that has bytes, only GIFs are cleared with old messages.
+        let a = dir.path().join("a.gif");
+        std::fs::write(&a, b"GIF89a\x01\x00\x01\x00\x00\x00\x00;").unwrap();
         let sa = r.staging.stage_path(&a).unwrap();
+        assert_eq!(sa.mime, "image/gif");
         let ida = att_from_hex(&sa.id).unwrap();
         send_impl(&core, &contact, "", None, vec![sa.id]).unwrap();
         assert!(r.media.len(&ida).is_some());
-        // 1000 more: the photo's message is the oldest and is dropped.
+        // 1000 more: the GIF's message is the oldest and is dropped.
         for i in 0..1000 {
             send_impl(&core, &contact, &format!("m{i}"), None, vec![]).unwrap();
         }

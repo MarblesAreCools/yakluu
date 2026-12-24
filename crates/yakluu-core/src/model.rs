@@ -196,6 +196,14 @@ pub struct Attachment {
     pub duration_ms: Option<u32>,
 }
 
+impl Attachment {
+    /// A photo, video or file someone may want back. GIFs are only for fun: they
+    /// go with old messages.
+    pub fn is_file(&self) -> bool {
+        self.mime != "image/gif"
+    }
+}
+
 /// Where a file's bytes are: mine (`Local`), on the way, here, or given up on.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -298,6 +306,13 @@ pub struct Profile {
     pub name: String,
     #[serde(with = "b64", default)]
     pub avatar: Option<Vec<u8>>,
+}
+
+impl Message {
+    /// It has a file in it, so it's never cleared to make room.
+    pub fn has_files(&self) -> bool {
+        self.attachments.iter().any(Attachment::is_file)
+    }
 }
 
 /// What the author of a pinned message wrote, so a peer that trimmed it can restore it.
