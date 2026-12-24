@@ -216,10 +216,46 @@ test("blocks for three: whoever was out before an interruption is back in", asyn
 test("snake: two apples on one square break nothing", async ({ browser }) => {
   const t = await table(browser, { g: "snake", seed: 4, opt: { to: 1 } });
   const b = t.pages[1];
-  await b.evaluate(([game, who]) => {
+  await b.evaluate(() => {
     const f = { e: 4, t: 3, s: ["3,3,1,1:33", "12,12,3,1:11"], f: [[5, 5], [5, 5], [7, 7], [9, 9]] };
-    (window as any).__mock.fromOutside(who, who, { type: "play", id: game, data: JSON.stringify({ k: "f", f }) });
-  }, [GAME, KEYS[0]]);
+    const m = (window as any).__mock;
+    const real = m.fromOutside.bind(m);
+    // From the device Marco plays on: right after it's heard.
+    m.fromOutside = (who: string, chat: string, x: any) => {
+      real(who, chat, x);
+      if (x.type === "play") real(who, chat, { ...x, data: JSON.stringify({ k: "f", f, i: JSON.parse(x.data).i }) });
+    };
+  });
   await expect(b.locator(".food")).toHaveCount(4);
   await t.close();
 });
+
+for (const g of ["blocks", "snake"])
+  test(`${g}: the next round waits for both, and counts`, async ({ browser }) => {
+    test.setTimeout(60_000);
+    const t = await table(browser, { g, seed: 4, opt: { to: 2 } });
+    const [a, b] = t.pages;
+    // Nobody steers a snake: both hit something. Blocks: Marco piles up.
+    const lose = async () => {
+      if (g === "blocks") for (let i = 0; i < 17; i++) await a.keyboard.press("Space");
+    };
+    const next = (p: Page) => p.getByRole("button", { name: "Next round" });
+    await ready(a);
+    await ready(b);
+    await counted(a);
+    await lose();
+    for (const p of [a, b]) await expect(p.locator(".stage h3")).toBeVisible({ timeout: 15000 });
+    // Longer than it takes to hear from each other again.
+    for (let i = 0; i < 10; i++) {
+      await b.waitForTimeout(250);
+      await expect(next(b)).toBeVisible({ timeout: 1 });
+      await expect(b.locator(".count")).toHaveCount(0, { timeout: 1 });
+    }
+    if (await next(a).isVisible()) await next(a).click();
+    await next(b).click();
+    await counted(a);
+    await lose();
+    if (g === "blocks") await expect(status(b)).toHaveText("You won!");
+    else await expect(a.locator(".stage h3")).toBeVisible({ timeout: 15000 });
+    await t.close();
+  });

@@ -118,7 +118,8 @@ export class Room {
   /** Seat 0 starts a round once everyone's ready for it. */
   private tryStart() {
     const n = this.ready[0];
-    if (this.me !== 0 || n < 0 || this.round === n || !this.here.every(Boolean) || this.ready.some((r) => r !== n)) return;
+    // Until they're ready for the next one, all are still ready for the one that's over.
+    if (this.me !== 0 || n < this.next || this.round === n || !this.here.every(Boolean) || this.ready.some((r) => r !== n)) return;
     this.start(n);
     this.send({ k: "go", n, c: this.count });
   }
