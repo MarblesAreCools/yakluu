@@ -250,12 +250,17 @@ impl AttState {
     }
 }
 
+/// Characters that make a name read differently from what it is (`exe.png` tricks).
+pub(crate) fn hides_text(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// A file name safe to show: no path separators or control characters, at most
 /// `MAX_FILE_NAME` characters, never empty.
 pub fn clean_file_name(name: &str) -> String {
     let n: String = name
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !hides_text(*c))
         .map(|c| if c == '/' || c == '\\' { '_' } else { c })
         .collect();
     let n: String = n.trim().chars().take(MAX_FILE_NAME).collect();
@@ -440,4 +445,16 @@ pub struct CallLine {
     pub ts: i64,
     pub kind: CallLineKind,
     pub secs: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_name_reads_as_what_it_is() {
+        // Shown as "photoexe.png" otherwise.
+        assert_eq!(clean_file_name("photo\u{202E}gnp.exe"), "photognp.exe");
+        assert_eq!(clean_file_name("\u{200F}"), "file");
+    }
 }

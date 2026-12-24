@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use yakluu_remote::{
-    read_frame, write_frame, Frame, PairingCode, PairingError, PROTOCOL_VERSION, REMOTE_ALPN,
+    read_reply, write_frame, Frame, PairingCode, PairingError, PROTOCOL_VERSION, REMOTE_ALPN,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -386,7 +386,7 @@ async fn session(
             return lost;
         }
     }
-    match timeout(CONNECT_TIMEOUT, read_frame(&mut recv)).await {
+    match timeout(CONNECT_TIMEOUT, read_reply(&mut recv)).await {
         Ok(Ok(Frame::Welcome { vapid_public })) => {
             shared.creds.lock().expect("creds").vapid_public = vapid_public;
         }
@@ -418,7 +418,7 @@ async fn session(
     };
     let reader = async {
         loop {
-            match read_frame(&mut recv).await {
+            match read_reply(&mut recv).await {
                 Ok(Frame::Response { id, ok, err }) => {
                     let waiting = shared.pending.lock().expect("pending").remove(&id);
                     if let Some(tx) = waiting {

@@ -13,8 +13,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const REMOTE_ALPN: &[u8] = b"yakluu/remote/1";
 pub const PROTOCOL_VERSION: u32 = 1;
-/// Frames bigger than this are refused, in both directions.
+/// Frames from a phone bigger than this are refused.
 pub const MAX_FRAME: usize = 1 << 20;
+/// The same for a phone, from its computer: everyone's pictures are in one answer.
+pub const MAX_REPLY: usize = 16 << 20;
+const TOO_BIG: &str = "That's too much to send to the phone. Look at it on the computer.";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum Frame {
@@ -64,8 +67,12 @@ pub enum FrameError {
 
 /// A frame as bytes: a 4-byte big-endian length, then JSON.
 pub fn encode(frame: &Frame) -> Result<Vec<u8>, FrameError> {
+    encode_within(frame, MAX_FRAME)
+}
+
+fn encode_within(frame: &Frame, max: usize) -> Result<Vec<u8>, FrameError> {
     let json = serde_json::to_vec(frame).map_err(|_| FrameError::Malformed)?;
-    if json.len() > MAX_FRAME {
+    if json.len() > max {
         return Err(FrameError::TooLarge);
     }
     let mut out = Vec::with_capacity(4 + json.len());
@@ -82,18 +89,49 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     w: &mut W,
     frame: &Frame,
 ) -> Result<(), FrameError> {
-    let bytes = encode(frame)?;
-    w.write_all(&bytes).await.map_err(|_| FrameError::Closed)?;
+    send(w, &encode(frame)?).await
+}
+
+/// `write_frame` for the computer's side. An answer too big even for that becomes an
+/// error, and an event is left out: ending the session would only bring the phone back
+/// to ask again.
+pub async fn write_reply<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    frame: &Frame,
+) -> Result<(), FrameError> {
+    let bytes = match (encode_within(frame, MAX_REPLY), frame) {
+        (Err(FrameError::TooLarge), Frame::Response { id, .. }) => encode(&Frame::Response {
+            id: *id,
+            ok: None,
+            err: Some(TOO_BIG.into()),
+        })?,
+        (Err(FrameError::TooLarge), Frame::Event(_)) => return Ok(()),
+        (bytes, _) => bytes?,
+    };
+    send(w, &bytes).await
+}
+
+async fn send<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8]) -> Result<(), FrameError> {
+    w.write_all(bytes).await.map_err(|_| FrameError::Closed)?;
     w.flush().await.map_err(|_| FrameError::Closed)
 }
 
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame, FrameError> {
+    read_within(r, MAX_FRAME).await
+}
+
+/// `read_frame` for the phone's side.
+pub async fn read_reply<R: AsyncRead + Unpin>(r: &mut R) -> Result<Frame, FrameError> {
+    read_within(r, MAX_REPLY).await
+}
+
+async fn read_within<R: AsyncRead + Unpin>(r: &mut R, max: usize) -> Result<Frame, FrameError> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)
         .await
         .map_err(|_| FrameError::Closed)?;
     let len = u32::from_be_bytes(len) as usize;
-    if len > MAX_FRAME {
+    if len > max {
         return Err(FrameError::TooLarge);
     }
     let mut buf = vec![0u8; len];
@@ -235,6 +273,37 @@ mod tests {
         assert_eq!(got.unwrap(), sent);
         // The other side went away.
         assert_eq!(read_frame(&mut b).await, Err(FrameError::Closed));
+    }
+
+    #[tokio::test]
+    async fn answers_can_be_bigger_than_questions() {
+        let big = |n: usize| Frame::Response {
+            id: 7,
+            ok: Some(Value::String("x".repeat(n))),
+            err: None,
+        };
+        let (mut a, mut b) = tokio::io::duplex(1 << 16);
+        let sent = big(MAX_FRAME * 2);
+        let w = async { write_reply(&mut a, &sent).await.unwrap() };
+        let (_, got) = tokio::join!(w, read_reply(&mut b));
+        assert_eq!(got.unwrap(), sent);
+
+        // One too big even so is answered, and the connection goes on.
+        write_reply(&mut a, &big(MAX_REPLY)).await.unwrap();
+        let too_big = Frame::Event(Value::String("x".repeat(MAX_REPLY)));
+        write_reply(&mut a, &too_big).await.unwrap();
+        let next = Frame::Event(Value::Null);
+        write_reply(&mut a, &next).await.unwrap();
+        let got = read_reply(&mut b).await.unwrap();
+        assert!(matches!(
+            got,
+            Frame::Response {
+                id: 7,
+                ok: None,
+                err: Some(_)
+            }
+        ));
+        assert_eq!(read_reply(&mut b).await.unwrap(), next);
     }
 
     #[tokio::test]

@@ -138,9 +138,11 @@ pub fn local_start(
     start: &str,
 ) -> Result<(Message, Vec<MsgId>), ApplyError> {
     check(0, start)?;
-    let (m, removed) = local_send_trimmed(store, chat, text, None, vec![], None)?;
-    put(store, &m, 0, start)?;
-    Ok((m, removed))
+    store.atomically(|| {
+        let (m, removed) = local_send_trimmed(store, chat, text, None, vec![], None)?;
+        put(store, &m, 0, start)?;
+        Ok((m, removed))
+    })
 }
 
 /// Makes my move number `n`, which must be my next one: another window or my phone

@@ -3,13 +3,16 @@
 //! Rows keep a few index columns plus the full record as JSON, so the schema
 //! stays small while the types evolve.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
+use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::apply::RETAIN;
 use crate::emoji::{hash_of, EmojiHash, EmojiRef};
 use crate::model::{
     AttId, AttState, CallLine, Contact, Device, Event, GifKind, Key, Message, MsgId, Profile,
@@ -106,6 +109,8 @@ fn schema_v9(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "CREATE INDEX IF NOT EXISTS messages_with_files ON messages(contact, ts, id)
              WHERE files = 1;
+         CREATE INDEX IF NOT EXISTS messages_that_count ON messages(contact, ts, id)
+             WHERE pinned = 0 AND files = 0;
          PRAGMA user_version = 9;",
     )
 }
@@ -117,13 +122,27 @@ pub const CALL_LINES_KEPT: usize = 500;
 
 pub struct Store {
     db: Mutex<Connection>,
-    /// Held for the length of `atomically`, so two transactions can't nest.
-    tx: Mutex<()>,
+    /// Held for the length of `atomically`, and by everyone else while they use `db`:
+    /// what another thread writes would be undone with it. True inside `atomically`.
+    tx: ReentrantMutex<Cell<bool>>,
     pub(crate) vault_rev: AtomicU64,
     pub(crate) rooms: Mutex<crate::room::Rooms>,
     /// Notes about fast games, to go out now or never.
     pub(crate) plays: Mutex<HashMap<Key, VecDeque<(MsgId, String)>>>,
     pub(crate) identity: std::sync::OnceLock<iroh::SecretKey>,
+}
+
+pub(crate) struct Db<'a> {
+    // Let go of first.
+    db: MutexGuard<'a, Connection>,
+    _tx: ReentrantMutexGuard<'a, Cell<bool>>,
+}
+
+impl std::ops::Deref for Db<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.db
+    }
 }
 
 impl Store {
@@ -160,7 +179,7 @@ impl Store {
         db.execute_batch(crate::game::SCHEMA_V11).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
-            tx: Mutex::new(()),
+            tx: ReentrantMutex::new(Cell::new(false)),
             vault_rev: AtomicU64::new(0),
             rooms: Default::default(),
             plays: Default::default(),
@@ -168,8 +187,12 @@ impl Store {
         })
     }
 
-    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().expect("store lock")
+    pub(crate) fn db(&self) -> Db<'_> {
+        let tx = self.tx.lock();
+        Db {
+            db: self.db.lock().expect("store lock"),
+            _tx: tx,
+        }
     }
 
     pub fn add_contact(&self, c: &Contact) -> Result<(), StoreError> {
@@ -896,6 +919,26 @@ impl Store {
             .collect()
     }
 
+    /// A time for a new message in `contact`'s chat that says it's from `ts`: that, unless
+    /// it'd be cleared at once for being older than all that are kept. Then it's the newest.
+    pub(crate) fn time_to_keep(&self, contact: &Key, ts: i64, now: i64) -> Result<i64, StoreError> {
+        let db = self.db();
+        let nth = |n: usize| {
+            db.query_row(
+                "SELECT ts FROM messages WHERE contact = ?1 AND pinned = 0 AND files = 0 \
+                 ORDER BY ts DESC, id DESC LIMIT 1 OFFSET ?2",
+                params![&contact[..], n as i64],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(io)
+        };
+        Ok(match (nth(RETAIN - 1)?, nth(0)?) {
+            (Some(oldest), Some(newest)) if ts <= oldest => now.max(newest.saturating_add(1)),
+            _ => ts,
+        })
+    }
+
     /// How many messages count toward the 1000 kept.
     pub fn count_unpinned(&self, contact: &Key) -> Result<usize, StoreError> {
         self.db()
@@ -931,14 +974,20 @@ impl Store {
         Ok(())
     }
 
-    /// Runs `f` as one transaction: all of its writes land, or none do.
+    /// Runs `f` as one transaction: all of its writes land, or none do. Inside another
+    /// one it's part of that, so its error has to be passed on.
     pub fn atomically<T, E: From<StoreError>>(
         &self,
         f: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let _one_at_a_time = self.tx.lock().expect("tx lock");
+        let inside = self.tx.lock();
+        if inside.get() {
+            return f();
+        }
         self.db().execute_batch("BEGIN IMMEDIATE").map_err(io)?;
+        inside.set(true);
         let out = f();
+        inside.set(false);
         let end = if out.is_ok() { "COMMIT" } else { "ROLLBACK" };
         self.db().execute_batch(end).map_err(io)?;
         out
@@ -1045,6 +1094,47 @@ CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY CHECK (id = 1), json 
 CREATE TABLE IF NOT EXISTS tombstones (id BLOB PRIMARY KEY);
 PRAGMA user_version = 1;
 ";
+
+    #[test]
+    fn a_failed_change_takes_no_other_with_it() {
+        let s = std::sync::Arc::new(Store::open_in_memory(&[1; 32]).unwrap());
+        let (begun, wait) = std::sync::mpsc::channel();
+        let other = std::thread::spawn({
+            let s = s.clone();
+            move || {
+                wait.recv().unwrap();
+                s.set_setting("theme", "dark").unwrap();
+            }
+        });
+        let r: Result<(), StoreError> = s.atomically(|| {
+            s.set_setting("name", "x")?;
+            begun.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            // One inside another is part of it.
+            s.atomically(|| s.set_setting("inner", "x"))?;
+            Err(StoreError::WrongKey)
+        });
+        assert!(r.is_err());
+        other.join().unwrap();
+        assert_eq!(s.setting("theme").unwrap().as_deref(), Some("dark"));
+        assert_eq!(s.setting("name").unwrap(), None);
+        assert_eq!(s.setting("inner").unwrap(), None);
+    }
+
+    #[test]
+    fn counting_messages_reads_no_messages() {
+        let s = Store::open_in_memory(&[1; 32]).unwrap();
+        let plan: String = s
+            .db()
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT count(*) FROM messages \
+                 WHERE contact = x'00' AND pinned = 0 AND files = 0",
+                [],
+                |r| r.get(3),
+            )
+            .unwrap();
+        assert!(plan.contains("COVERING INDEX"), "{plan}");
+    }
 
     #[test]
     fn migrates_v2_to_v3() {

@@ -70,6 +70,14 @@ impl Store {
         lists.any(|(_, files)| files.iter().any(|f| f.theirs))
     }
 
+    /// Nothing from `contact` waits any more. True if that's news.
+    pub(crate) fn forget_held(&self, contact: &Key) -> bool {
+        let mut r = self.rooms();
+        let before: usize = r.here.values().map(Vec::len).sum();
+        r.here.retain(|(k, _), _| k != contact);
+        before != r.here.values().map(Vec::len).sum::<usize>()
+    }
+
     /// True if that's news.
     pub(crate) fn set_their_disk(&self, contact: &Key, full: bool) -> bool {
         let mut r = self.rooms();
@@ -112,5 +120,19 @@ mod tests {
         assert!(s.set_held(&author, Lane::Chat, vec![]));
         assert!(s.set_held(&other, Lane::Chat, vec![]));
         assert_eq!(s.held(), None);
+    }
+
+    #[test]
+    fn nothing_waits_from_someone_removed() {
+        let s = Store::open_in_memory(&[1; 32]).unwrap();
+        let file = NoRoom {
+            id: [1; 16],
+            size: 5,
+            theirs: true,
+        };
+        s.set_held(&[2; 32], Lane::Vault, vec![file]);
+        assert!(s.forget_held(&[2; 32]));
+        assert_eq!(s.held(), None);
+        assert!(!s.forget_held(&[2; 32]), "no news");
     }
 }

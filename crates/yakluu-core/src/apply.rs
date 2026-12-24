@@ -25,6 +25,12 @@ pub(crate) fn peer_ts(ts: i64) -> i64 {
     ts.clamp(0, now_ms())
 }
 
+/// The same for a pin. What I do next goes after it (`local_pin`), so it may be a little
+/// ahead: their app compares with its own clock's time.
+fn pin_ts(ts: i64) -> i64 {
+    ts.clamp(0, now_ms().saturating_add(GRACE))
+}
+
 /// The message an outgoing event is about, if any.
 fn about(body: &EventBody) -> Option<&MsgId> {
     match body {
@@ -251,7 +257,7 @@ pub fn local_send_trimmed(
         id,
         contact: *contact,
         from_me: true,
-        ts: now,
+        ts: store.time_to_keep(contact, now, now)?,
         body: body.to_string(),
         reply_to,
         edited: false,
@@ -390,7 +396,8 @@ pub fn local_pin(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, App
 
 fn local_pin_inner(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, ApplyError> {
     let mut m = store.message(id)?.ok_or(ApplyError::NotFound)?;
-    let now = now_ms();
+    // The other side only takes what's newer than what it has, and its clock may be ahead.
+    let now = now_ms().max(m.pin_ts.saturating_add(1));
     set_pin(&mut m, pinned, now);
     store.upsert_message(&m)?;
     let snapshot = pinned.then(|| Snapshot {
@@ -402,9 +409,11 @@ fn local_pin_inner(store: &Store, id: &MsgId, pinned: bool) -> Result<Message, A
         preview: m.preview.clone(),
         emojis: m.emojis.clone(),
     });
-    queue(
+    post(
         store,
         &m.contact,
+        store.my_id(now_ms()),
+        now,
         EventBody::Pin {
             id: *id,
             pinned,
@@ -448,15 +457,18 @@ fn broadcast_profile(store: &Store, profile: &Profile, name: &str) -> Result<(),
 }
 
 pub fn mark_delivered(store: &Store, id: &MsgId) -> Result<Option<Message>, ApplyError> {
-    let Some(mut m) = store.message(id)? else {
-        return Ok(None);
-    };
-    if m.from_me && m.status != MessageStatus::Delivered {
-        m.status = MessageStatus::Delivered;
-        store.upsert_message(&m)?;
-        return Ok(Some(m));
-    }
-    Ok(None)
+    // In one go, so an edit made meanwhile isn't undone.
+    store.atomically(|| {
+        let Some(mut m) = store.message(id)? else {
+            return Ok(None);
+        };
+        if m.from_me && m.status != MessageStatus::Delivered {
+            m.status = MessageStatus::Delivered;
+            store.upsert_message(&m)?;
+            return Ok(Some(m));
+        }
+        Ok(None)
+    })
 }
 
 fn set_reaction(m: &mut Message, emoji: &str, by_me: bool, on: bool) {
@@ -489,7 +501,7 @@ fn apply_remote_inner(store: &Store, contact: &Key, ev: &Event) -> Result<Applie
     if store.contact(contact)?.is_none() {
         return Ok(Applied::default());
     }
-    apply_chat(store, contact, None, peer_ts(ev.ts), &ev.body)
+    apply_chat(store, contact, None, ev.ts, &ev.body)
 }
 
 /// Applies what someone else did in `chat`: the contact it belongs to, or, in a
@@ -502,6 +514,7 @@ pub(crate) fn apply_chat(
     body: &EventBody,
 ) -> Result<Applied, ApplyError> {
     let mut out = Applied::default();
+    let (ts, pin_ts) = (peer_ts(ts), pin_ts(ts));
     let wrote = |m: &Message| !m.from_me && m.from.as_ref() == author;
     // The message, if it exists and belongs to this conversation.
     let theirs = |id: &MsgId| -> Result<Option<Message>, ApplyError> {
@@ -539,11 +552,12 @@ pub(crate) fn apply_chat(
                 }
             }
             let attachments = check_attachments(store, attachments)?;
+            let now = now_ms();
             store.upsert_message(&Message {
                 id: *id,
                 contact: *contact,
                 from_me: false,
-                ts,
+                ts: store.time_to_keep(contact, ts, now)?,
                 body: body.clone(),
                 reply_to: *reply_to,
                 edited: false,
@@ -561,7 +575,7 @@ pub(crate) fn apply_chat(
             })?;
             out.inserted.push(*id);
             out.changed.push(*id);
-            out.removed = trim(store, contact, now_ms(), false)?;
+            out.removed = trim(store, contact, now, false)?;
         }
         EventBody::Edit { id, body, emojis } => {
             check_body(body)?;
@@ -626,8 +640,8 @@ pub(crate) fn apply_chat(
             snapshot,
         } => match theirs(id)? {
             Some(mut m) => {
-                if ts > m.pin_ts {
-                    set_pin(&mut m, *pinned, ts);
+                if pin_ts > m.pin_ts {
+                    set_pin(&mut m, *pinned, pin_ts);
                     store.upsert_message(&m)?;
                     out.changed.push(*id);
                 }
@@ -657,7 +671,7 @@ pub(crate) fn apply_chat(
                         edited: false,
                         deleted: false,
                         pinned: true,
-                        pin_ts: ts,
+                        pin_ts,
                         grace_until: None,
                         status: MessageStatus::Received,
                         reactions: vec![],
@@ -904,6 +918,48 @@ mod tests {
         assert!(s.message(&ids[0]).unwrap().unwrap().pinned);
         assert!(s.message(&ids[1]).unwrap().unwrap().pinned);
         assert!(s.message(&ids[2]).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_message_dated_long_ago_isnt_lost() {
+        let s = store();
+        let later = now_ms() + 10_000;
+        for i in 0..1000 {
+            apply_remote(&s, &ME_PEER, &remote_msg(later + i, "m")).unwrap();
+        }
+        for mut m in s.messages(&ME_PEER, 1000, None).unwrap() {
+            m.ts += 100_000; // My clock was ahead until now.
+            s.upsert_message(&m).unwrap();
+        }
+        // Their clock is behind, or it was written before a long time offline.
+        let old = remote_msg(1000, "from the plane");
+        let r = apply_remote(&s, &ME_PEER, &old).unwrap();
+        assert_eq!(r.inserted, [old.id]);
+        assert_eq!(r.removed.len(), 1);
+        assert!(!r.removed.contains(&old.id));
+        let mine = local_send(&s, &ME_PEER, "my clock is behind", None, vec![]).unwrap();
+        let shown = s.messages(&ME_PEER, 2, None).unwrap();
+        let ids: Vec<_> = shown.iter().map(|m| m.id).collect();
+        assert_eq!(ids, [old.id, mine.id]);
+        assert_eq!(s.count_unpinned(&ME_PEER).unwrap(), 1000);
+    }
+
+    #[test]
+    fn the_last_pin_wins_with_a_clock_behind() {
+        let s = store();
+        let m = local_send(&s, &ME_PEER, "here", None, vec![]).unwrap();
+        let ahead = now_ms() + 60_000;
+        let pin = EventBody::Pin {
+            id: m.id,
+            pinned: true,
+            snapshot: None,
+        };
+        apply_remote(&s, &ME_PEER, &ev(ahead, pin)).unwrap();
+        assert!(s.message(&m.id).unwrap().unwrap().pinned);
+        local_pin(&s, &m.id, false).unwrap();
+        // They only take what's newer than their own.
+        let sent = s.pending(&ME_PEER).unwrap().pop().unwrap();
+        assert!(sent.ts > ahead, "{} {ahead}", sent.ts);
     }
 
     #[test]

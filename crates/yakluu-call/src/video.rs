@@ -162,6 +162,9 @@ impl SendWindow {
 
 pub type Frame = (FrameHeader, Vec<u8>);
 
+/// Frames kept for a keyframe that may still come.
+const KEEP_WAITING: usize = 240;
+
 /// One kind's frames from the peer, handed on strictly in order.
 #[derive(Default)]
 pub struct Reorder {
@@ -188,7 +191,11 @@ impl Reorder {
         }
         match self.next {
             _ if self.need_key => {
-                self.next = Some(h.seq.wrapping_add(1));
+                // The keyframe before it may still be on its way: they're big.
+                self.waiting.insert(h.seq, (h, data));
+                if self.waiting.len() > KEEP_WAITING {
+                    self.waiting.pop_first();
+                }
                 Vec::new()
             }
             None => {
@@ -246,13 +253,7 @@ impl Reorder {
                     let (h, data) = self.waiting.remove(&s).expect("found above");
                     out = self.push(h, data, now);
                 }
-                None => {
-                    if let Some((last, _)) = self.waiting.last_key_value() {
-                        self.next = Some(last.wrapping_add(1));
-                    }
-                    self.waiting.clear();
-                    self.need_key = true;
-                }
+                None => self.need_key = true,
             }
         }
         let ask = self.need_key
@@ -402,6 +403,33 @@ mod tests {
             (vec![], false)
         );
         assert_eq!(r.tick(t + GAP_WAIT + ASK_EVERY), (vec![], true));
+    }
+
+    #[test]
+    fn a_late_key_still_counts() {
+        let t = Instant::now();
+        let mut r = Reorder::default();
+        r.push(h(0, true), vec![], t);
+        r.push(h(2, false), vec![], t);
+        assert!(r.tick(t + GAP_WAIT).1);
+        // Keyframes are big: on a slow line, frames after one overtake it.
+        assert!(r.push(h(3, false), vec![], t + GAP_WAIT).is_empty());
+        let t = t + GAP_WAIT * 2;
+        assert_eq!(seqs(&r.push(h(1, true), vec![], t)), [1, 2, 3]);
+        assert_eq!(seqs(&r.push(h(4, false), vec![], t)), [4]);
+        assert_eq!(r.tick(t + ASK_EVERY * 3), (vec![], false));
+    }
+
+    #[test]
+    fn waiting_for_a_key_takes_little_memory() {
+        let t = Instant::now();
+        let mut r = Reorder::default();
+        for i in 1..5000 {
+            r.push(h(i, false), vec![], t);
+            r.tick(t + GAP_WAIT);
+        }
+        assert!(r.waiting.len() <= KEEP_WAITING, "{}", r.waiting.len());
+        assert_eq!(seqs(&r.push(h(5000, true), vec![], t)), [5000]);
     }
 
     #[test]

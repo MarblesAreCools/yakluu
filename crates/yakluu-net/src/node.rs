@@ -7,6 +7,7 @@ use std::time::Duration;
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, SecretKey, TransportAddr};
 use serde::Serialize;
+use tokio::task::JoinSet;
 
 use crate::contact::ContactCode;
 
@@ -14,6 +15,7 @@ pub const CONNTEST_ALPN: &[u8] = b"yakluu/conntest/1";
 pub const CHAT_ALPN: &[u8] = b"yakluu/chat/1";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(120);
 const NOT_PAIRED_CODE: u32 = 1;
 const NOT_PAIRED_REASON: &[u8] = b"not paired";
@@ -69,6 +71,8 @@ struct Inner {
     endpoint: Endpoint,
     conns: Mutex<HashMap<[u8; 32], Connection>>,
     routes: Mutex<HashMap<Vec<u8>, SideRoute>>,
+    /// Handshakes with whoever is connecting. Each waits for its own peer only.
+    shaking: tokio::sync::Mutex<JoinSet<Option<Connection>>>,
 }
 
 /// A running YaKluu node. Cheap to clone.
@@ -117,6 +121,7 @@ impl Node {
                 endpoint,
                 conns: Mutex::new(HashMap::new()),
                 routes: Mutex::new(HashMap::new()),
+                shaking: Default::default(),
             }),
         })
     }
@@ -193,18 +198,24 @@ impl Node {
         &self,
         is_known: impl Fn(&[u8; 32]) -> bool,
     ) -> Result<([u8; 32], Connection), NetError> {
+        let mut shaking = self.inner.shaking.lock().await;
         loop {
-            let incoming = self
-                .inner
-                .endpoint
-                .accept()
-                .await
-                .ok_or_else(|| NetError::Io("Node is shutting down.".into()))?;
-            let Ok(accepting) = incoming.accept() else {
-                continue;
-            };
-            let Ok(conn) = accepting.await else {
-                continue;
+            let conn = tokio::select! {
+                incoming = self.inner.endpoint.accept() => {
+                    let incoming =
+                        incoming.ok_or_else(|| NetError::Io("Node is shutting down.".into()))?;
+                    if let Ok(accepting) = incoming.accept() {
+                        shaking.spawn(async move {
+                            let done = tokio::time::timeout(HANDSHAKE_TIMEOUT, accepting).await;
+                            done.ok()?.ok()
+                        });
+                    }
+                    continue;
+                }
+                Some(done) = shaking.join_next() => match done {
+                    Ok(Some(conn)) => conn,
+                    _ => continue,
+                },
             };
             let peer = *conn.remote_id().as_bytes();
             // Another protocol (paired phones): hand it over, never mix it with chat.

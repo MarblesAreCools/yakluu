@@ -11,7 +11,7 @@ use iroh::{PublicKey, SecretKey, Signature};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::apply::{apply_chat, mark_delivered, peer_ts, Applied, ApplyError, MAX_NAME};
+use crate::apply::{apply_chat, mark_delivered, Applied, ApplyError, MAX_NAME};
 use crate::model::{is_own, new_id, now_ms, own, Event, EventBody, Key, MsgId};
 use crate::store::{io, Store, StoreError};
 
@@ -646,9 +646,9 @@ pub fn leave(store: &Store, id: &GroupId) -> Result<Group, ApplyError> {
             let me = store.me().ok_or(ApplyError::NotInGroup)?;
             let since = g.since(&me);
             post_now(store, &g, &keys(&g.members), GroupBody::Leave { since })?;
-            // Nobody will confirm that the owner is out.
-            let mine = g.owner == me;
-            g.standing = if mine {
+            // The owner confirms it, except that they're out themselves.
+            let alone = g.owner == me || !g.has(&g.owner);
+            g.standing = if alone {
                 Standing::Out
             } else {
                 Standing::Leaving
@@ -739,10 +739,27 @@ pub(crate) fn apply(
         body => {
             // The invitation is still waiting.
             let known = Some(known.ok_or(ApplyError::NotYet)?);
-            let Some(mut g) = known.filter(|g| g.standing == Standing::In && g.has(&author)) else {
+            let known = known.filter(|g| g.has(&author));
+            // Nobody is left to confirm that I'm leaving.
+            if let (Some(g), GroupBody::Leave { since }) = (&known, &body) {
+                if g.standing == Standing::Leaving
+                    && g.owner == author
+                    && *since >= g.since(&author)
+                {
+                    let g = Group {
+                        standing: Standing::Out,
+                        ..g.clone()
+                    };
+                    store.save_group(&g)?;
+                    store.see_group_event(&ev.id)?;
+                    out.groups.push(g.id);
+                    return Ok(out);
+                }
+            }
+            let Some(mut g) = known.filter(|g| g.standing == Standing::In) else {
                 return none;
             };
-            out = apply_member(store, &me, &mut g, &author, p.id, peer_ts(p.ts), body)?;
+            out = apply_member(store, &me, &mut g, &author, p.id, p.ts, body)?;
             g
         }
     };
@@ -1344,6 +1361,29 @@ mod tests {
         n.settle(&[A, B, C]);
         assert_eq!(n.texts(C, &g), ["just us"]);
         assert!(n.texts(A, &g).is_empty());
+    }
+
+    #[test]
+    fn leaving_after_the_owner_is_done_at_once() {
+        let n = Net::new();
+        let g = n.group(&[B, C]);
+        leave(&n.0[A], &g).unwrap();
+        n.settle(&[A, B, C]);
+        // Nobody is left to confirm it.
+        assert_eq!(leave(&n.0[B], &g).unwrap().standing, Standing::Out);
+        n.settle(&[A, B, C]);
+        assert!(!n.0[C].group(&g).unwrap().unwrap().has(&n.key(B)));
+    }
+
+    #[test]
+    fn leaving_just_before_the_owner_does_is_done_too() {
+        let n = Net::new();
+        let g = n.group(&[B, C]);
+        assert_eq!(leave(&n.0[B], &g).unwrap().standing, Standing::Leaving);
+        leave(&n.0[A], &g).unwrap();
+        n.settle(&[A, B, C]);
+        let got = n.0[B].group(&g).unwrap().unwrap();
+        assert_eq!(got.standing, Standing::Out);
     }
 
     #[test]

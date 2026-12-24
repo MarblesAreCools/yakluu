@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use yakluu_core::{Key, Store};
 use yakluu_net::{Connection, Node, RecvStream, SendStream};
-use yakluu_remote::{read_frame, write_frame, Frame, PairingCode, PROTOCOL_VERSION, REMOTE_ALPN};
+use yakluu_remote::{read_frame, write_reply, Frame, PairingCode, PROTOCOL_VERSION, REMOTE_ALPN};
 
 use crate::commands;
 use crate::core::{AppCore, UiEventView};
@@ -613,7 +613,7 @@ async fn deny(conn: &Connection, send: &mut SendStream, no: Refusal) {
         reason: no.reason,
         keep: no.keep,
     };
-    let _ = write_frame(send, &denied).await;
+    let _ = write_reply(send, &denied).await;
     let _ = send.finish();
     let _ = tokio::time::timeout(DENIED_LINGER, conn.closed()).await;
 }
@@ -637,7 +637,7 @@ async fn session(core: &AppCore, peer: Key, conn: Connection) {
         .and_then(|r| r.pusher.as_ref().map(|p| p.vapid_public()))
         .unwrap_or_default();
     let welcome = Frame::Welcome { vapid_public };
-    if write_frame(&mut send, &welcome).await.is_err() {
+    if write_reply(&mut send, &welcome).await.is_err() {
         return;
     }
     if let Some(old) = core
@@ -664,7 +664,7 @@ async fn session(core: &AppCore, peer: Key, conn: Connection) {
     let (tx, mut outbox) = mpsc::channel::<Frame>(OUTBOX);
     let writer = async {
         while let Some(frame) = outbox.recv().await {
-            if write_frame(&mut send, &frame).await.is_err() {
+            if write_reply(&mut send, &frame).await.is_err() {
                 break;
             }
         }

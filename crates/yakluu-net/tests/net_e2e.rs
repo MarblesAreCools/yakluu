@@ -1,5 +1,6 @@
 //! Two-node integration tests on localhost (no relays, no discovery).
 
+use iroh::{EndpointAddr, TransportAddr};
 use std::time::Duration;
 use yakluu_net::{NetError, NetMode, Node, PathKind};
 
@@ -289,4 +290,51 @@ async fn connect_to_app_without_alpn_says_no_protocol() {
     .expect("fails fast")
     .unwrap_err();
     assert_eq!(err, NetError::NoProtocol);
+}
+
+#[tokio::test]
+async fn a_stuck_stranger_keeps_nobody_out() {
+    let (a, b) = two_nodes().await;
+    let c = Node::start([3; 32], NetMode::LocalOnlyForTests)
+        .await
+        .unwrap();
+    let b_addr = b.local_addr_for_tests().await;
+    // Between C and B: only C's first packet gets through, and no answers.
+    let hole = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let to_hole = TransportAddr::Ip(hole.local_addr().unwrap());
+    let b_ip = b_addr
+        .addrs
+        .iter()
+        .find_map(|x| match x {
+            TransportAddr::Ip(ip) if ip.is_ipv4() => Some(ip.port()),
+            _ => None,
+        })
+        .unwrap();
+    let (got, first) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let mut buf = [0; 2048];
+        let (n, _) = hole.recv_from(&mut buf).await.unwrap();
+        hole.send_to(&buf[..n], ("127.0.0.1", b_ip)).await.unwrap();
+        got.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    tokio::spawn({
+        let bk = b.public_key();
+        let addr = EndpointAddr::from_parts(b_addr.id, [to_hole]);
+        async move { c.connect(bk, Some(addr)).await.map(drop) }
+    });
+    let ak = a.public_key();
+    let accepting = tokio::spawn({
+        let b = b.clone();
+        async move { b.accept_known(move |k| *k == ak).await.map(drop) }
+    });
+    first.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let conn = a.connect(b.public_key(), Some(b_addr)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), accepting)
+        .await
+        .expect("A gets in while C is stuck")
+        .unwrap()
+        .unwrap();
+    drop(conn);
 }

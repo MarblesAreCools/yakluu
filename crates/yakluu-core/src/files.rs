@@ -332,6 +332,9 @@ impl Files {
                 c.close(0u32.into(), b"removed");
             }
         }
+        if self.store.forget_held(peer) {
+            let _ = self.ui.send(UiEvent::Disk);
+        }
     }
 
     /// Deletes files that no message has any more, or that left the vault.

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::live::LiveId;
 use crate::media::{MediaError, MediaStore};
-use crate::model::{Key, MAX_FILE_NAME};
+use crate::model::{hides_text, Key, MAX_FILE_NAME};
 use crate::store::{io, Store, StoreError};
 
 pub type VaultId = [u8; 16];
@@ -136,11 +136,6 @@ fn valid_part(p: &str) -> bool {
         && !p
             .chars()
             .any(|c| c.is_control() || r#"/\:*?"<>|"#.contains(c) || hides_text(c))
-}
-
-/// Characters that make a name read differently from what it is (`exe.png` tricks).
-fn hides_text(c: char) -> bool {
-    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 pub fn valid_name(name: &str) -> bool {
