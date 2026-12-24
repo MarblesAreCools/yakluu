@@ -3,7 +3,7 @@
 //! Rows keep a few index columns plus the full record as JSON, so the schema
 //! stays small while the types evolve.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
@@ -121,6 +121,8 @@ pub struct Store {
     tx: Mutex<()>,
     pub(crate) vault_rev: AtomicU64,
     pub(crate) rooms: Mutex<crate::room::Rooms>,
+    /// Notes about fast games, to go out now or never.
+    pub(crate) plays: Mutex<HashMap<Key, VecDeque<(MsgId, String)>>>,
     pub(crate) identity: std::sync::OnceLock<iroh::SecretKey>,
 }
 
@@ -155,11 +157,13 @@ impl Store {
         db.execute_batch(crate::group::SCHEMA_V8).map_err(io)?;
         schema_v9(&db).map_err(io)?;
         db.execute_batch(crate::live::SCHEMA_V10).map_err(io)?;
+        db.execute_batch(crate::game::SCHEMA_V11).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
             vault_rev: AtomicU64::new(0),
             rooms: Default::default(),
+            plays: Default::default(),
             identity: std::sync::OnceLock::new(),
         })
     }
@@ -1070,7 +1074,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -1101,7 +1105,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -1437,7 +1441,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
         s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
     }
@@ -1500,7 +1504,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
         s.save_gif(&gif(1, GifKind::Upload, 1)).unwrap();
         assert_eq!(s.saved_gifs(GifKind::Upload).unwrap().len(), 1);
     }
@@ -1522,7 +1526,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
         assert!(s.add_my_emoji("cat", b"img", 1).unwrap());
     }
 

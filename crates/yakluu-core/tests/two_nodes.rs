@@ -798,6 +798,33 @@ async fn vault_lists_sync_both_ways_and_follow_changes() {
 /// A shared folder is announced once, its files aren't, and lists go both ways
 /// only while the other side may edit.
 #[tokio::test(flavor = "multi_thread")]
+async fn a_game_is_played_across() {
+    use yakluu_core::game::{local_move, local_start};
+    let (a, mut b) = pair().await;
+    let (ka, kb) = (a.key(), b.key());
+    let (m, _) = local_start(&a.store, &kb, "🎮 Chess", "{}").unwrap();
+    a.m.notify_outbox(&kb);
+    let start = wait_for(&mut b.rx, |e| match e {
+        UiEvent::Move { contact, game, mv } if *contact == ka && *game == m.id => Some(mv.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!((start.n, start.data.as_str()), (0, "{}"));
+    local_move(&b.store, &m.id, 1, "e4").unwrap();
+    b.m.notify_outbox(&ka);
+    wait_until(|| a.store.moves(&m.id).unwrap().len() == 2).await;
+    // And a note that isn't kept.
+    a.m.play(&m.id, "left");
+    let note = wait_for(&mut b.rx, |e| match e {
+        UiEvent::Play { from, game, data } => Some((*from, *game, data.clone())),
+        _ => None,
+    })
+    .await;
+    assert_eq!(note, (ka, m.id, "left".into()));
+    assert_eq!(b.store.moves(&m.id).unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn live_folders_and_their_lists_sync() {
     use yakluu_core::live::{LiveRow, LiveState, Version};
     let (a, mut b) = pair().await;

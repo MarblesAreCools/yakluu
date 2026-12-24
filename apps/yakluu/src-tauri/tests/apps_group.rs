@@ -9,6 +9,7 @@ use yakluu_app::commands::{
     set_profile_impl,
 };
 use yakluu_app::core::{AppCore, MessageView};
+use yakluu_app::games::{game_moves_impl, game_start_impl};
 use yakluu_app::groups::{
     arrival_name, group_add_impl, group_create_impl, group_hide_impl, group_leave_impl,
     group_remove_impl, group_rename_impl, GroupView,
@@ -234,4 +235,53 @@ async fn files_i_attach_are_marked_as_mine() {
     let s = r.staging.stage_bytes("a.txt", b"hello").unwrap();
     let id = hex::decode(&s.id).unwrap().try_into().unwrap();
     assert!(yakluu_core::is_own(&id, &r.node.public_key()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_is_played_in_a_group() {
+    let (a, b, c) = (app("Marco").await, app("Sofía").await, app("Pablo").await);
+    meet(&a, &b, None);
+    meet(&a, &c, None);
+    let hints = hints(&[&a, &b, &c]).await;
+    let g = group_create_impl(&a, "Map team", &[key(&b), key(&c)])
+        .unwrap()
+        .id;
+    until("they're in it", || {
+        group(&b).is_some() && group(&c).is_some()
+    })
+    .await;
+    let start = r#"{"g":"chess"}"#;
+    let m = game_start_impl(&a, &g, "🎮 Chess", start).unwrap();
+    assert_eq!(m.game.as_deref(), Some(start));
+    let has = |x: &App| {
+        messages(x, &g)
+            .iter()
+            .any(|m| m.game.as_deref() == Some(start))
+    };
+    until("both see it", || has(&b) && has(&c)).await;
+    // One plays from a phone.
+    let args = serde_json::json!({ "id": m.id, "n": 1, "data": "e4" });
+    let phone = |cmd, x| dispatch(&b, &[9; 32], cmd, x);
+    phone("game_move", args.clone()).unwrap();
+    assert!(phone("game_move", args).is_err(), "that one's made");
+    let note = serde_json::json!({ "id": m.id, "data": "left" });
+    phone("game_play", note).unwrap();
+    let all = |x: &App| {
+        let mut v = game_moves_impl(x, &m.id).unwrap();
+        v.sort_by_key(|m| m.n);
+        v.into_iter().map(|m| (m.who, m.data)).collect::<Vec<_>>()
+    };
+    let want = [(key(&a), start.to_string()), (key(&b), "e4".to_string())];
+    until("everyone has the move", || {
+        [&a, &b, &c].iter().all(|x| all(x) == want)
+    })
+    .await;
+    let seen = phone("game_moves", serde_json::json!({ "id": m.id })).unwrap();
+    assert_eq!(
+        seen[1]["data"],
+        if key(&a) < key(&b) { "e4" } else { start }
+    );
+    delete_impl(&a, &m.id).unwrap();
+    until("it's gone", || all(&b).is_empty() && all(&c).is_empty()).await;
+    hints.abort();
 }

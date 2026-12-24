@@ -10,6 +10,7 @@ mod dev;
 pub mod disk;
 mod emojis;
 mod extras;
+pub mod games;
 mod gifs;
 pub mod groups;
 mod links;
@@ -418,6 +419,10 @@ pub fn run() {
             vault::vault_remove,
             vault::vault_download,
             disk::disk_status,
+            games::game_start,
+            games::game_move,
+            games::game_moves,
+            games::game_play,
             disk::disk_retry,
             vault::vault_save,
             live::live_list,

@@ -33,6 +33,7 @@ fn about(body: &EventBody) -> Option<&MsgId> {
         | EventBody::Delete { id }
         | EventBody::React { id, .. }
         | EventBody::Pin { id, .. } => Some(id),
+        EventBody::Move { game, .. } => Some(game),
         EventBody::Profile { .. } | EventBody::Group(_) => None,
     }
 }
@@ -74,6 +75,8 @@ pub struct Applied {
     pub profile: bool,
     /// Groups whose name, people or my place in them changed.
     pub groups: Vec<Key>,
+    /// Moves someone made in a game.
+    pub moves: Vec<(MsgId, crate::game::Move)>,
     /// Something was queued for others in a group.
     pub passed_on: bool,
     /// The group whose chat it was in, if not the contact's.
@@ -86,6 +89,7 @@ impl Applied {
             && self.removed.is_empty()
             && !self.profile
             && self.groups.is_empty()
+            && self.moves.is_empty()
     }
 }
 
@@ -194,7 +198,7 @@ fn own(store: &Store, id: &MsgId) -> Result<Message, ApplyError> {
     Ok(m)
 }
 
-fn queue(store: &Store, contact: &Key, body: EventBody) -> Result<(), ApplyError> {
+pub(crate) fn queue(store: &Store, contact: &Key, body: EventBody) -> Result<(), ApplyError> {
     let now = now_ms();
     post(store, contact, store.my_id(now), now, body)
 }
@@ -676,6 +680,19 @@ pub(crate) fn apply_chat(
             let avatar = avatar.clone().filter(|a| validate_avatar(a).is_ok());
             store.set_contact_profile(contact, Some(name.to_string()), avatar)?;
             out.profile = true;
+        }
+        EventBody::Move { game, n, data } => {
+            let Some(m) = theirs(game)? else {
+                return Ok(out);
+            };
+            let who = author.unwrap_or(contact);
+            if let Some(mv) = crate::game::apply_move(store, &m, who, *n, data)? {
+                if *n == 0 {
+                    // Now it's a game.
+                    out.changed.push(*game);
+                }
+                out.moves.push((*game, mv));
+            }
         }
         EventBody::Group(_) => return Err(ApplyError::Invalid),
     }

@@ -376,6 +376,8 @@ pub struct MessageView {
     pub from: Option<String>,
     /// In a group, who hasn't got this message of mine yet.
     pub waiting_for: Vec<String>,
+    /// It's a game: how it began (JSON, made by the page).
+    pub game: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -422,6 +424,18 @@ pub enum UiEventView {
     Vault,
     Disk {
         disk: crate::disk::DiskView,
+    },
+    /// Someone made a move, me included (here or on my phone).
+    Move {
+        game: String,
+        #[serde(rename = "move")]
+        mv: crate::games::MoveView,
+    },
+    /// A note in a fast game.
+    Play {
+        game: String,
+        from: String,
+        data: String,
     },
     /// A vault file on its way, in either direction.
     VaultProgress {
@@ -511,6 +525,7 @@ pub fn message_view(store: &Store, m: &Message) -> MessageView {
         emojis: m.emojis.iter().map(EmojiRefView::from).collect(),
         from: m.from.map(hex::encode),
         waiting_for: waiting.iter().flatten().map(hex::encode).collect(),
+        game: store.game_start(m).ok().flatten(),
     }
 }
 
@@ -602,6 +617,15 @@ impl Running {
                     group: self.group_view(&g),
                 }
             }
+            UiEvent::Move { game, mv, .. } => UiEventView::Move {
+                game: hex::encode(game),
+                mv: crate::games::move_view(&self.store, mv),
+            },
+            UiEvent::Play { from, game, data } => UiEventView::Play {
+                game: hex::encode(game),
+                from: hex::encode(from),
+                data: data.clone(),
+            },
             UiEvent::Vault { .. } => UiEventView::Vault,
             UiEvent::Disk => UiEventView::Disk {
                 disk: crate::disk::disk_view(self),

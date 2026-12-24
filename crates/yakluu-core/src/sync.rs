@@ -18,12 +18,15 @@ use tokio::sync::{mpsc, Notify};
 
 use crate::apply::{apply_remote, mark_delivered, ApplyError};
 use crate::emoji::{check_image, hash_of, valid_list, EmojiHash, EmojiRef};
+use crate::game::MAX_MOVE;
 use crate::live::{valid_offers, LiveFile, LiveId, LiveOffer, LiveRow, LIVE_BATCH, MAX_LIVE_FILES};
 use crate::messenger::{UiEvent, UiTx};
 use crate::model::{now_ms, EventBody, Key};
 use crate::store::{Store, StoreError};
 use crate::vault::{valid_items, VaultId, VaultItem, MAX_VAULT_ITEMS, VAULT_BATCH};
-use crate::wire::{read_frame, write_frame, Frame, WireError, GROUPS_SINCE, PROTOCOL_VERSION};
+use crate::wire::{
+    read_frame, write_frame, Frame, WireError, GAMES_SINCE, GROUPS_SINCE, PROTOCOL_VERSION,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
@@ -103,6 +106,13 @@ async fn writer(
         tokio::pin!(notified);
         notified.as_mut().enable();
 
+        // First: these can't wait.
+        for (game, data) in store.take_plays(&contact) {
+            if version >= GAMES_SINCE {
+                write_frame(&mut send, &Frame::Play { game, data }).await?;
+            }
+        }
+
         let list = store.my_emojis()?;
         if emojis.as_ref() != Some(&list) {
             write_frame(&mut send, &Frame::Emojis { list: list.clone() }).await?;
@@ -118,8 +128,14 @@ async fn writer(
         }
 
         let pending = store.pending(&contact)?;
-        // Group events wait until the other side's Hello says it knows them.
-        let ready = |b: &EventBody| version >= GROUPS_SINCE || !matches!(b, EventBody::Group(_));
+        // Some wait until the other side's Hello says it knows them.
+        let ready = |b: &EventBody| match b {
+            EventBody::Move { .. } => version >= GAMES_SINCE,
+            EventBody::Group(s) => {
+                version >= GAMES_SINCE || (version >= GROUPS_SINCE && !s.is_move())
+            }
+            _ => true,
+        };
         let ids: HashSet<_> = pending.iter().map(|e| e.id).collect();
         sent.retain(|id| ids.contains(id));
         for ev in pending {
@@ -306,6 +322,10 @@ async fn reader(
                                 }
                             }
                         }
+                        for (game, mv) in applied.moves {
+                            let contact = chat;
+                            let _ = ui.send(UiEvent::Move { contact, game, mv });
+                        }
                         for id in applied.removed {
                             let _ = ui.send(UiEvent::MessageRemoved { contact: chat, id });
                         }
@@ -396,6 +416,12 @@ async fn reader(
                     };
                     let added = items.iter().filter(news).count() as u32;
                     let _ = ui.send(UiEvent::Vault { contact, added });
+                }
+            }
+            Frame::Play { game, data } => {
+                if data.len() <= MAX_MOVE && store.game_with(&game, &contact)?.is_some() {
+                    let from = contact;
+                    let _ = ui.send(UiEvent::Play { from, game, data });
                 }
             }
             Frame::Disk { full } => {

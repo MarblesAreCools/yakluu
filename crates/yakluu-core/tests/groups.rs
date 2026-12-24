@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc::UnboundedReceiver;
 use yakluu_core::apply::{local_delete, local_edit, local_send};
+use yakluu_core::game;
 use yakluu_core::group::{self, GroupId, Standing};
 use yakluu_core::messenger::{Messenger, UiEvent};
 use yakluu_core::wire::{encode, read_frame, Frame};
@@ -287,8 +288,26 @@ async fn an_older_app_gets_group_news_once_it_understands() {
     assert!(!got.iter().any(is_group), "it would be thrown away");
     n.close().await;
     a.m.notify_outbox(&g);
-    let (_n, got) = raw(secret, &a, vec![Frame::Hello { version: 2 }]).await;
+    let (n, got) = raw(secret, &a, vec![Frame::Hello { version: 2 }]).await;
     assert!(got.iter().any(is_group));
+    n.close().await;
+    // The same for games: until then they see the text, and nothing is lost.
+    let before = got.iter().filter(|f| is_group(f)).count();
+    for chat in [g, old] {
+        game::local_start(&a.store, &chat, "🎮 Chess", "{}").unwrap();
+        a.m.notify_outbox(&chat);
+    }
+    let moves = |got: &[Frame]| {
+        let own =
+            |f: &&Frame| matches!(f, Frame::Event(e) if matches!(e.body, EventBody::Move { .. }));
+        let in_group = got.iter().filter(|f| is_group(f)).count();
+        (in_group - before, got.iter().filter(own).count())
+    };
+    let (n, got) = raw(secret, &a, vec![Frame::Hello { version: 2 }]).await;
+    assert_eq!(moves(&got), (1, 0));
+    n.close().await;
+    let (_n, got) = raw(secret, &a, vec![Frame::Hello { version: 3 }]).await;
+    assert_eq!(moves(&got), (2, 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]

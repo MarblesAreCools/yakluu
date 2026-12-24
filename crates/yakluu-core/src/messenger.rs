@@ -18,6 +18,7 @@ use yakluu_net::{path_of, Node, PathKind, CHAT_ALPN};
 use crate::apply::trim;
 use crate::emoji::EmojiHash;
 use crate::files::{Files, FreeSpace, Lane, VaultFiles, What, FILES_ALPN};
+use crate::game::{Move, MAX_MOVE};
 use crate::media::MediaStore;
 use crate::model::{now_ms, AttId, Contact, Key, Message, MsgId};
 use crate::store::Store;
@@ -71,6 +72,18 @@ pub enum UiEvent {
     Vault {
         contact: Key,
         added: u32,
+    },
+    /// Someone made a move in a game in this chat.
+    Move {
+        contact: Key,
+        game: MsgId,
+        mv: Move,
+    },
+    /// A note from someone in a fast game.
+    Play {
+        from: Key,
+        game: MsgId,
+        data: String,
     },
     /// Files began or stopped waiting because a disk is full, mine or a contact's.
     Disk,
@@ -729,6 +742,28 @@ impl Messenger {
     pub fn vault_download(&self, id: &VaultId) {
         if let Some(f) = self.shared.files.get() {
             f.vault_download(id);
+        }
+    }
+
+    /// Sends a note about a fast game to everyone in its chat who's here now.
+    pub fn play(&self, game: &MsgId, data: &str) {
+        let s = &self.shared;
+        let Ok(Some(m)) = s.store.message(game) else {
+            return;
+        };
+        if data.len() > MAX_MOVE {
+            return;
+        }
+        let here = |(k, rt): (&Key, &ContactRt)| {
+            let outbox = rt.outbox.clone();
+            rt.session.is_some().then_some((*k, outbox))
+        };
+        let here: Vec<_> = s.lock().iter().filter_map(here).collect();
+        for (k, outbox) in here {
+            if s.store.in_chat(&m.contact, &k).unwrap_or(false) {
+                s.store.put_play(&k, *game, data.to_string());
+                outbox.notify_waiters();
+            }
         }
     }
 

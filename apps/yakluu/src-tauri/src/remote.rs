@@ -19,6 +19,7 @@ use yakluu_remote::{read_frame, write_frame, Frame, PairingCode, PROTOCOL_VERSIO
 
 use crate::commands;
 use crate::core::{AppCore, UiEventView};
+use crate::games;
 use crate::unread::ViewerId;
 
 /// How long a pairing code works.
@@ -60,6 +61,10 @@ pub const ALLOWED: &[&str] = &[
     "retry_attachment",
     "call_lines",
     "vault_lines",
+    "game_start",
+    "game_move",
+    "game_moves",
+    "game_play",
 ];
 
 const NOT_ALLOWED: &str = "YaKluu on your phone can't do that. Use your computer.";
@@ -361,6 +366,26 @@ fn out<T: Serialize>(v: T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+struct GameStartArgs {
+    contact: String,
+    text: String,
+    start: String,
+}
+
+#[derive(Deserialize)]
+struct GameMoveArgs {
+    id: String,
+    n: u32,
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct GamePlayArgs {
+    id: String,
+    data: String,
+}
+
 /// Runs a phone's request, if it's on the allowlist. Arguments are named as the
 /// window names them.
 pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Value, String> {
@@ -472,6 +497,22 @@ pub fn dispatch(core: &AppCore, device: &Key, cmd: &str, a: Value) -> Result<Val
         "vault_lines" => {
             let x: ContactArg = args(a)?;
             out(crate::vault::vault_lines_impl(core, &x.contact)?)
+        }
+        "game_start" => {
+            let x: GameStartArgs = args(a)?;
+            out(games::game_start_impl(core, &x.contact, &x.text, &x.start)?)
+        }
+        "game_move" => {
+            let x: GameMoveArgs = args(a)?;
+            out(games::game_move_impl(core, &x.id, x.n, &x.data)?)
+        }
+        "game_moves" => {
+            let x: IdArg = args(a)?;
+            out(games::game_moves_impl(core, &x.id)?)
+        }
+        "game_play" => {
+            let x: GamePlayArgs = args(a)?;
+            out(games::game_play_impl(core, &x.id, &x.data)?)
         }
         "emoji_image" => {
             let x: HashArg = args(a)?;

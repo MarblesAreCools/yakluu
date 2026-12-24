@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::emoji::{EmojiHash, EmojiRef};
 use crate::live::{LiveFile, LiveId, LiveOffer};
-use crate::model::{b64, Event};
+use crate::model::{b64, Event, MsgId};
 use crate::vault::{VaultId, VaultItem};
 
 /// Version 2 knows group events; version 1 would confirm them and throw them away.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub(crate) const GROUPS_SINCE: u32 = 2;
+pub(crate) const GAMES_SINCE: u32 = 3;
 /// Largest frame we accept. A 300 KB avatar is about 400 KB as base64.
 pub const MAX_FRAME: usize = 1 << 20;
 
@@ -61,6 +62,11 @@ pub enum Frame {
     /// Whether something of yours waits because my disk is full.
     Disk {
         full: bool,
+    },
+    /// A note in a fast game: never kept, and lost if it can't go out now.
+    Play {
+        game: MsgId,
+        data: String,
     },
 }
 

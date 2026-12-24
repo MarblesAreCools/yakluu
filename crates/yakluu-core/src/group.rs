@@ -165,6 +165,12 @@ impl Signed {
         serde_json::from_str(&self.payload).ok()
     }
 
+    /// A move in a game, which apps before `GAMES_SINCE` would lose.
+    pub(crate) fn is_move(&self) -> bool {
+        let p = serde_json::from_str::<Payload>(&self.payload);
+        p.is_ok_and(|p| matches!(p.body, GroupBody::Chat(EventBody::Move { .. })))
+    }
+
     /// Which group it's for, without checking who said so (for my own outbox).
     fn group(&self) -> Option<GroupId> {
         let p: Payload = serde_json::from_str(&self.payload).ok()?;

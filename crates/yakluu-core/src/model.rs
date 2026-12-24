@@ -386,6 +386,12 @@ pub enum EventBody {
         #[serde(with = "b64", default)]
         avatar: Option<Vec<u8>>,
     },
+    /// Something done in the game on a message. The first, 0, begins it.
+    Move {
+        game: MsgId,
+        n: u32,
+        data: String,
+    },
     /// Something in a group, signed by whoever did it.
     Group(crate::group::Signed),
 }
