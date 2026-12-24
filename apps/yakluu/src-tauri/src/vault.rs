@@ -320,6 +320,7 @@ pub fn vault_add_impl(
             hash,
             ts: now_ms(),
             note: note.clone(),
+            live: None,
         });
     }
     if !items.is_empty() {
@@ -793,6 +794,7 @@ mod tests {
             hash: [n; 32],
             ts: 0,
             note: String::new(),
+            live: None,
         }
     }
 

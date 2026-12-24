@@ -10,7 +10,7 @@
 //! app is too old to know these frames: it gets the list again once updated.
 //! The vault's lists travel the same way, and its files over `yakluu/files/1`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, Notify};
 
 use crate::apply::{apply_remote, mark_delivered, ApplyError};
 use crate::emoji::{check_image, hash_of, valid_list, EmojiHash, EmojiRef};
+use crate::live::{valid_offers, LiveFile, LiveId, LiveOffer, LiveRow, LIVE_BATCH, MAX_LIVE_FILES};
 use crate::messenger::{UiEvent, UiTx};
 use crate::model::{now_ms, EventBody, Key};
 use crate::store::{Store, StoreError};
@@ -43,6 +44,8 @@ impl From<ApplyError> for SyncError {
 
 /// What the reader asks the writer to send.
 enum Out {
+    /// Something I send changed: look again.
+    Look,
     /// The version they speak.
     Version(u32),
     Ack([u8; 16]),
@@ -141,10 +144,13 @@ struct VaultSent {
     rev: Option<u64>,
     items: Option<Vec<VaultItem>>,
     have: Option<Vec<VaultId>>,
+    offers: Option<Vec<LiveOffer>>,
+    live: HashMap<LiveId, Vec<LiveFile>>,
 }
 
 impl VaultSent {
-    /// Sends my list and what I have of theirs, if they changed.
+    /// Sends my list and what I have of theirs, if they changed, and the same
+    /// for live folders. Those come first, so their files aren't news.
     async fn send(
         &mut self,
         send: &mut SendStream,
@@ -156,6 +162,14 @@ impl VaultSent {
             return Ok(());
         }
         self.rev = Some(rev);
+        let offers = store.live_offers(contact)?;
+        if self.offers.as_ref() != Some(&offers) {
+            let frame = Frame::Live {
+                offers: offers.clone(),
+            };
+            write_frame(send, &frame).await?;
+            self.offers = Some(offers);
+        }
         let items = store.vault_mine(contact)?;
         if self.items.as_ref() != Some(&items) {
             let mut rest = &items[..];
@@ -176,13 +190,35 @@ impl VaultSent {
             write_frame(send, &Frame::VaultHave { ids: ids.clone() }).await?;
             self.have = Some(ids);
         }
+        let lists: HashMap<_, _> = store.live_lists(contact)?.into_iter().collect();
+        for (id, files) in &lists {
+            if self.live.get(id) == Some(files) {
+                continue;
+            }
+            let mut rest = &files[..];
+            loop {
+                let (now, later) = rest.split_at(rest.len().min(LIVE_BATCH));
+                rest = later;
+                let frame = Frame::LiveFiles {
+                    id: *id,
+                    files: now.to_vec(),
+                    more: !rest.is_empty(),
+                };
+                write_frame(send, &frame).await?;
+                if rest.is_empty() {
+                    break;
+                }
+            }
+        }
+        // One I stopped sending goes again if it comes back.
+        self.live = lists;
         Ok(())
     }
 }
 
 async fn write_out(send: &mut SendStream, store: &Store, out: Out) -> Result<(), SyncError> {
     let frame = match out {
-        Out::Version(_) => return Ok(()),
+        Out::Version(_) | Out::Look => return Ok(()),
         Out::Ack(id) => Frame::Ack { id },
         Out::Want(hash) => Frame::WantEmoji { hash },
         Out::Image(hash) => {
@@ -225,6 +261,8 @@ async fn reader(
     let mut asked: HashSet<EmojiHash> = HashSet::new();
     // A vault list on its way in.
     let mut listed: Vec<VaultItem> = Vec::new();
+    // The same for a live folder.
+    let mut live: (LiveId, Vec<LiveFile>) = Default::default();
     loop {
         let frame = match read_frame(&mut recv).await {
             Ok(f) => f,
@@ -337,7 +375,13 @@ async fn reader(
                 }
                 let change = store.vault_merge(&contact, &items, now_ms())?;
                 if change.changed {
-                    let added = change.added.len() as u32;
+                    // Every save in a live folder is one: only the folder is news.
+                    let folders = store.live_rows()?;
+                    let news = |i: &&VaultItem| {
+                        let of = |r: &LiveRow| r.contact == contact && Some(r.id) == i.live;
+                        change.added.contains(&i.id) && !folders.iter().any(of)
+                    };
+                    let added = items.iter().filter(news).count() as u32;
                     let _ = ui.send(UiEvent::Vault { contact, added });
                 }
             }
@@ -345,6 +389,29 @@ async fn reader(
                 let ids = &ids[..ids.len().min(MAX_VAULT_ITEMS)];
                 if store.vault_set_delivered(&contact, ids)? {
                     let _ = ui.send(UiEvent::Vault { contact, added: 0 });
+                }
+            }
+            Frame::Live { .. } | Frame::LiveFiles { .. } if store.contact(&contact)?.is_none() => {}
+            Frame::Live { offers } => {
+                if !valid_offers(&offers) {
+                    continue;
+                }
+                let (added, changed) = store.live_merge(&contact, &offers, now_ms())?;
+                if changed {
+                    // What I may send of them could have changed too.
+                    let _ = out.send(Out::Look);
+                    let _ = ui.send(UiEvent::Vault { contact, added });
+                }
+            }
+            Frame::LiveFiles { id, files, more } => {
+                if live.0 != id {
+                    live = (id, Vec::new());
+                }
+                let room = (MAX_LIVE_FILES + 1).saturating_sub(live.1.len());
+                live.1.extend(files.into_iter().take(room));
+                if !more {
+                    let files = std::mem::take(&mut live.1);
+                    store.live_set_theirs(&contact, &id, &files)?;
                 }
             }
             Frame::Done => return Ok(()),

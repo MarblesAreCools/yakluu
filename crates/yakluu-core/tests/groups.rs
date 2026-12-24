@@ -316,6 +316,7 @@ async fn being_in_a_group_together_isnt_being_contacts() {
         hash: [0; 32],
         ts: 1,
         note: String::new(),
+        live: None,
     };
     let frames = vec![
         Frame::Hello { version: 2 },

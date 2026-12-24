@@ -153,6 +153,7 @@ impl Store {
         db.execute_batch(crate::vault::SCHEMA_V7).map_err(io)?;
         db.execute_batch(crate::group::SCHEMA_V8).map_err(io)?;
         schema_v9(&db).map_err(io)?;
+        db.execute_batch(crate::live::SCHEMA_V10).map_err(io)?;
         Ok(Store {
             db: Mutex::new(db),
             tx: Mutex::new(()),
@@ -227,6 +228,13 @@ impl Store {
         db.execute("DELETE FROM emojis WHERE owner = ?1", [&key[..]])
             .map_err(io)?;
         db.execute("DELETE FROM vault WHERE contact = ?1", [&key[..]])
+            .map_err(io)?;
+        db.execute(
+            "DELETE FROM live_files WHERE live IN (SELECT id FROM live WHERE contact = ?1)",
+            [&key[..]],
+        )
+        .map_err(io)?;
+        db.execute("DELETE FROM live WHERE contact = ?1", [&key[..]])
             .map_err(io)?;
         Ok(())
     }
@@ -1060,7 +1068,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
         assert!(s.attachment_ids().unwrap().is_empty());
     }
 
@@ -1091,7 +1099,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
         s.add_device(&[9; 32], "iPhone", 7).unwrap();
         drop(s);
         // Reopening a v2 database changes nothing.
@@ -1427,7 +1435,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
         s.add_call_line(&line(2, 5, CallLineKind::Call)).unwrap();
         assert_eq!(s.call_lines(&[2; 32]).unwrap().len(), 1);
     }
@@ -1490,7 +1498,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
         s.save_gif(&gif(1, GifKind::Upload, 1)).unwrap();
         assert_eq!(s.saved_gifs(GifKind::Upload).unwrap().len(), 1);
     }
@@ -1512,7 +1520,7 @@ PRAGMA user_version = 1;
             .db()
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
         assert!(s.add_my_emoji("cat", b"img", 1).unwrap());
     }
 

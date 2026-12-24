@@ -371,6 +371,7 @@ fn put_sized(p: &Peer, to: Key, id: u8, bytes: &[u8], size: u64) {
         hash,
         ts: 1,
         note: String::new(),
+        live: None,
     };
     vault::put(&p.store, &p.vault, &staged, &to, &[item], 1).unwrap();
     p.m.vault_changed(&to);

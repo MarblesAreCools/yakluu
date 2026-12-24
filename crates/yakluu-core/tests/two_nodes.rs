@@ -746,6 +746,7 @@ fn vault_item(n: u8, name: &str) -> yakluu_core::vault::VaultItem {
         hash: [n; 32],
         ts: 1,
         note: "for tonight".into(),
+        live: None,
     }
 }
 
@@ -792,6 +793,71 @@ async fn vault_lists_sync_both_ways_and_follow_changes() {
     a.m.vault_changed(&kb);
     wait_until(|| b.store.vault_row(&many[1].id).unwrap().is_none()).await;
     assert!(b.store.vault_row(&many[0].id).unwrap().unwrap().gone);
+}
+
+/// A shared folder is announced once, its files aren't, and lists go both ways
+/// only while the other side may edit.
+#[tokio::test(flavor = "multi_thread")]
+async fn live_folders_and_their_lists_sync() {
+    use yakluu_core::live::{LiveRow, LiveState, Version};
+    let (a, mut b) = pair().await;
+    let (ka, kb) = (a.key(), b.key());
+    let id = [5; 16];
+    let share = LiveRow {
+        id,
+        contact: kb,
+        mine: true,
+        name: "Lobby".into(),
+        can_edit: false,
+        root: Some("/a/Lobby".into()),
+        ts: 1,
+    };
+    a.store.live_share(&share).unwrap();
+    let state = |n: usize| LiveState {
+        version: Version {
+            hash: Some([n as u8; 32]),
+            edits: [1, 0],
+        },
+        ..Default::default()
+    };
+    // More than one frame of them.
+    for n in 0..450 {
+        a.store
+            .live_put(&id, &format!("{n}.txt"), Some(&state(n)))
+            .unwrap();
+    }
+    let item = yakluu_core::vault::VaultItem {
+        live: Some(id),
+        ..vault_item(1, "1.txt")
+    };
+    a.store.vault_add(&kb, &[item], 1).unwrap();
+    a.m.vault_changed(&kb);
+    let added = wait_for(&mut b.rx, |e| match e {
+        UiEvent::Vault { contact, added } if *contact == ka => Some(*added),
+        _ => None,
+    })
+    .await;
+    assert_eq!(added, 1);
+    wait_until(|| b.store.live_theirs(&id).unwrap().len() == 450).await;
+    let row = b.store.live_row(&id).unwrap().unwrap();
+    assert_eq!((row.mine, row.can_edit, row.root), (false, false, None));
+    // The file itself is no news: only the folder was.
+    wait_until(|| b.store.vault_row(&[1; 16]).unwrap().is_some()).await;
+    while let Ok(e) = b.rx.try_recv() {
+        assert!(!matches!(e, UiEvent::Vault { added: 1.., .. }), "{e:?}");
+    }
+
+    // Kept here and changed: they hear of it once they let me edit.
+    b.store.live_set_root(&id, Some("/b/Lobby")).unwrap();
+    b.store.live_put(&id, "new.txt", Some(&state(9))).unwrap();
+    b.m.vault_changed(&ka);
+    a.store.live_set_edit(&id, true).unwrap();
+    a.m.vault_changed(&kb);
+    wait_until(|| a.store.live_theirs(&id).unwrap().contains_key("new.txt")).await;
+
+    a.store.live_remove(&id).unwrap();
+    a.m.vault_changed(&kb);
+    wait_until(|| b.store.live_rows().unwrap().is_empty()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -879,6 +879,8 @@ mod tests {
         };
         let send = |body: &str, atts| {
             let m = local_send(&s, &ME_PEER, body, None, atts).unwrap();
+            // Two in the same millisecond have no order.
+            std::thread::sleep(std::time::Duration::from_millis(2));
             m.id
         };
         let photo = send("the lobby", vec![att(1, 5)]);

@@ -4,6 +4,7 @@ use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 
 use crate::emoji::{EmojiHash, EmojiRef};
+use crate::live::{LiveFile, LiveId, LiveOffer};
 use crate::model::{b64, Event};
 use crate::vault::{VaultId, VaultItem};
 
@@ -46,6 +47,16 @@ pub enum Frame {
     /// Which of your vault items are here in full.
     VaultHave {
         ids: Vec<VaultId>,
+    },
+    /// The live folders I share with you, all of them.
+    Live {
+        offers: Vec<LiveOffer>,
+    },
+    /// What I have in one we share, `LIVE_BATCH` at a time.
+    LiveFiles {
+        id: LiveId,
+        files: Vec<LiveFile>,
+        more: bool,
     },
 }
 
@@ -153,12 +164,39 @@ mod tests {
             hash: [255; 32],
             ts: i64::MIN,
             note: "𝔞".repeat(500),
+            live: Some([255; 16]),
         };
         let items: Vec<_> = (0..VAULT_BATCH).map(item).collect();
         assert!(valid_items(&items));
         assert!(encode(&Frame::Vault { items, more: true }).is_ok());
         let ids = vec![[255; 16]; MAX_VAULT_ITEMS];
         assert!(encode(&Frame::VaultHave { ids }).is_ok());
+    }
+
+    #[test]
+    fn biggest_live_folder_lists_fit() {
+        use crate::live::{valid_path, LIVE_BATCH, MAX_LIVE};
+        let path = format!("{}/{}", "'".repeat(190), "é".repeat(127));
+        assert!(valid_path("Map", &path));
+        let file = LiveFile {
+            path,
+            hash: Some([255; 32]),
+            edits: [u64::MAX; 2],
+            item: Some([255; 16]),
+        };
+        let files = Frame::LiveFiles {
+            id: [255; 16],
+            files: vec![file; LIVE_BATCH],
+            more: true,
+        };
+        assert!(encode(&files).is_ok());
+        let offer = LiveOffer {
+            id: [255; 16],
+            name: "𝔞".repeat(50),
+            can_edit: true,
+        };
+        let offers = vec![offer; MAX_LIVE];
+        assert!(encode(&Frame::Live { offers }).is_ok());
     }
 
     #[test]

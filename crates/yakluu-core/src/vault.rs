@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::live::LiveId;
 use crate::media::{MediaError, MediaStore};
 use crate::model::{Key, MAX_FILE_NAME};
 use crate::store::{io, Store, StoreError};
@@ -42,6 +43,9 @@ pub struct VaultItem {
     pub ts: i64,
     #[serde(default)]
     pub note: String,
+    /// The live folder it's a version of a file in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveId>,
 }
 
 /// Where an item's bytes are: mine, not asked for yet, on the way, here, or given up on.
@@ -226,6 +230,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<(VaultRow, String)> {
         hash: [0; 32],
         ts: 0,
         note: String::new(),
+        live: None,
     };
     Ok((
         VaultRow {
@@ -335,7 +340,7 @@ impl Store {
         self.vault_rev.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn vault_touched(&self) {
+    pub(crate) fn vault_touched(&self) {
         self.vault_rev
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
@@ -506,6 +511,7 @@ mod tests {
             hash: [n; 32],
             ts: n as i64,
             note: String::new(),
+            live: None,
         }
     }
 

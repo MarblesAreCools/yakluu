@@ -5,6 +5,7 @@ pub mod avatar;
 pub mod emoji;
 pub mod files;
 pub mod group;
+pub mod live;
 pub mod media;
 pub mod messenger;
 pub mod model;
