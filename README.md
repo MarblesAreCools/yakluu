@@ -7,7 +7,8 @@ This repo has two apps:
 
 - **YaKluu**: encrypted direct messages with names, profile pictures, replies,
   reactions, every emoji, pins, edits, photos, videos and files, and calls
-  between the two computers with voice, screen share and camera.
+  between the two computers with voice, screen share and camera, and 30 games
+  to play in a chat.
 - **YaKluu Connection Test** (stage 0): a tiny app that checks whether your two
   computers can connect directly.
 

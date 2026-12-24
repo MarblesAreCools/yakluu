@@ -39,6 +39,9 @@ jobs:
       - name: Release script tests
         working-directory: apps/yakluu
         run: npm run test:scripts
+      - name: Game rules tests
+        working-directory: apps/yakluu
+        run: npm run test:games
       - name: UI tests (Playwright)
         working-directory: apps/yakluu
         run: |

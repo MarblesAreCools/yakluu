@@ -16,12 +16,15 @@
 
   onMount(() => {
     const opener = document.activeElement as HTMLElement | null;
+    const el = box!;
     // Start in the first text field, or else the first button.
     const first = box?.querySelector<HTMLElement>("input:not([type=file]):not([hidden]), textarea") ?? focusables()[0];
     first?.focus();
     return () => {
-      // Hand focus back to whatever opened the dialog, if it's still there.
-      if (opener && document.contains(opener)) opener.focus();
+      // Hand focus back to whatever opened the dialog, if it's still there and nothing
+      // else (say, a game that just began) took it.
+      const now = document.activeElement;
+      if (opener && document.contains(opener) && (!now || now === document.body || el.contains(now))) opener.focus();
     };
   });
 

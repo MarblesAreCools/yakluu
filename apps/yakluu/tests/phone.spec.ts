@@ -564,3 +564,22 @@ test("phone_finds_files", async ({ page }) => {
   await page.waitForTimeout(300);
   await page.screenshot({ path: "test-results/phone-files.png" });
 });
+
+test("a_game_is_started_and_played_by_touch", async ({ page }) => {
+  const me = "11".repeat(32);
+  await open(page, { cfg: { me: { name: "Marco", key: me }, contacts: [contact(SOFIA_KEY, "Sofía")] } });
+  const box = page.getByPlaceholder("Message Sofía…");
+  await expect(box).toBeVisible();
+  await page.getByRole("button", { name: "Games" }).tap();
+  const list = page.getByRole("dialog");
+  await list.getByRole("button", { name: /This or That/ }).tap();
+  await list.getByRole("button", { name: "Start" }).tap();
+  await expect(list).toHaveCount(0);
+  await page.locator(".view .opt").first().tap();
+  await expect(page.locator(".view .opt").first()).toHaveAttribute("aria-pressed", "true");
+  // Everything fits across the screen.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: "test-results/phone_game.png" });
+  await page.getByRole("button", { name: "Back to the chat" }).tap();
+  await expect(page.locator(".game")).toContainText("Waiting for Sofía");
+});

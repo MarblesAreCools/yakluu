@@ -13,7 +13,7 @@
   import GameIcon from "./GameIcon.svelte";
   import Icon from "./Icon.svelte";
 
-  let { m, latest, onclose }: { m: MessageView; /** Something they just said. */ latest: { name: string; text: string } | null; onclose: () => void } = $props();
+  let { m, latest, onclose, onlatest }: { m: MessageView; /** Something they just said. */ latest: { name: string; text: string } | null; onclose: () => void; /** To where they said it: the chat, or a new game. */ onlatest: () => void } = $props();
   $effect(() => games.load(m));
   const v = $derived(games.view(m));
   const played = $derived(v?.played ?? null);
@@ -121,7 +121,7 @@
       {/if}
     </div>
     {#if latest}
-      <button class="said" transition:fly={{ y: 10, duration: d(160) }} onclick={onclose}><b>{latest.name}</b> {latest.text}</button>
+      <button class="said" transition:fly={{ y: 10, duration: d(160) }} onclick={onlatest}><b>{latest.name}</b> {latest.text}</button>
     {/if}
   </section>
 {/if}

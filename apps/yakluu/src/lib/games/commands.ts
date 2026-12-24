@@ -6,17 +6,18 @@ export interface Command {
   /** Without the slash. */
   name: string;
   hint: string;
+  sign?: string;
   game?: Game;
 }
 
 const TOYS: Command[] = [
-  { name: "games", hint: "All the games" },
-  { name: "flip", hint: "Flip a coin" },
-  { name: "roll", hint: "Roll dice: /roll, /roll 20, /roll 3d6" },
-  { name: "choose", hint: "Let luck decide: /choose pizza, sushi, tacos" },
-  { name: "8ball", hint: "Ask it anything: /8ball will I win?" },
-  { name: "shrug", hint: "¯\\_(ツ)_/¯" },
-  { name: "tableflip", hint: "(╯°□°)╯︵ ┻━┻" },
+  { name: "games", hint: "All the games", sign: "🎮" },
+  { name: "flip", hint: "Flip a coin", sign: "🪙" },
+  { name: "roll", hint: "Roll dice: /roll, /roll 20, /roll 3d6", sign: "🎲" },
+  { name: "choose", hint: "Let luck decide: /choose pizza, sushi, tacos", sign: "🤔" },
+  { name: "8ball", hint: "Ask it anything: /8ball will I win?", sign: "🎱" },
+  { name: "shrug", hint: "¯\\_(ツ)_/¯", sign: "🤷" },
+  { name: "tableflip", hint: "(╯°□°)╯︵ ┻━┻", sign: "😤" },
 ];
 const all: Command[] = [...TOYS, ...GAMES.map((game) => ({ name: game.id, hint: `${game.name}: ${game.blurb.toLowerCase()}`, game }))];
 

@@ -17,8 +17,9 @@ stays at 100 to 200 MB. The rest was left open ("surprise me").
 - The same on the phone, by touch.
 
 ## How it works
-- **A game starts as a message** with a `game` field: which one, a random seed, who plays
-  in what order, and the options. An older app shows the text ("🎮 Chess ...").
+- **A game starts as a message** ("🎮 Let's play Chess!", which is all an older app shows)
+  and its author's move number 0: which game, a random seed, who plays in what order, and
+  the options. Everyone's own moves count from 1.
 - **Moves are events** (`EventBody::Move {game, n, data}`), sent through the same queue as
   messages: encrypted, kept while the other is off, passed on and signed in groups.
   Older apps would lose them, so they wait until the other side's Hello says 3.
@@ -31,7 +32,12 @@ stays at 100 to 200 MB. The rest was left open ("surprise me").
   fixed order: the lowest seat whose next move is allowed goes first, until none is.
   The result depends only on which moves exist.
 - **Fast games** send small notes beside the queue (`Frame::Play`), never stored and
-  dropped if nobody's there. Whoever started the game runs it; only the result is a move.
+  dropped if nobody's there. The first player's app runs Snake. In Block Battle everyone runs
+  their own board and sends the rows. In Ping Pong the one the ball flies to says whether
+  they hit it, so a slow connection never costs a point. Only who won a round is a move.
+- **No repeats.** A chat goes through a shuffled set of questions, game after game. Each
+  game's start says where it goes on, worked out from the chat's earlier games. A set may
+  only grow at its end; when it does, the chat starts over with a new shuffle.
 - **Size.** Boards, cards and icons are drawn in code; no pictures or sounds are shipped.
   Each game and each set of questions loads only when it's opened.
 
@@ -42,7 +48,7 @@ never shows them; someone who changes their app could look. Fine among friends.
 ## Names
 Uno, Tetris, Wordle, Battleship, Yahtzee and Connect 4 are other companies'
 names, and the repository is public. The games have their own: Last Card, Block Battle,
-Word Duel, Sea Battle, Five Dice, Four in a Row. The old names still find
+Word Duel, Sea Battle, Five Dice, Four in a Row, Merge Race. The old names still find
 them in the list and as commands.
 
 ## Non-goals

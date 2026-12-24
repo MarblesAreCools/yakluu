@@ -25,6 +25,8 @@ export interface View {
 type Loaded = Awaited<ReturnType<Game["rules"]>>;
 const ADULTS = "yakluu.adults";
 const KEPT = "yakluu.game.";
+/** The last game begun here with each question set, by chat. */
+const DECKS = "yakluu.decks";
 /** Games this device remembers something about. */
 const MOST_KEPT = 40;
 
@@ -129,12 +131,28 @@ class Games {
       .map((k) => [k === first ? -1 : crypto.getRandomValues(new Uint32Array(1))[0], k] as const)
       .sort((a, b) => a[0] - b[0])
       .map((x) => x[1]);
-    const opt = def.decks ? await deal(def.id, picked, await api.gameList(chat), seed) : picked;
+    const opt = def.decks ? await this.deal(chat, def, picked, seed) : picked;
     const start: Start = { g: def.id, seed, players: order, opt };
-    const m = await api.gameStart(chat, `🎮 Let's play ${def.name}!`, JSON.stringify(start));
+    const text = JSON.stringify(start);
+    const m = await api.gameStart(chat, `🎮 Let's play ${def.name}!`, text);
+    if (def.decks) this.dealt(chat, def, picked, text);
     app.upsert(m);
     this.picking = null;
     this.open[chat] = m.id;
+  }
+
+  /** Goes on with the questions where the chat's last game stopped, even if its message is gone. */
+  private async deal(chat: string, def: Game, picked: Options, seed: number): Promise<Options> {
+    const list = await api.gameList(chat);
+    const known: string | undefined = JSON.parse(read(DECKS) ?? "{}")[`${chat}/${def.id}/${def.decks!(picked)}`];
+    // Nobody can say how far it got: take it as played to the end.
+    const gone = known && !list.some((g) => g.start === known) ? [{ id: "", start: known, moves: 2 * Number(parseStart(known)?.opt.rounds ?? 10) }] : [];
+    return deal(def.id, picked, [...list, ...gone], seed);
+  }
+
+  private dealt(chat: string, def: Game, picked: Options, start: string) {
+    const last = JSON.parse(read(DECKS) ?? "{}");
+    write(DECKS, JSON.stringify({ ...last, [`${chat}/${def.id}/${def.decks!(picked)}`]: start }));
   }
 
   // Fast games.

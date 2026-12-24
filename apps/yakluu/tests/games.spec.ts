@@ -19,8 +19,11 @@ for (const [where, viewport] of [["computer", undefined], ["phone", PHONE]] as c
     await b.getByRole("button", { name: "Play again" }).click();
     // Whoever went second starts, and the old one can still be looked at.
     await expect(status(b)).toHaveText("Your turn");
+    await a.locator(".said", { hasText: "Let's play Four in a Row!" }).click();
+    await expect(status(a)).toHaveText("Sofía's turn");
     await a.getByRole("button", { name: "Back to the chat" }).click();
     await expect(a.locator(".game")).toHaveCount(2);
-    await expect(a.locator(".game").last()).toContainText("Sofía's turn");
+    await a.locator(".game").first().click();
+    await expect(status(a)).toHaveText("You won!");
     await t.close();
   });

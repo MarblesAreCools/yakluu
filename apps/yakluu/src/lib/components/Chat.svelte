@@ -599,12 +599,12 @@
   }
 
   /** What they say while I'm in a game, for a moment. */
-  let latest = $state<{ name: string; text: string } | null>(null);
+  let latest = $state<{ name: string; text: string; game: string | null } | null>(null);
   $effect(() => {
     if (!app.arrivals || !untrack(() => game)) return;
     const m = untrack(() => msgs.findLast((x) => !x.from_me));
-    if (!m || m.game) return;
-    latest = { name: untrack(() => who(m).name), text: untrack(() => label(m)) };
+    if (!m) return;
+    latest = { name: untrack(() => who(m).name), text: untrack(() => label(m)), game: m.game ? m.id : null };
     const t = setTimeout(() => (latest = null), 6000);
     return () => clearTimeout(t);
   });
@@ -905,7 +905,7 @@
       {/each}
     </div>
     {#if game}
-      {#key game.id}<GameView m={game} {latest} onclose={() => delete games.open[chat]} />{/key}
+      {#key game.id}<GameView m={game} {latest} onclose={() => delete games.open[chat]} onlatest={() => (latest?.game ? (games.open[chat] = latest.game) : delete games.open[chat], (latest = null))} />{/key}
     {/if}
     {#if pill}
       <button class="pill" transition:fly={{ y: 12, duration: d(180) }} onclick={() => show(null).then(() => toBottom(true))}>↓ New message</button>
@@ -945,7 +945,7 @@
       <div class="cmds" role="listbox" aria-label="Commands" transition:slide={{ duration: d(120) }}>
         {#each commands as c, i (c.name)}
           <button class="cmd" role="option" aria-selected={i === at} onpointerenter={() => (at = i)} onclick={() => complete(c)}>
-            {#if c.game}<GameIcon id={c.game.id} size={26} />{:else}<span class="slash">/</span>{/if}
+            {#if c.game}<GameIcon id={c.game.id} size={26} />{:else}<span class="slash">{c.sign}</span>{/if}
             <b>/{c.name}</b> <span>{c.hint}</span>
           </button>
         {/each}

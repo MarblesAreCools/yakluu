@@ -673,6 +673,9 @@
     calls,
     /** Set by tests/table.ts: gets what goes out in a game. */
     outside: null,
+    /** Every message is cleared away. */
+    forget: () => Object.keys(messages).forEach((k) => (messages[k] = [])),
+    lastGame: () => Object.keys(gameMoves).at(-1),
     /** What `who` did in a game, at their computer. */
     fromOutside(who, contact, x) {
       if (x.type === "start") {
@@ -680,7 +683,14 @@
         (messages[contact] ||= []).push(m);
         gameMoves[x.id] = [{ who, n: 0, data: x.start }];
         emit("ui-event", { type: "message", message: structuredClone(m) });
+        emit("ui-event", { type: "arrived", contact });
       } else if (x.type === "move") addMove(x.id, x.move);
+      else if (x.type === "say") {
+        const m = message(hexId(), contact, false, x.text);
+        (messages[contact] ||= []).push(m);
+        emit("ui-event", { type: "message", message: structuredClone(m) });
+        emit("ui-event", { type: "arrived", contact });
+      }
       else emit("ui-event", { type: "play", game: x.id, from: who, data: x.data });
     },
     /** Emoji pictures being read now, and the most at once. */
