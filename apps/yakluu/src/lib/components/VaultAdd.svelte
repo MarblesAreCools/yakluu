@@ -4,7 +4,13 @@
   import { vault } from "../vault.svelte";
   import Modal from "./Modal.svelte";
 
-  let { paths, contact, onclose }: { paths: string[]; contact: string | null; onclose: () => void } = $props();
+  let { paths, contact, onclose, onadded }: {
+    paths: string[];
+    contact: string | null;
+    onclose: () => void;
+    /** These are in. More may have been dropped here meanwhile. */
+    onadded: (paths: string[]) => void;
+  } = $props();
 
   // svelte-ignore state_referenced_locally
   let who = $state(contact ?? (app.contacts.length === 1 ? app.contacts[0].key : ""));
@@ -24,14 +30,16 @@
     if (!who || busy) return;
     busy = true;
     error = null;
+    const sent = $state.snapshot(paths);
     try {
-      const r = await api.vaultAdd(who, $state.snapshot(paths), folder.trim(), note.trim());
+      const r = await api.vaultAdd(who, sent, folder.trim(), note.trim());
       const files = (n: number) => (n === 1 ? "1 file" : `${n} files`);
       const same = r.skipped ? `${files(r.skipped)} already there` : "";
       app.showToast(r.added ? `Added ${files(r.added)} for ${app.contact(who)?.name}${same && ` (${same})`}` : same ? `Nothing new: ${same}` : "Those folders are empty");
-      onclose();
+      onadded(sent);
     } catch (e) {
       error = errText(e);
+    } finally {
       busy = false;
     }
   }

@@ -2655,3 +2655,108 @@ test("vault_stays_quick_with_many_files", async ({ page }) => {
   await page.waitForTimeout(600);
   expect((await calls(page, "vault_list")).length - before).toBeLessThan(6);
 });
+
+test("vault_drop_while_adding_is_asked_about_next", async ({ page }) => {
+  await withVault(page, [], { vault_add_ms: 600 });
+  await page.getByRole("button", { name: "Sofía", exact: true }).click();
+  await drop(page, ["/home/u/one.txt"]);
+  await page.getByRole("dialog").getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Adding…" })).toBeVisible();
+  await drop(page, ["/home/u/two.txt"]);
+  await expect(page.getByRole("status")).toContainText("Added 1 file for Sofía");
+  // What came in meanwhile hasn't been sent, and isn't forgotten.
+  const dlg = page.getByRole("dialog", { name: "Add two.txt to the vault" });
+  await dlg.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeHidden();
+  expect((await calls(page, "vault_add")).map((c) => c.args.paths)).toEqual([["/home/u/one.txt"], ["/home/u/two.txt"]]);
+});
+
+test("vault_progress_stops_when_nothing_moves", async ({ page }) => {
+  await page.clock.install();
+  const mine = item({ name: "mine.zip", mine: true, state: "local" });
+  const coming = item({ name: "coming.zip", state: "fetching" });
+  await withVault(page, [mine, coming]);
+  const progress = (id: string, done: number) =>
+    page.evaluate(([id, done]) => (window as any).__mock.emit("ui-event", { type: "vault_progress", id, done, total: 100 }), [id, done] as const);
+  const sofiaIs = (state: string) =>
+    page.evaluate(([contact, state]) => (window as any).__mock.emit("ui-event", { type: "connection", contact, state }), [SOFIA_KEY, state] as const);
+  await progress(mine.id, 40);
+  await progress(coming.id, 30);
+  await expect(entry(page, "mine.zip")).toContainText("Sending 40%");
+  await expect(entry(page, "coming.zip")).toContainText("Receiving 30%");
+  await sofiaIs("offline");
+  await expect(entry(page, "mine.zip")).toContainText("Waiting for Sofía's computer");
+  await expect(entry(page, "coming.zip")).toContainText("Waiting for Sofía's computer");
+  await sofiaIs("direct");
+  await progress(mine.id, 50);
+  await page.clock.fastForward(12_000);
+  await expect(entry(page, "mine.zip")).toContainText("Not on Sofía's computer yet");
+});
+
+test("vault_visit_keeps_a_half_written_message", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()], pick: ["/home/u/a.txt"] });
+  const nav = page.getByRole("navigation");
+  await nav.getByRole("button", { name: /Sofía/ }).click();
+  await page.getByPlaceholder(/Message Sofía/).fill("so what I think is");
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await expect(page.locator(".chips")).toContainText("a.txt");
+  await page.getByRole("button", { name: "Shared files" }).click();
+  await expect(page.getByRole("heading", { name: "Vault" })).toBeVisible();
+  await nav.getByRole("button", { name: /Pablo/ }).click();
+  await expect(page.getByPlaceholder(/Message Pablo/)).toHaveValue("");
+  await expect(page.locator(".chips")).toHaveCount(0);
+  await nav.getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("so what I think is");
+  await expect(page.locator(".chips")).toContainText("a.txt");
+  expect(await calls(page, "discard_staged")).toHaveLength(0);
+  await page.getByPlaceholder(/Message Sofía/).press("Enter");
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
+  // Sent: nothing comes back.
+  await nav.getByRole("button", { name: /Pablo/ }).click();
+  await nav.getByRole("button", { name: /Sofía/ }).click();
+  await expect(page.getByPlaceholder(/Message Sofía/)).toHaveValue("");
+  await expect(page.locator(".chips")).toHaveCount(0);
+});
+
+test("vault_removing_a_file_takes_all_its_versions", async ({ page }) => {
+  const [b, a] = [item({ name: "secret.txt", mine: true, state: "local" }), item({ name: "secret.txt", mine: true, state: "local" })];
+  await withVault(page, [b, a]);
+  await entry(page, "secret.txt").getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("Its two versions are taken out");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  // One old version can go by itself.
+  await entry(page, "secret.txt").getByRole("button", { name: "1 older version" }).click();
+  await page.getByRole("list", { name: "Older versions of secret.txt" }).getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByRole("dialog", { name: "Remove this version of secret.txt?" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await entry(page, "secret.txt").getByRole("button", { name: "Remove", exact: true }).first().click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(entry(page, "secret.txt")).toHaveCount(0);
+  expect((await calls(page, "vault_remove")).map((c) => c.args.ids)).toEqual([[b.id, a.id]]);
+});
+
+test("vault_saving_part_of_a_folder_says_so", async ({ page }) => {
+  const old = item({ folder: "Map", name: "b.txt", ts: 5 });
+  const a = item({ folder: "Map", name: "a.txt" });
+  await withVault(page, [a, item({ folder: "Map", name: "b.txt", state: "fetching" }), old, item({ folder: "Map", name: "c.txt", state: "waiting" })]);
+  await entry(page, "Map").getByRole("button", { name: "Save folder to Downloads" }).click();
+  // The newest that's here of each.
+  expect((await calls(page, "vault_save"))[0].args.ids).toEqual([a.id, old.id]);
+  await expect(page.getByRole("status")).toContainText("Saved 2 of 3 files. 1 isn't here yet, and 1 is an older version.");
+});
+
+test("leaving_while_a_message_is_sent_loses_and_repeats_nothing", async ({ page }) => {
+  await open(page, { first_run: false, contacts: [sofia(), pablo()], pick: ["/home/u/a.txt"], delay: { send: 400 } });
+  const nav = page.getByRole("navigation");
+  const box = page.getByPlaceholder(/Message Sofía/);
+  await nav.getByRole("button", { name: /Sofía/ }).click();
+  await page.getByRole("button", { name: "Attach files" }).click();
+  await expect(page.locator(".chips")).toContainText("a.txt");
+  await box.fill("here");
+  await box.press("Enter");
+  await nav.getByRole("button", { name: /Pablo/ }).click();
+  await nav.getByRole("button", { name: /Sofía/ }).click();
+  await expect(box).toHaveValue("");
+  await expect(page.locator(".chips")).toHaveCount(0);
+  await expect(page.locator(".msg").last()).toContainText("here");
+});

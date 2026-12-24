@@ -14,7 +14,7 @@
   let query = $state("");
   let error = $state<string | null>(null);
   let adding = $state<string[] | null>(null);
-  let removing = $state<{ name: string; items: VaultItem[] } | null>(null);
+  let removing = $state<{ title: string; items: VaultItem[]; versions?: boolean } | null>(null);
   let dropping = $state(false);
   let open = $state<Record<string, boolean>>({});
 
@@ -60,6 +60,11 @@
     adding = [...new Set([...(adding ?? []), ...paths])];
   }
 
+  function added(paths: string[]) {
+    const left = (adding ?? []).filter((p) => !paths.includes(p));
+    adding = left.length ? left : null;
+  }
+
   async function pick(directory: boolean) {
     error = null;
     try {
@@ -83,9 +88,20 @@
   const save = (i: VaultItem, pick: boolean) => act(() => api.vaultSave([i.id], null, pick));
   const download = (i: VaultItem) => act(() => api.vaultDownload(i.id));
   const all = (e: VaultEntry) => e.files.flatMap((f) => [f.newest, ...f.older]);
-  /** The newest of each file that's here. */
-  const saveable = (e: VaultEntry) => e.files.map((f) => f.newest).filter(here);
-  const saveFolder = (e: VaultEntry, pick: boolean) => act(() => api.vaultSave(saveable(e).map((i) => i.id), e.name, pick));
+  /** Of each file, the newest version that's here. */
+  const saveable = (e: VaultEntry) => e.files.flatMap((f) => [f.newest, ...f.older].find(here) ?? []);
+  const saveFolder = (e: VaultEntry, pick: boolean) =>
+    act(async () => {
+      const got = saveable(e);
+      const [of, missing] = [e.files.length, e.files.length - got.length];
+      const old = got.filter((i) => !e.files.some((f) => f.newest === i)).length;
+      if (!(await api.vaultSave(got.map((i) => i.id), e.name, pick)) || (!missing && !old)) return;
+      const isnt = `${missing} ${missing === 1 ? "isn't" : "aren't"} here yet`;
+      const older = `${old} ${old === 1 ? "is an older version" : "are older versions"}`;
+      app.showToast(`Saved ${got.length} of ${of} files. ${missing && old ? `${isnt}, and ${older}` : missing ? isnt : older}.`);
+    });
+  const ask = (items: VaultItem[], old: boolean) =>
+    (removing = { title: old ? `this version of ${items[0].name}` : items[0].name, items, versions: items.length > 1 });
 
   function remove() {
     const ids = removing!.items.map((i) => i.id);
@@ -101,18 +117,18 @@
 </script>
 
 {#if adding}
-  <VaultAdd paths={adding} contact={who} onclose={() => (adding = null)} />
+  <VaultAdd paths={adding} contact={who} onclose={() => (adding = null)} onadded={added} />
 {/if}
 {#if removing}
   {@const r = removing}
   {@const mine = r.items[0].mine}
   {@const many = r.items.length > 1}
-  <Modal title="Remove {r.name}?" onclose={() => (removing = null)} width={420}>
+  <Modal title="Remove {r.title}?" onclose={() => (removing = null)} width={420}>
     <p class="hint">
       {#if mine}
-        It's taken out of the vault here, and no longer sent. {nameOf(r.items[0].contact)} keeps any copy that already arrived. The original on your disk isn't touched.
+        {r.versions ? (r.items.length === 2 ? "Its two versions are" : `All ${r.items.length} versions are`) : many ? "Everything in it is" : "It's"} taken out of the vault here, and no longer sent. {nameOf(r.items[0].contact)} keeps any copy that already arrived. The original on your disk isn't touched.
       {:else}
-        This removes only {many ? "your copies" : "your copy"} from the vault. {nameOf(r.items[0].contact)}'s stays. This can't be undone.
+        This removes only {many ? "your copies" : "your copy"} from the vault{r.versions ? (r.items.length === 2 ? ", both versions" : `, all ${r.items.length} versions`) : ""}. {nameOf(r.items[0].contact)}'s stays. This can't be undone.
       {/if}
     </p>
     <div class="actions">
@@ -179,18 +195,18 @@
                   <button class="act" aria-label="Save folder to Downloads" title="Save folder to Downloads" onclick={() => saveFolder(e, false)}>⬇</button>
                   <button class="act" aria-label="Save folder somewhere else" title="Save folder somewhere else…" onclick={() => saveFolder(e, true)}>📂</button>
                 {/if}
-                <button class="act" aria-label="Remove folder" title="Remove folder" onclick={() => (removing = { name: e.name, items: all(e) })}>🗑</button>
+                <button class="act" aria-label="Remove folder" title="Remove folder" onclick={() => (removing = { title: e.name, items: all(e) })}>🗑</button>
               </div>
               {#if open[e.key]}
                 <ul class="inside" aria-label="Files in {e.name}" transition:slide={{ duration: d(180) }}>
                   {#each e.files as f (f.key)}
-                    <VaultFile file={f} inside={e.name} onsave={save} ondownload={download} onremove={(i) => (removing = { name: i.name, items: [i] })} />
+                    <VaultFile file={f} inside={e.name} onsave={save} ondownload={download} onremove={ask} />
                   {/each}
                 </ul>
               {/if}
             </li>
           {:else}
-            <VaultFile file={e.files[0]} onsave={save} ondownload={download} onremove={(i) => (removing = { name: i.name, items: [i] })} />
+            <VaultFile file={e.files[0]} onsave={save} ondownload={download} onremove={ask} />
           {/if}
         {/each}
       </ul>

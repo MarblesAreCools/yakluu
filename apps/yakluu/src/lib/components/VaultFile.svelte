@@ -11,7 +11,8 @@
     /** The top folder it's shown in. */
     inside?: string;
     onsave: (item: VaultItem, pick: boolean) => void;
-    onremove: (item: VaultItem) => void;
+    /** The file with all its versions, or just an old one. */
+    onremove: (items: VaultItem[], old: boolean) => void;
     ondownload: (item: VaultItem) => void;
   } = $props();
 
@@ -37,7 +38,8 @@
 
   /** Where the file is, in words, and how that's going. */
   function status(i: VaultItem): { text: string; tone?: "ok" | "bad" | "go" } | null {
-    const p = vault.progress[i.id];
+    // Nothing moves while they're away, whatever was last heard.
+    const p = online ? vault.progress[i.id] : undefined;
     const pct = p ? Math.floor((p.done * 100) / Math.max(1, p.total)) : 0;
     const waiting = { text: `Waiting for ${name}'s computer` };
     if (i.mine) {
@@ -62,7 +64,7 @@
   {:else if i.state === "failed"}
     <button class="btn small" onclick={() => ondownload(i)}>Try again</button>
   {/if}
-  <button class="act" aria-label="Remove" title="Remove" onclick={() => onremove(i)}>🗑</button>
+  <button class="act" aria-label="Remove" title="Remove" onclick={() => (i === file.newest ? onremove([i, ...file.older], false) : onremove([i], true))}>🗑</button>
 {/snippet}
 
 {#snippet state(i: VaultItem)}

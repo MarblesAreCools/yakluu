@@ -52,6 +52,9 @@ export function entries(files: VaultFile[]): VaultEntry[] {
   return [...out.values()];
 }
 
+/** A file that hasn't moved for this long isn't shown as moving. */
+const QUIET_MS = 10_000;
+
 class Vault {
   items = $state.raw<VaultItem[]>([]);
   /** What was added, per chat. */
@@ -62,6 +65,8 @@ class Vault {
   fresh = $state.raw<Set<string>>(new Set());
   /** The page is on screen. */
   private shown = false;
+  /** When each progress was last heard of. */
+  private stale: Record<string, ReturnType<typeof setTimeout>> = {};
   private running: Promise<void> | null = null;
   private again = false;
 
@@ -94,7 +99,7 @@ class Vault {
     const fresh = items.filter((i) => i.fresh).map((i) => i.id);
     this.fresh = new Set(this.shown ? [...this.fresh, ...fresh] : fresh);
     const moving = new Set(items.filter((i) => (i.mine ? !i.delivered : i.state === "fetching")).map((i) => i.id));
-    for (const id of Object.keys(this.progress)) if (!moving.has(id)) delete this.progress[id];
+    for (const id of Object.keys(this.progress)) if (!moving.has(id)) this.stopped(id);
     if (this.shown) this.see();
   }
 
@@ -124,8 +129,17 @@ class Vault {
   }
 
   moved(id: string, done: number, total: number) {
-    if (done >= total) delete this.progress[id];
-    else this.progress[id] = { done, total };
+    this.stopped(id);
+    if (done >= total) return;
+    this.progress[id] = { done, total };
+    // They may have given up, or removed it, without a word.
+    this.stale[id] = setTimeout(() => this.stopped(id), QUIET_MS);
+  }
+
+  private stopped(id: string) {
+    clearTimeout(this.stale[id]);
+    delete this.stale[id];
+    delete this.progress[id];
   }
 }
 
