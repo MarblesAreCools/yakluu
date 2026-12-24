@@ -71,7 +71,7 @@ impl One {
                     walk(&e.path(), root, out);
                 } else if let Ok(t) = std::fs::read_to_string(e.path()) {
                     let p = e.path().strip_prefix(root).unwrap().to_path_buf();
-                    out.insert(p.to_string_lossy().into_owned(), t);
+                    out.insert(p.to_string_lossy().replace('\\', "/"), t);
                 }
             }
         }
