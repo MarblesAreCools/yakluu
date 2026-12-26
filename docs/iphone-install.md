@@ -9,9 +9,8 @@ You need iOS 16.4 or later (for notifications).
 
 ## 1. Add YaKluu to your Home Screen
 
-1. On your iPhone, open **Safari** and go to the YaKluu web address.
-   (It's published once YaKluu's own GitHub organization is set up; until then
-   there's no public address.)
+1. On your iPhone, open **Safari** and go to
+   **https://yakstudios.github.io**.
 2. Tap the **Share** button (the square with an arrow), then **Add to Home Screen**,
    then **Add**.
 3. Open YaKluu **from the Home Screen icon**, not from Safari. Notifications only

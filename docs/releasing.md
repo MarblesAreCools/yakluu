@@ -17,6 +17,14 @@ pushes to branches only build and test.
 
 The app only installs a release whose version is higher than its own.
 
+## The phone web app
+
+It's at https://yakstudios.github.io, from the repository `YaKStudios/yakstudios.github.io`,
+which holds nothing else: a phone's pairing is kept for that address, and any other page
+there could read it. After a release, publish it from `main`:
+`apps/yakluu/scripts/publish-web.sh <a clone of that repository>`.
+(The `publish-web` job does it by itself once `PAGES_REPO` and `PAGES_DEPLOY_KEY` are set.)
+
 ## The update key
 
 Updates are signed with a private key kept only in the repository secret
